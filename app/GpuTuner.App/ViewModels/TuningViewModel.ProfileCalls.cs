@@ -51,7 +51,7 @@ public sealed partial class TuningViewModel
         var values = ProfileValues();
         if (LimitValues.IsEmpty(values)) return;
         var name = ProfileName;
-        var draft = new ProfileDraft(Id: null, name, gpu, values, ApplyAtStart: false);
+        var draft = new ProfileDraft(Id: null, name, gpu, values, Automatic.None);
         var stored = false;
         var curve = CurveControl();
         await RunAsync(client, gpu, new CardCall(
@@ -133,7 +133,7 @@ public sealed partial class TuningViewModel
     {
         if (Row(id) is not { CanDelete: true } row) return;
         var name = row.Name;
-        if (Question.AskOrCancel(AskDelete, DeleteQuestion(name, row.ApplyAtStart)) != Answer.Go) return;
+        if (Question.AskOrCancel(AskDelete, DeleteQuestion(name, row.Profile.Automatic.Any, HasBattery)) != Answer.Go) return;
 
         // The question may have stood open for a while. A read of the card's own is waited
         // for; after that the profile must still be one that can be deleted.
@@ -169,29 +169,40 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
-    /// Asks the service to mark the profile <paramref name="id"/> as applied when Windows
-    /// starts, or to take that mark away. Everything else about the profile is sent back as it
-    /// was read, values of a newer service included, so that the service sees no other change.
-    /// The box shows what the service has stored, before and after.
+    /// The row's first switch: asks the service to apply the profile <paramref name="id"/> by itself
+    /// while the PC is plugged in, or on a PC without a battery when Windows starts; or no longer to.
     /// </summary>
-    public Task SetProfileAtStartAsync(string id, bool applyAtStart)
+    public Task SetProfileAtStartAsync(string id, bool on) => HasBattery
+        ? MarkAsync(id, on, "when plugged in", marks => marks.Mains, marks => marks with { Mains = on })
+        : MarkAsync(id, on, "when Windows starts", marks => marks.Any, _ => on ? Automatic.Both : Automatic.None);
+
+    /// <summary>The row's switch for the battery.</summary>
+    public Task SetProfileOnBatteryAsync(string id, bool on) =>
+        MarkAsync(id, on, "on battery", marks => marks.Battery, marks => marks with { Battery = on });
+
+    /// <summary>
+    /// Asks the service to change when the profile <paramref name="id"/> is applied by itself.
+    /// Everything else about the profile is sent back as it was read, values of a newer service
+    /// included, so that the service sees no other change. The switches show what the service has
+    /// stored, before and after.
+    /// </summary>
+    private Task MarkAsync(string id, bool on, string when, Func<Automatic, bool> of, Func<Automatic, Automatic> change)
     {
         var row = Row(id);
-        // A click has ticked or cleared the box by itself. Whatever comes of the request, the
-        // box says what is stored.
+        // A click has turned the switch by itself. Whatever comes of the request, it says what is stored.
         row?.ShowStoredMark();
-        if (row is not { CanSetAtStart: true } || row.ApplyAtStart == applyAtStart
+        if (row is null || of(row.Profile.Automatic) == on || !(when == "on battery" ? row.CanSetOnBattery : row.CanSetAtStart)
             || _client is not { } client || _gpu is not { } gpu)
         {
             return Task.CompletedTask;
         }
 
         var profile = row.Profile;
-        var draft = new ProfileDraft(profile.Id, profile.Name, gpu, profile.Values, applyAtStart);
+        var draft = new ProfileDraft(profile.Id, profile.Name, gpu, profile.Values, change(profile.Automatic));
         return RunAsync(client, gpu, new CardCall(
             Methods.PutProfile,
             async (service, ct) => new CallAnswer(
-                AtStartMessage(profile.Name, await service.PutProfileAsync(draft, ct), applyAtStart)),
+                AtStartMessage(profile.Name, await service.PutProfileAsync(draft, ct), on, when, of)),
             "Not changed. ", ProfilesNotPermitted,
             ProfileOutcomeUnknown("the profile was changed"), ProfileConnectionLost("the profile was changed"))
         {

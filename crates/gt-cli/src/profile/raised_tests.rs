@@ -13,7 +13,7 @@ use crate::tune::tests::{Answer, Fake};
 const WAY_BACK: &str = "  state: suspect (the safeguard set it aside); apply it and keep it again \
                         by hand\n    It holds a limit above the factory maximum. To bring it \
                         back, apply it and keep it again from an elevated administrator \
-                        terminal.\n  applies when Windows starts: no\n";
+                        terminal.\n  applied automatically: no\n";
 
 /// The examples' profiles and a profile `Raised` for the same model with
 /// `values`, in the state `state`.
@@ -25,7 +25,7 @@ fn with_raised(values: Value, state: &str) -> Fake {
     raised["values"] = values;
     raised["state"] = json!(state);
     raised["state_detail"] = json!("the safeguard set it aside");
-    raised["apply_at_start"] = json!(false);
+    raised["automatic"] = json!({ "mains": false, "battery": false });
     list.push(raised);
     with_profiles(Fake::one_gpu(), list)
 }
@@ -60,7 +60,7 @@ fn a_suspect_profile_above_the_factory_maximum_is_told_how_it_comes_back() {
 #[test]
 fn nothing_more_is_said_when_the_listing_cannot_tell_or_the_limit_is_within_the_factory_range() {
     let without = "  state: suspect (the safeguard set it aside); apply it and keep it again by \
-                   hand\n  applies when Windows starts: no\n";
+                   hand\n  applied automatically: no\n";
     // The controls cannot be read.
     let mut fake = with_raised(power(150), "suspect");
     fake.answer(Method::GetControls, Answer::Pipe("the pipe was closed"));
@@ -94,7 +94,7 @@ const NOT_KEPT: &str = "this profile holds the power limit of 150.0 W, above its
                         been applied and kept";
 
 fn mark(fake: &mut Fake, on: bool) -> Result<String, CliError> {
-    let action = Action::AtStart { name: "Raised".into(), on };
+    let action = Action::Automatic { name: "Raised".into(), marks: on.into() };
     run(fake, &command(action, None), false)
 }
 
@@ -104,19 +104,19 @@ fn a_denied_mark_of_a_raised_profile_prints_the_services_sentence_and_exits_with
     fake.refuse(Method::PutProfile, "access_denied", DENIED);
     let told = mark(&mut fake, true).unwrap_err();
     assert!(
-        matches!(&told, CliError::LimitNeedsElevation { command: "profile at-start", said } if said == DENIED),
+        matches!(&told, CliError::LimitNeedsElevation { command: "profile automatic", said } if said == DENIED),
         "{told:?}"
     );
     assert_eq!(failure_code(&told), 3);
     assert_eq!(
         told.to_string(),
         format!(
-            "{DENIED}. Nothing was changed: run 'gputuner profile at-start' again from an \
+            "{DENIED}. Nothing was changed: run 'gputuner profile automatic' again from an \
              elevated administrator terminal"
         )
     );
     // The mark was asked for, and the controls were read after the refusal.
-    assert_eq!(sent(&fake, Method::PutProfile)["profile"]["apply_at_start"], true);
+    assert_eq!(sent(&fake, Method::PutProfile)["profile"]["automatic"], json!({ "mains": true, "battery": true }));
     assert_eq!(fake.methods().last(), Some(&Method::GetControls));
 
     // Within the factory range: who may change profiles, as before, exit 1.
@@ -154,9 +154,8 @@ fn a_mark_of_a_profile_that_is_not_kept_prints_the_services_sentence() {
 
 #[test]
 fn the_usage_text_says_in_one_line_when_a_raised_profile_is_applied_at_start() {
-    let at_start = "\n  profile at-start <name> on|off\n                     apply the profile when \
-                    Windows starts (only once it is kept), or not\n";
-    let line = "                     Above factory maximum: only once kept, and marked from an \
+    let at_start = "\n  profile at-start <name> on|off\n                     the same as both and off\n";
+    let line = "                     Above factory maximum: only once kept and tested, from an \
                 elevated terminal\n";
     assert!(crate::USAGE.contains(&format!("{at_start}{line}")), "{}", crate::USAGE);
     assert!(line.trim_end().len() <= 100, "{} columns", line.trim_end().len());

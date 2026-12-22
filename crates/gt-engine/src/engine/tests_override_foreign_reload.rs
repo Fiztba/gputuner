@@ -90,7 +90,6 @@ fn a_foreign_removal_offers_a_reload_whose_check_finds_the_factory_values() {
     machine.limit.drop_own_limit();
     assert!(machine.hold().is_empty());
     // A new override waits for the load, as after GPUTuner's own removal.
-    machine.switch(true);
     assert_eq!(machine.apply(&gt_core::OverrideRequest::proof()).unwrap_err(), OverrideError::RestartNeeded);
     // The reload is accepted: to let go of them.
     let (begun, lines) = machine.begin();

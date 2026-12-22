@@ -6,7 +6,8 @@
     <!-- Profiles: named sets of limits for the selected GPU's model. Its DataContext is the
          window's MainViewModel; the page is bound to the Tuning card (TuningViewModel). On the main
          level: one list of profiles, each with its state word where it has one, what it sets in
-         short, its start-with-Windows switch and Apply, Keep and Delete; then the box that saves
+         short, a switch for each power source it is applied by itself on (one, "Start with Windows",
+         on a PC without a battery) and Apply, Keep and Delete; then the box that saves
          the limits as a new profile. Each profile's values in full, and the rules for starting with
          Windows, are in the Details below. The service stores the profiles; the window asks it
          to store, apply, keep or delete one, and shows what it answers. -->
@@ -42,10 +43,21 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="AtStart" />
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="OnBattery" />
                                 <ColumnDefinition Width="Auto" SharedSizeGroup="Buttons" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="1" Text="Start with Windows" Style="{StaticResource Caption}"
-                                       HorizontalAlignment="Center" Margin="12,0" />
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock x:Name="AutomaticHeading" Grid.Column="1" Grid.ColumnSpan="2" Text="Apply automatically"
+                                       Style="{StaticResource Caption}" HorizontalAlignment="Center"
+                                       Visibility="{Binding HasBattery, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock x:Name="FirstSwitchHeading" Grid.Row="1" Grid.Column="1" Text="{Binding FirstSwitchHeading}"
+                                       Style="{StaticResource Caption}" HorizontalAlignment="Center" Margin="12,0" />
+                            <TextBlock x:Name="BatteryHeading" Grid.Row="1" Grid.Column="2" Text="On battery"
+                                       Style="{StaticResource Caption}" HorizontalAlignment="Center" Margin="12,0"
+                                       Visibility="{Binding HasBattery, Converter={StaticResource BoolToVisibility}}" />
                         </Grid>
                         <ItemsControl x:Name="ProfileList" ItemsSource="{Binding Profiles}" IsTabStop="False">
                             <ItemsControl.ItemTemplate>
@@ -55,6 +67,7 @@
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" SharedSizeGroup="AtStart" />
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="OnBattery" />
                                                 <ColumnDefinition Width="Auto" SharedSizeGroup="Buttons" />
                                             </Grid.ColumnDefinitions>
                                             <StackPanel VerticalAlignment="Center">
@@ -73,7 +86,7 @@
                                                                Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
                                                     <TextBlock Text="{Binding RightsNote}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                                                 </StackPanel>
-                                                <!-- Not started with Windows for want of a stability test -->
+                                                <!-- It needs a stability test to be started with Windows, or its pass is of another driver -->
                                                 <DockPanel Margin="0,4,0,0"
                                                            Visibility="{Binding HasTestNote, Converter={StaticResource BoolToVisibility}}">
                                                     <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="12"
@@ -87,7 +100,13 @@
                                                       IsEnabled="{Binding CanSetAtStart}" HorizontalAlignment="Center"
                                                       VerticalAlignment="Center" Margin="12,0"
                                                       AutomationProperties.Name="{Binding AtStartLabel}" ToolTip="{Binding AtStartLabel}" />
-                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <CheckBox Grid.Column="2" Style="{StaticResource Switch}" Click="OnProfileOnBattery"
+                                                      IsChecked="{Binding ApplyOnBattery, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanSetOnBattery}" HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center" Margin="12,0"
+                                                      AutomationProperties.Name="{Binding OnBatteryLabel}" ToolTip="{Binding OnBatteryLabel}"
+                                                      Visibility="{Binding HasBattery, Converter={StaticResource BoolToVisibility}}" />
+                                            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <!-- The page's primary button while this profile is on trial -->
                                                 <Button Content="Keep" Click="OnKeepProfile" Style="{StaticResource PrimaryButton}"
                                                         IsEnabled="{Binding CanKeep}" Margin="0,0,8,0" MinWidth="72"
@@ -184,8 +203,8 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </Expander>
-                <!-- The rules for starting with Windows -->
-                <Expander x:Name="AtStartDetails" Header="Starting with Windows"
+                <!-- The rules for what the service applies by itself -->
+                <Expander x:Name="AtStartDetails" Header="{Binding AtStartHeading}"
                           Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
                         <TextBlock Text="{Binding AtStartNoteText}" Style="{StaticResource Body}" TextWrapping="Wrap" />

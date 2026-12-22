@@ -176,7 +176,7 @@ public sealed class FanClientTests
         {
             Fans = FanSetting.Curve([new FanPoint(40000, 30), new FanPoint(60000, 55), new FanPoint(80000, 100)]),
         };
-        var call = client.PutProfileAsync(new ProfileDraft(null, "Quiet curve", Gpu, values, ApplyAtStart: false));
+        var call = client.PutProfileAsync(new ProfileDraft(null, "Quiet curve", Gpu, values, Automatic.None));
         var reply = TuningClientTests.Example("put_profile.response.json");
         await TuningClientTests.AnswerAsync(server, "put_profile_fans.request.json", reply);
         await call.WaitAsync(Patience);

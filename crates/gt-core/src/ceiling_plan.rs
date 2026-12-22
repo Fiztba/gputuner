@@ -254,8 +254,6 @@ pub enum PlanBlockerId {
     /// A proof failed on this GPU model, firmware version and driver: the
     /// override does not work here, and nothing more is written.
     ProofFailed,
-    /// "Allow unvalidated overrides" is not switched on.
-    UnvalidatedNotAllowed,
     /// The request passes a soft limit it does not acknowledge.
     UnacknowledgedWarning,
 }
@@ -400,8 +398,8 @@ mod tests {
         for id in OverrideWarningId::ALL {
             assert_eq!(serde_json::to_string(&id).unwrap(), format!("\"{}\"", id.as_str()));
         }
-        let blocker = serde_json::to_string(&PlanBlockerId::UnvalidatedNotAllowed).unwrap();
-        assert_eq!(blocker, r#""unvalidated_not_allowed""#);
+        let blocker = serde_json::to_string(&PlanBlockerId::ProofNeeded).unwrap();
+        assert_eq!(blocker, r#""proof_needed""#);
     }
 
     #[test]

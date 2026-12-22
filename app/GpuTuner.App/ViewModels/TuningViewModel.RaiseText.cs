@@ -76,8 +76,6 @@ public sealed partial class TuningViewModel
 
     internal const string CheckingRaiseLine = "Checking the raise...";
 
-    internal const string AllowingLine = "Allowing the raise on this machine...";
-
     internal static string ProvingLine(int reload) =>
         $"Checking that the change works here (reload {reload} of 3)...";
 

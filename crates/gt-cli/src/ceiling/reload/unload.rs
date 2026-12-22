@@ -272,7 +272,7 @@ pub(crate) fn unload(
         Ok(source) => source,
         Err(error) => return not_done(unreachable_words(&error)),
     };
-    let gpu = Gpu { id: gpu.to_owned(), name: None, model: None };
+    let gpu = Gpu { id: gpu.to_owned(), name: None, model: None, settable: true };
     let mut link = Link::new(source.as_mut());
     let state = match now::deliver_removal(&mut link, world, &gpu, None) {
         Ok((_, state, _)) => state,

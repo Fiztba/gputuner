@@ -3,8 +3,7 @@
   "ok": true,
   "result": {
     "settings": {
-      "adapter_rating_mw": null,
-      "allow_unvalidated_overrides": false
+      "adapter_rating_mw": null
     }
   }
 }

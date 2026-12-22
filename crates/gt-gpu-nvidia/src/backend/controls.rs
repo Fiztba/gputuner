@@ -26,7 +26,9 @@
 //! - *The memory clock offset.* Read with NVML's get call and written with
 //!   NVML's set call, for the memory clock at performance state 0
 //!   ([`super::mem_clock`], [`crate::nvml::write`]). It is written after
-//!   the limits and the platform power budget.
+//!   the limits and the platform power budget. The driver takes the V/F
+//!   curve's offsets away with that write; they are written again
+//!   ([`super::vf::keeping_the_curve`]).
 //! - *The fans.* Their range is read with NVML's fan calls, and every fan is
 //!   set, or given back to the driver, with NVML's two fan set calls
 //!   ([`super::fans`], [`crate::nvml::write`]). They are written last.
@@ -38,6 +40,8 @@
 //! seventh place, the platform controller's GPU target, is no control: it is
 //! written for the engine through `write_platform_target` alone
 //! ([`super::target`]).
+
+use std::thread::sleep;
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading, TuningValues};
@@ -53,7 +57,8 @@ use super::power::{
     power_inputs, power_limits, read_platform, read_policies, PlatformUnavailable, PowerInputs,
 };
 use super::vf::{
-    graphics_offsets, offsets_to_write, plan_vf_write, read_vf_control, vf_reading, write_vf_curve,
+    graphics_offsets, keeping_the_curve, offsets_to_write, plan_vf_write, read_vf_control,
+    vf_reading, write_vf_curve,
 };
 use super::{via, NvidiaBackend};
 use crate::nvapi::platform::{packet_to_send, PlatformClient};
@@ -454,9 +459,12 @@ impl NvidiaBackend {
             let set = client.write(envelope_mw);
             set.map_err(|error| write_error(ControlId::PlatformEnvelope, error))?;
         }
-        // NVML's clock offsets' set call, after its get call.
+        // NVML's clock offsets' set call, after its get call; and the V/F
+        // curve again, whose offsets the driver takes away with it.
         if let Some((dev, offset_khz)) = mem_clock {
-            write_mem_clock_offset(&dev, offset_khz)?;
+            let curve = self.nvapi_gpu(&libs).ok();
+            let write = || write_mem_clock_offset(&dev, offset_khz);
+            keeping_the_curve(curve.as_ref(), || graphics_offsets(&dev), sleep, write)?;
         }
         // Last: the fans, fan by fan.
         if let Some((dev, plan)) = fan_plan {

@@ -60,7 +60,9 @@ pub use sampler::{
     SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
 pub use tuning::{ApplyLevel, FanStep, TuningError, TuningStoreError};
-pub use validation::{LoadSaid, TestBegun, TestChange, TestError};
+pub use validation::{LoadNext, LoadSaid, TestBegun, TestChange, TestError};
+#[cfg(any(test, feature = "testing"))]
+pub use validation::Moment;
 
 /// Fake backends for tests: this crate's own, and (with the `testing`
 /// feature) those of the crates that run this engine. They touch no

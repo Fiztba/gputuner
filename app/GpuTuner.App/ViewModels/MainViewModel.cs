@@ -12,8 +12,8 @@ namespace GpuTuner.App.ViewModels;
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
 /// delete_profile, the service's own list only). <see cref="OverrideCard"/> asks it to write,
-/// keep or remove the power-ceiling override, to reload the graphics driver (reload_driver)
-/// and to switch "allow unvalidated overrides" (each needs the window to run as
+/// keep or remove the power-ceiling override and to reload the graphics driver
+/// (reload_driver; each needs the window to run as
 /// administrator). <see cref="BudgetCard"/> asks it to store the power budget's numbers, to
 /// switch the budget and to start or cancel its measurements (set_total_draw_limit,
 /// set_system_reserve, set_budget_enabled, start_calibration, cancel_calibration), and

@@ -71,11 +71,10 @@ removed, and the driver loaded again, before GPUTuner writes any
 firmware image), so that field is not written
     no proof has passed on this GPU model, firmware version and driver yet; the first override \
 raises nothing
-    raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine
     the request does not acknowledge the warning adapter_rating
     the request does not acknowledge the warning current_beyond_proportion
 
-This plan could not be applied now: 6 things stand in the way.
+This plan could not be applied now: 5 things stand in the way.
 {WRITES_NOTHING}
 "
     );
@@ -134,15 +133,14 @@ fn a_failed_proof_is_printed_like_the_other_blockers() {
         text: failed.into(),
     });
     plan.blockers.push(gt_core::PlanBlocker {
-        id: gt_core::PlanBlockerId::UnvalidatedNotAllowed,
-        text: "raising a ceiling needs \"allow unvalidated overrides\" switched on".into(),
+        id: gt_core::PlanBlockerId::ForeignValues,
+        text: "another tool's values are in the key".into(),
     });
     let request = OverrideRequest { power_ceiling_mw: Some(150_000), ..Default::default() };
     let text = printed(&plan, request);
     assert!(
         text.contains(&format!(
-            "\n  in the way:\n    {failed}\n    raising a ceiling needs \"allow unvalidated \
-             overrides\" switched on\n\nThis plan could not be applied now: 2 things stand in the \
+            "\n  in the way:\n    {failed}\n    another tool's values are in the key\n\nThis plan could not be applied now: 2 things stand in the \
              way.\n{WRITES_NOTHING}\n"
         )),
         "{text}"

@@ -10,7 +10,7 @@
 //! comes once a second and leaves no line in the log unless it is refused;
 //! the others leave one, followed by the engine's own.
 
-use gt_engine::{Engine, LoadSaid, TestError};
+use gt_engine::{Engine, LoadNext, LoadSaid, TestError};
 use gt_ipc::methods as m;
 use gt_ipc::{ErrorCode, Method};
 use serde_json::Value;
@@ -109,13 +109,16 @@ impl Session {
 
     fn report_test(&self, engine: &Engine, call: &str, params: Value) -> Written {
         let p = parse::<m::ReportTest>(params).map_err(|failure| unread(call, failure))?;
-        let stop = self
+        let next = self
             .ctx
             .slot
             .change_hardware(|| engine.report_test(p.id, &p.phase, p.checks, p.memory_bytes))
             .map_err(|why| not_made(call, why))?
             .map_err(|error| refused(call, &error))?;
-        let result = m::ReportTestResult { stop };
+        let result = m::ReportTestResult {
+            stop: next == LoadNext::Stop,
+            enough: next == LoadNext::Finish,
+        };
         Ok((String::new(), reply::<m::ReportTest>(result).map_err(|failure| unsent(call, failure))?))
     }
 

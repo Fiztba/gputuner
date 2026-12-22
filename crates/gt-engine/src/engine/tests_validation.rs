@@ -17,7 +17,7 @@ use super::tests_tuning::{id, start_in};
 use super::*;
 use crate::baseline_store::BaselineStore;
 use crate::testing::{Fake, FakeControls};
-use crate::validation::{file, LoadSaid, Moment, TestError};
+use crate::validation::{file, LoadNext, LoadSaid, Moment, TestError};
 use crate::{ApplyLevel, Settle};
 
 /// The clocks of a test, moved by the test: seconds awake.
@@ -61,7 +61,7 @@ fn marked(profile: &Profile, apply_at_start: bool) -> ProfileDraft {
         name: profile.name.clone(),
         gpu: None,
         values: profile.values,
-        apply_at_start,
+        automatic: apply_at_start.into(),
     }
 }
 
@@ -109,7 +109,7 @@ impl TestRig {
             name: name.to_owned(),
             gpu: Some(id()),
             values: mem(khz),
-            apply_at_start: false,
+            automatic: gt_core::Automatic::NONE,
         };
         let profile = self.engine.put_profile(&draft).unwrap();
         self.engine.apply_profile(&id(), &profile.id, ApplyLevel::Tune).unwrap();
@@ -137,7 +137,7 @@ impl TestRig {
                 ..TelemetrySample::empty(0)
             };
             self.engine.test_sample(&SampleEvent::Gpu { gpu: id(), sample });
-            assert!(!self.engine.report_test(test, "heavy", 1, None).unwrap());
+            assert_ne!(self.engine.report_test(test, "heavy", 1, None).unwrap(), LoadNext::Stop);
             assert_eq!(self.engine.test_tick(), Vec::<String>::new());
         }
     }
@@ -167,7 +167,7 @@ impl TestRig {
 fn a_kept_profile_that_passed_may_be_applied_at_start_and_is() {
     let rig = TestRig::new("test-passed");
     let profile = rig.applied("Fast", 150_000, true);
-    assert!(!profile.can_apply_at_start);
+    assert!(!profile.can_apply_automatically);
     let refused = rig.engine.put_profile(&marked(&profile, true)).unwrap_err().to_string();
     assert!(refused.contains("have it pass the stability test"), "{refused}");
 
@@ -175,10 +175,10 @@ fn a_kept_profile_that_passed_may_be_applied_at_start_and_is() {
     assert_eq!((result.outcome, result.figures.checks), (TestOutcome::Passed, 4_000));
     assert_eq!(rig.offset(), Some(150_000), "a pass changes nothing on the GPU");
     let profile = rig.profile(&profile.id);
-    assert_eq!((profile.state, profile.can_apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((profile.state, profile.can_apply_automatically), (ProfileState::Kept, true));
     assert_eq!(profile.tests.stability.as_ref(), Some(&result));
     let profile = rig.engine.put_profile(&marked(&profile, true)).unwrap();
-    assert!(profile.apply_at_start);
+    assert!(profile.automatic.any());
 
     // The service stops, and Windows starts anew.
     rig.engine.revert(&id()).unwrap();
@@ -187,6 +187,33 @@ fn a_kept_profile_that_passed_may_be_applied_at_start_and_is() {
     let lines = rig.engine.start_up_apply();
     assert_eq!(rig.offset(), Some(150_000), "{lines:?}");
     rig.engine.settle_start_up_apply(Settle::Stopped);
+    rig.finish();
+}
+
+#[test]
+fn a_result_is_of_the_values_whatever_profile_holds_them_and_however_they_were_applied() {
+    let rig = TestRig::new("test-same-values");
+    let fast = rig.applied("Fast", 150_000, true);
+    rig.engine.revert(&id()).unwrap();
+    let twin = rig.engine.put_profile(&ProfileDraft { id: None, name: "Twin".into(), gpu: Some(id()), ..marked(&fast, false) });
+    let twin = twin.unwrap();
+    let other = rig.applied("Other", 120_000, false);
+    rig.engine.revert(&id()).unwrap();
+    // By hand, with the values of two of them.
+    rig.engine.apply(&id(), &mem(150_000), ApplyLevel::Tune).unwrap();
+    rig.tested(LoadEnd::Clean);
+    let passed = |id: &str| rig.profile(id).tests.stability_passed();
+    assert_eq!((passed(&fast.id), passed(&twin.id), passed(&other.id)), (true, true, false));
+    rig.engine.put_profile(&marked(&fast, true)).unwrap();
+
+    // It fails the next time: nothing that holds these values is started with Windows any more.
+    let test = rig.begin();
+    rig.go_on(test, 30);
+    rig.engine.end_test(test, said(LoadEnd::Wrong)).unwrap();
+    for profile in [rig.profile(&fast.id), rig.profile(&twin.id)] {
+        assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Failed, false), "{}", profile.name);
+    }
+    assert_eq!(rig.profile(&other.id).state, ProfileState::Untested);
     rig.finish();
 }
 
@@ -202,7 +229,7 @@ fn a_profile_that_passed_and_is_not_kept_cannot_be_marked() {
 }
 
 #[test]
-fn another_driver_or_firmware_than_the_tests_applies_nothing_at_start_and_says_why() {
+fn a_pass_of_another_driver_or_firmware_still_starts_with_windows_and_is_said() {
     let rig = TestRig::new("test-driver");
     let profile = rig.applied("Fast", 150_000, true);
     rig.tested(LoadEnd::Clean);
@@ -211,19 +238,19 @@ fn another_driver_or_firmware_than_the_tests_applies_nothing_at_start_and_says_w
     *rig.driver.lock().unwrap() = "625.10".to_owned();
     let (rig, _) = rig.restarted(TUESDAY, false);
     let line = rig.engine.start_up_apply().join(" ");
-    assert!(line.contains("another graphics driver (621.47; now 625.10)"), "{line}");
-    assert_eq!(rig.offset(), Some(0));
-    let incident = rig.engine.tuning_state(&id()).last_incident.unwrap();
-    assert_eq!(incident.kind, IncidentKind::StartApplyRefused);
-    // Its mark stays, and by hand it is applied as ever.
-    assert!(rig.profile(&profile.id).apply_at_start);
-    rig.engine.apply_profile(&id(), &profile.id, ApplyLevel::Tune).unwrap();
-    // A new pass brings it back.
+    // The owner, 2026-12-21: testing again after a driver update is optional.
+    assert!(line.contains("was applied"), "{line}");
+    assert!(line.contains("passed on another graphics driver (621.47; now 625.10)"), "{line}");
+    assert_eq!(rig.offset(), Some(150_000));
+    assert_eq!(rig.engine.tuning_state(&id()).last_incident, None);
+    assert!(rig.profile(&profile.id).automatic.any());
+    // After a new pass there is nothing to say any more.
+    rig.engine.settle_start_up_apply(Settle::Stopped);
     rig.tested(LoadEnd::Clean);
     rig.engine.revert(&id()).unwrap();
     let (rig, _) = rig.restarted(TUESDAY + 1, false);
-    rig.engine.start_up_apply();
-    assert_eq!(rig.offset(), Some(150_000));
+    let line = rig.engine.start_up_apply().join(" ");
+    assert!(line.contains("was applied") && !line.contains("another graphics driver"), "{line}");
     rig.engine.settle_start_up_apply(Settle::Stopped);
     rig.finish();
 }
@@ -252,8 +279,8 @@ fn a_failure_puts_the_tune_back_and_takes_the_mark_away() {
     assert_eq!((incident.kind, incident.detail.contains("a float answer")), (IncidentKind::TestFailed, true));
     // Kept until now, it is failed; and it stays so in the file.
     let check = |profile: Profile| {
-        assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Failed, false));
-        assert!(!profile.can_apply_at_start);
+        assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Failed, false));
+        assert!(!profile.can_apply_automatically);
         assert!(profile.state_detail.unwrap().contains("a test of it failed"));
         assert_eq!(profile.tests.stability.unwrap().outcome, TestOutcome::Failed);
     };
@@ -278,7 +305,7 @@ fn a_tune_lost_under_the_test_fails_whatever_the_load_says() {
     assert_eq!(rig.profile(&profile.id).state, ProfileState::Failed);
     // The client learns it with its next word, and its own end changes
     // nothing any more.
-    assert!(rig.engine.report_test(test, "heavy", 2, None).unwrap());
+    assert_eq!(rig.engine.report_test(test, "heavy", 2, None).unwrap(), LoadNext::Stop);
     let (result, change) = rig.engine.end_test(test, said(LoadEnd::Clean)).unwrap();
     assert_eq!((result.outcome, change.lines.len()), (TestOutcome::Failed, 0));
     rig.finish();
@@ -328,7 +355,7 @@ fn a_machine_that_went_down_under_a_test_fails_a_kept_profile_before_it_is_appli
     let lines = lines.join(" ");
     assert!(lines.contains("the machine went down while the test ran"), "{lines}");
     let profile = rig.profile(&profile.id);
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Failed, false));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Failed, false));
     rig.engine.start_up_apply();
     assert_eq!(rig.offset(), Some(0));
     assert!(rig.file().under_way.is_none());
@@ -380,12 +407,12 @@ fn changed_values_take_the_results_and_the_mark_with_them() {
     // A new name takes neither.
     let renamed = ProfileDraft { name: "Faster".into(), ..marked(&profile, true) };
     let profile = rig.engine.put_profile(&renamed).unwrap();
-    assert!(profile.apply_at_start && profile.tests.stability_passed());
+    assert!(profile.automatic.any() && profile.tests.stability_passed());
     // New values are stored, and take both.
     let changed = ProfileDraft { values: mem(200_000), ..marked(&profile, true) };
     let profile = rig.engine.put_profile(&changed).unwrap();
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Untested, false));
-    assert!(profile.tests.is_empty() && !profile.can_apply_at_start);
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Untested, false));
+    assert!(profile.tests.is_empty() && !profile.can_apply_automatically);
     assert!(profile.state_detail.unwrap().contains("has to pass the stability test"));
     rig.finish();
 }
@@ -467,7 +494,7 @@ fn a_cancelled_test_is_told_to_stop_and_ends_unfinished() {
     rig.go_on(test, 5);
     let change = rig.engine.cancel_test("me").unwrap();
     assert!(change.state.run.unwrap().stopping);
-    assert!(rig.engine.report_test(test, "heavy", 9, None).unwrap());
+    assert_eq!(rig.engine.report_test(test, "heavy", 9, None).unwrap(), LoadNext::Stop);
     let (result, change) = rig.engine.end_test(test, said(LoadEnd::Stopped)).unwrap();
     assert_eq!((result.outcome, result.detail.as_str()), (TestOutcome::NotFinished, "it was stopped after 5 s"));
     // Its client is told; nothing is kept of it.
@@ -511,7 +538,7 @@ fn a_test_goes_on_in_the_engine_that_replaces_another() {
     let next = engine_over(&rig.dir, &rig.controls, &rig.driver, MONDAY);
     assert!(next.test_at_start().is_empty(), "it is under way, not left behind");
     assert_eq!(next.test_state().run.map(|run| run.id), Some(test));
-    assert!(!next.report_test(test, "heavy", 9, None).unwrap());
+    assert_eq!(next.report_test(test, "heavy", 9, None).unwrap(), LoadNext::GoOn);
     drop(next);
     rig.finish();
 }

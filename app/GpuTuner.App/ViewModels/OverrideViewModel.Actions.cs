@@ -111,44 +111,4 @@ public sealed partial class OverrideViewModel
                 return (ForeignRemovedMessage(result), false);
             }));
     }
-
-    /// <summary>
-    /// The "allow" box was clicked so that it would show <paramref name="allow"/>. Switching it
-    /// on asks first. The box goes back to showing what the service has stored, whatever
-    /// happens. Never throws.
-    /// </summary>
-    public Task SetAllowAsync(bool allow)
-    {
-        if (!CanToggleAllow || _client is not { } client || allow == AllowChecked)
-        {
-            Render();
-            return Task.CompletedTask;
-        }
-
-        if (allow && Put(AllowQuestion) != Answer.Go)
-        {
-            Render();
-            return Task.CompletedTask;
-        }
-
-        if (!CanToggleAllow || !ReferenceEquals(_client, client))
-        {
-            Report(Part.Allow, ChangedWhileAskedAllow, isError: true);
-            Render();
-            return Task.CompletedTask;
-        }
-
-        return Start(client, _gpu, AllowCall(client, allow));
-    }
-
-    /// <summary>set_allow_unvalidated_overrides; its line goes under the switch.</summary>
-    private PageCall AllowCall(ServiceClient client, bool allow) => new(
-        Methods.SetAllowUnvalidatedOverrides, Part.Allow, "Not changed. ", "the setting was changed",
-        Writes: true,
-        async (service, ct) =>
-        {
-            var settings = (await service.SetAllowUnvalidatedOverridesAsync(allow, ct)).Settings;
-            if (settings is not null && ReferenceEquals(_client, client)) _settings = settings;
-            return (AllowOutcome(allow, settings), settings is null || settings.AllowUnvalidatedOverrides != allow);
-        });
 }

@@ -1,14 +1,17 @@
 //! Start-up apply and the boot guard.
 //!
-//! A profile marked "apply at start" is applied when the service starts,
+//! The profile marked for what feeds the machine at that moment is applied
+//! when the service starts (what happens when the supply changes later is in
+//! [`super::switching`], through the same guarded apply),
 //! once per run of Windows at most, and only when it is `kept`, holds only
-//! values that cannot make the GPU unstable or passed the stability test on
-//! the graphics driver and firmware of now, and the boot guard is clear.
+//! values that cannot make the GPU unstable or passed the stability test, on
+//! whatever graphics driver and firmware, and the boot guard is clear.
 //! The apply at start is made at the `tune` level, with one exception.
 //!
 //! A profile that holds a value above its control's factory maximum (a
 //! raised limit) is applied at start with the level its mark was made with,
-//! which is `override` for such a mark ([`super::ops`]), and only while the
+//! which is `override` for such a mark ([`super::ops`]), only once it has
+//! passed the stability test, and only while the
 //! power-ceiling override on that GPU is `on_trial` or `kept` at that moment.
 //! Otherwise it is passed over with a line in the log, and the profile and
 //! its mark stay as they are: the override may simply not have been checked
@@ -26,15 +29,16 @@
 //! stops, Windows shuts down, or the values are taken away on purpose before
 //! that. A record that is still "in progress" when Windows has started anew
 //! means that the last start-up apply may have brought the machine down:
-//! nothing is applied, and the profile becomes `suspect`.
+//! nothing is applied, and the profile becomes `suspect` and loses its marks.
 //!
 //! A run of Windows is told from the next by the creation time of the
 //! Windows System process, never by the clock. When that cannot be read,
 //! nothing is applied at start.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use gt_core::{GpuId, IncidentKind, Profile, ProfileEvent, TuningSource, TuningValues};
+use gt_core::{GpuId, IncidentKind, Profile, Supply, TuningSource, TuningValues};
 use gt_platform::secure_dir::Trust;
 
 use super::rules;
@@ -46,8 +50,9 @@ use crate::tuning::{
 };
 
 /// Why a profile is `suspect` after the boot guard tripped on it.
-pub const BOOT_GUARD_TRIPPED: &str = "the last start-up apply of this profile did not end in an \
-    orderly way, so the machine may have gone down under it; it has to be applied and kept again";
+pub const BOOT_GUARD_TRIPPED: &str = "the last time it was applied by itself did not end in an \
+    orderly way, so the machine may have gone down under it; it has to be applied, kept and marked \
+    again";
 
 /// How the service settles the start-up applies of its run
 /// ([`crate::Engine::settle_start_up_apply`]).
@@ -62,10 +67,28 @@ pub enum Settle {
     Stopped,
 }
 
-/// A start-up apply of this run of the service that is not settled yet.
+/// An apply of a profile that the service makes by itself, under the boot
+/// guard.
+pub(super) struct Watched {
+    /// Why it is made.
+    pub source: TuningSource,
+    /// The level it is made with.
+    pub level: ApplyLevel,
+    /// This run of Windows.
+    pub session: u64,
+    /// What a refusal is recorded as.
+    pub refused: IncidentKind,
+    /// When it is made, as the end of "was not applied".
+    pub when: String,
+}
+
+/// A start-up apply of this run of the service that is not settled yet, or
+/// one the service made by itself since (`super::switching`), which is
+/// watched and settled the same way.
 #[derive(Debug, Clone)]
 struct Pending {
     gpu: GpuId,
+    source: TuningSource,
     /// The id of the profile.
     profile: String,
     /// The values that were applied.
@@ -87,10 +110,25 @@ struct Pending {
 /// Windows.
 pub(crate) type CeilingNow<'a> = &'a dyn Fn(&GpuId) -> Result<(), String>;
 
+impl Pending {
+    /// It at the head of a line for the log.
+    fn title(&self) -> String {
+        let what = match self.source {
+            TuningSource::PluggedIn => "apply when plugged in",
+            TuningSource::OnBattery => "apply on battery",
+            _ => "start-up apply",
+        };
+        format!("{what} for {}: the profile {}", self.gpu, self.profile)
+    }
+}
+
 /// The start-up applies of this run of the service that are not settled.
 #[derive(Default)]
 pub(crate) struct StartUp {
     pending: Mutex<Vec<Pending>>,
+    /// How many applies were ever noted here: each has two minutes of its
+    /// own.
+    made: AtomicU64,
     /// The GPUs and profiles whose raised journal entry the recovery of the
     /// tuning journal set aside at this start of the service, before the
     /// boot guard looks: one crash is set aside once.
@@ -137,6 +175,7 @@ impl StartUp {
     }
 
     fn push(&self, pending: Pending) {
+        self.made.fetch_add(1, Ordering::SeqCst);
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).push(pending);
     }
 
@@ -153,6 +192,11 @@ impl StartUp {
     /// How many start-up applies are waiting to be settled.
     pub(crate) fn len(&self) -> usize {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    /// How many applies the service made by itself in this run.
+    pub(crate) fn made(&self) -> u64 {
+        self.made.load(Ordering::SeqCst)
     }
 
     /// Whether a start-up apply on `gpu` is waiting to be settled.
@@ -177,9 +221,11 @@ impl StartUp {
     }
 }
 
-/// Why the stability test `profile` passed no longer counts on `target`: it
-/// was made on another graphics driver or another firmware, or it cannot be
-/// told whether it was. `None` when it counts. Pure.
+/// That the stability test `profile` passed is of another graphics driver or
+/// another firmware than those of `target`, or cannot be told to be of these;
+/// `None` when it is of these, or there is none. It is said, and keeps
+/// nothing from being applied (owner, 2026-12-21: testing again after a
+/// driver update is optional). Pure.
 fn test_is_old(profile: &Profile, target: &Target<'_>) -> Option<String> {
     let test = profile.tests.stability.as_ref()?;
     let (driver, vbios) = (target.driver_version.as_deref(), target.vbios_version.as_deref());
@@ -193,14 +239,13 @@ fn test_is_old(profile: &Profile, target: &Target<'_>) -> Option<String> {
         ("GPU firmware", known(test.vbios_version.as_deref()), known(vbios))
     };
     Some(format!(
-        "it passed the stability test on another {} ({}; now {}). It can be applied by hand; once \
-         it passes the test again it is applied at start again",
+        "; its stability test was passed on another {} ({}; now {})",
         what.0, what.1, what.2
     ))
 }
 
 /// A profile as a log line names it.
-fn named(profile: &Profile) -> String {
+pub(super) fn named(profile: &Profile) -> String {
     format!("the profile `{}` ({})", profile.name, profile.id)
 }
 
@@ -249,17 +294,18 @@ impl Folder<'_> {
 #[derive(Clone, Copy)]
 struct Start<'a, 'h> {
     home: &'a Home<'h>,
-    folder: &'a Folder<'a>,
     /// This run of Windows; `None` when it cannot be told.
     session: Option<u64>,
+    /// What feeds the machine.
+    supply: Supply,
     /// The GPUs the boot guard has just tripped on.
     tripped: &'a [GpuId],
     ceiling_now: CeilingNow<'a>,
 }
 
 impl Tuning {
-    /// Applies, to each GPU, the profile of its model that is marked "apply
-    /// at start", when everything allows it. **Writes to hardware**, through
+    /// Applies, to each GPU, the profile of its model that is marked for
+    /// `supply`, when everything allows it. **Writes to hardware**, through
     /// the one apply, with the source `start_up`. Returns lines for the
     /// service log, one per decision.
     ///
@@ -286,11 +332,13 @@ impl Tuning {
         &self,
         home: &Home<'_>,
         session: Option<u64>,
+        supply: Supply,
         targets: impl FnOnce() -> Vec<Target<'a>>,
         ceiling_now: CeilingNow<'_>,
     ) -> Vec<String> {
         const NOTHING: &str = "start-up apply: nothing is applied at start";
         let _op = self.begin();
+        self.switching.begins_on(supply);
         let Some((dir, trust)) = home.writable() else {
             return vec![format!("{NOTHING}: {}", home.memory_reason)];
         };
@@ -319,13 +367,17 @@ impl Tuning {
         // Set aside by recovery at this start: known to the boot guard
         // above, and for no later start.
         self.start_up.forget_aside_at_start();
-        if !self.profiles.list().iter().any(|profile| profile.apply_at_start) {
-            lines.push("start-up apply: no profile is marked to be applied at start".to_owned());
+        if !self.profiles.list().iter().any(|profile| profile.automatic.on(supply)) {
+            // The boot guard has said why there is none any more.
+            if tripped.is_empty() {
+                let nothing = "start-up apply: no profile is marked to be applied at start";
+                lines.push(nothing.to_owned());
+            }
             return lines;
         }
         for target in targets() {
-            let at = Start { home, folder: &folder, session, tripped: &tripped, ceiling_now };
-            let line = self.start_one(&at, &mut records, target);
+            let at = Start { home, session, supply, tripped: &tripped, ceiling_now };
+            let line = self.start_one(&at, &records, target);
             lines.extend(line);
         }
         lines
@@ -393,11 +445,12 @@ impl Tuning {
                 continue;
             };
             let names = |entry: &&crate::tuning::JournalEntry| {
-                entry.source == TuningSource::StartUp
+                entry.source.is_automatic()
                     && entry.profile.as_deref() == Some(record.profile.as_str())
             };
             let mut pending = Pending {
                 gpu: gpu.clone(),
+                source: TuningSource::StartUp,
                 profile: record.profile.clone(),
                 values: TuningValues::default(),
                 boot_session: session,
@@ -483,20 +536,20 @@ impl Tuning {
                 lines.extend(self.trip_raised(home, folder, records, &record));
                 continue;
             }
-            let why = Some(BOOT_GUARD_TRIPPED.to_owned());
-            let event = ProfileEvent::BootGuardTripped;
-            let noted = self.profiles.note(home, &record.profile, event, why, unix_now());
+            let why = BOOT_GUARD_TRIPPED.to_owned();
+            let noted = self.profiles.set_aside(home, &record.profile, why);
             // A profile that was deleted since has no state left to mark.
             let (name, after) = match self.profiles.get(&record.profile) {
                 Some(profile) => (
                     named(&profile),
-                    ", and the profile is suspect until it has been applied and kept again",
+                    ", and the profile is suspect and not applied by itself until it has been \
+                     applied, kept and marked again",
                 ),
                 None => (format!("the profile {} (no longer stored)", record.profile), ""),
             };
             let detail = format!(
-                "{name} was not applied at start: its last start-up apply did not end in an \
-                 orderly way, so the machine may have gone down under it. Nothing was \
+                "{name} was not applied at start: the last time it was applied by itself did not \
+                 end in an orderly way, so the machine may have gone down under it. Nothing was \
                  applied{after}"
             );
             self.incident(home, gpu, IncidentKind::SuspectAtStart, detail.clone(), |_| {});
@@ -594,22 +647,22 @@ impl Tuning {
 
     /// Decides about one GPU at start, applies its profile when everything
     /// allows it, and returns the log line; none for a GPU whose model has
-    /// no profile marked "apply at start", or on which the boot guard has
+    /// no profile marked for the supply, or on which the boot guard has
     /// just tripped.
     fn start_one(
         &self,
         at: &Start<'_, '_>,
-        records: &mut StartRecords,
+        records: &StartRecords,
         target: Target<'_>,
     ) -> Option<String> {
-        let Start { home, folder, session, tripped, ceiling_now } = *at;
+        let Start { home, session, supply, tripped, ceiling_now, .. } = *at;
         let gpu = target.id;
         let model = target.pci?;
         if tripped.contains(gpu) {
             return None;
         }
         let list = self.profiles.list();
-        let marked = list.iter().find(|p| p.gpu_model == model && p.apply_at_start)?;
+        let marked = list.iter().find(|p| p.gpu_model == model && p.automatic.on(supply))?;
         let name = named(marked);
         let skipped = |why: &str| format!("start-up apply for {gpu}: {name} is not applied: {why}");
         // Refused before anything was written, and worth an incident: the
@@ -619,18 +672,13 @@ impl Tuning {
             self.incident(home, gpu, IncidentKind::StartApplyRefused, detail, |_| {});
             skipped(why)
         };
-        let Some(profile) = rules::applied_at_start(&list, &model) else {
+        let Some(profile) = rules::marked_for(&list, &model, supply) else {
             return Some(skipped(&format!(
                 "it is {}, and only a kept profile whose values cannot make the GPU unstable, or \
                  passed the stability test, is applied at start",
                 marked.state
             )));
         };
-        if profile.needs_its_test() {
-            if let Some(why) = test_is_old(profile, &target) {
-                return Some(refused(&why));
-            }
-        }
         let Some(session) = session else {
             return Some(refused(
                 "this run of Windows cannot be told from the last one, because the start time \
@@ -651,59 +699,116 @@ impl Tuning {
         if state.is_applied() {
             return Some(refused("values are already applied to this GPU"));
         }
-        // A limit above the factory maximum: applied with the level of its
-        // mark, and only while a ceiling of this app's is in force. Passed
-        // over before the boot guard's record is written, so that nothing at
-        // all is done, and the profile and its mark stay as they are.
-        let above = self.above_max_now(home, &target, &profile.values);
-        let raised = above.iter().find(|above| above.max.is_some()).copied();
-        let level = match raised {
-            None => ApplyLevel::Tune,
-            Some(first) => {
-                if self.profiles.mark_level(&profile.id) < ApplyLevel::Override {
-                    return Some(skipped(&format!(
-                        "it holds {}, and its mark to be applied at start was not made by an \
-                         elevated administrator (the `override` access level), which a limit \
-                         above the factory maximum needs; an elevated administrator can mark it \
-                         again",
-                        first.words()
-                    )));
-                }
-                if let Err(why) = ceiling_now(gpu) {
-                    return Some(skipped(&format!(
-                        "it holds {}, and a limit above the factory maximum is applied at start \
-                         only while a power ceiling of GPUTuner's is on trial or kept on this \
-                         GPU: {why}. The profile and its mark stay as they are, and a later start \
-                         applies it once the ceiling is in force",
-                        first.words()
-                    )));
-                }
-                ApplyLevel::Override
+        let level = match self.level_for(home, &target, profile, ceiling_now) {
+            Ok(level) => level,
+            Err(why) => return Some(skipped(&why)),
+        };
+        let watched = Watched {
+            source: TuningSource::StartUp,
+            level,
+            session,
+            refused: IncidentKind::StartApplyRefused,
+            when: "at start".to_owned(),
+        };
+        let (gpu, line) = (gpu.clone(), self.apply_watched(home, target, profile, &watched));
+        Some(format!("start-up apply for {gpu}: {line}"))
+    }
+
+    /// The level `profile` is applied with when nobody asks: `tune`, or for
+    /// a limit above the factory maximum that of its mark, and only while a
+    /// ceiling of this app's is in force and once it has passed the
+    /// stability test. `Err` is why it is not applied. Passed over before
+    /// the boot guard's record is written, so that nothing at all is done,
+    /// and the profile and its mark stay as they are. Reads only.
+    pub(super) fn level_for(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+        profile: &Profile,
+        ceiling_now: CeilingNow<'_>,
+    ) -> Result<ApplyLevel, String> {
+        let above = self.above_max_now(home, target, &profile.values);
+        let Some(first) = above.iter().find(|above| above.max.is_some()) else {
+            return Ok(ApplyLevel::Tune);
+        };
+        if self.profiles.mark_level(&profile.id) < ApplyLevel::Override {
+            return Err(format!(
+                "it holds {}, and its mark to be applied at start was not made by an \
+                 elevated administrator (the `override` access level), which a limit \
+                 above the factory maximum needs; an elevated administrator can mark it \
+                 again",
+                first.words()
+            ));
+        }
+        // A mark is made only after a pass; one from before that rule waits
+        // for it.
+        if !profile.tests.stability_passed() {
+            return Err(format!(
+                "it holds {}, and a profile with a limit above the factory maximum is \
+                 applied at start only once it has passed the stability test. The profile \
+                 and its mark stay as they are",
+                first.words()
+            ));
+        }
+        ceiling_now(target.id).map_err(|why| {
+            format!(
+                "it holds {}, and a limit above the factory maximum is applied at start \
+                 only while a power ceiling of GPUTuner's is on trial or kept on this \
+                 GPU: {why}. The profile and its mark stay as they are, and a later start \
+                 applies it once the ceiling is in force",
+                first.words()
+            )
+        })?;
+        Ok(ApplyLevel::Override)
+    }
+
+    /// Applies `profile` to `target` without anybody asking, as `watched`
+    /// says, under the boot guard: its record is written "in progress" and
+    /// flushed before the hardware is touched, and settled two minutes
+    /// later. **Writes to hardware**, through the one apply. Returns the end
+    /// of the line for the log. Called with the operation held and nothing
+    /// applied to the GPU.
+    pub(super) fn apply_watched(
+        &self,
+        home: &Home<'_>,
+        target: Target<'_>,
+        profile: &Profile,
+        watched: &Watched,
+    ) -> String {
+        let (gpu, name) = (target.id.clone(), named(profile));
+        let old_test = test_is_old(profile, &target).unwrap_or_default();
+        let refused = |why: &str| {
+            let detail = format!("{name} was not applied {}: {why}", watched.when);
+            self.incident(home, &gpu, watched.refused, detail, |_| {});
+            format!("{name} is not applied: {why}")
+        };
+        let Some((dir, trust)) = home.writable() else { return refused(home.memory_reason) };
+        let folder = Folder { dir, trust };
+        let mut records = match store::load_start_records(dir, trust) {
+            Ok(records) => records,
+            Err(error) => {
+                return refused(&format!("the record of start-up applies cannot be read: {error}"))
             }
         };
-        // The record first, written and flushed before the hardware is
-        // touched.
         records.set(StartRecord {
             gpu: gpu.clone(),
             profile: profile.id.clone(),
-            boot_session: session,
+            boot_session: watched.session,
             phase: StartPhase::InProgress,
             at_unix_s: unix_now(),
-            raised: raised.is_some(),
+            raised: watched.level == ApplyLevel::Override,
         });
-        if let Err(error) = folder.save(records) {
-            records.clear(gpu);
-            return Some(refused(&format!(
+        if let Err(error) = folder.save(&records) {
+            return refused(&format!(
                 "the record that is written before a start-up apply could not be kept: {error}"
-            )));
+            ));
         }
-        let incident_before = state.last_incident;
+        let incident_before = self.state(&gpu).last_incident;
         // At the `tune` level, unless the profile holds a limit above the
         // factory maximum whose mark was made with `override`, and a ceiling
         // is in force: whatever came between the look above and the apply,
-        // nothing else above a factory maximum is written at start.
-        let request = Request::of_profile(profile, TuningSource::StartUp, level);
-        let gpu = gpu.clone();
+        // nothing else above a factory maximum is written.
+        let request = Request::of_profile(profile, watched.source, watched.level);
         match self.apply_locked(home, move || target, &request) {
             Ok(applied) => {
                 let raised = self.raised_now(&gpu);
@@ -717,38 +822,36 @@ impl Tuning {
                     )
                 };
                 self.start_up.push(Pending {
-                    gpu: gpu.clone(),
+                    gpu,
+                    source: watched.source,
                     profile: profile.id.clone(),
                     values: profile.values,
-                    boot_session: session,
+                    boot_session: watched.session,
                     raised,
                     released: false,
                 });
                 let before = applied.state.before.as_ref().map_or_else(String::new, plain);
-                Some(format!(
-                    "start-up apply for {gpu}: {name} was applied: {}; before: {before}{with}",
+                format!(
+                    "{name} was applied: {}; before: {before}{with}{old_test}",
                     describe(&profile.values)
-                ))
+                )
             }
             Err(error) => {
                 records.clear(&gpu);
-                let cleared = folder.save(records);
+                let cleared = folder.save(&records);
                 // A write that failed has recorded its own incident.
                 if self.state(&gpu).last_incident == incident_before {
-                    let detail = format!("{name} was not applied at start: {error}");
-                    self.incident(home, &gpu, IncidentKind::StartApplyRefused, detail, |_| {});
+                    let detail = format!("{name} was not applied {}: {error}", watched.when);
+                    self.incident(home, &gpu, watched.refused, detail, |_| {});
                 }
-                let mut line = format!(
-                    "start-up apply for {gpu}: {name} was not applied: {error}; the profile \
-                     stays kept"
-                );
+                let mut line = format!("{name} was not applied: {error}; the profile stays kept");
                 if let Err(error) = cleared {
                     line.push_str(&format!(
                         "; the record of this attempt could not be cleared ({error}), so the \
                          boot guard will take it for an apply that did not end"
                     ));
                 }
-                Some(line)
+                line
             }
         }
     }

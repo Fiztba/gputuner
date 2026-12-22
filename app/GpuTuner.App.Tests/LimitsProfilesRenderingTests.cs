@@ -229,7 +229,9 @@ public sealed class LimitsProfilesRenderingTests
                 Has(TuningViewModel.HowToSave);
                 break;
             case "profiles-listed":
-                Has("Start with Windows");
+                Has("Apply automatically");
+                Has("Plugged in");
+                Has("On battery");
                 Has("Temperature 84 °C · Power 120 W");
                 break;
             case "profiles-suspect":

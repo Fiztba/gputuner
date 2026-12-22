@@ -13,7 +13,7 @@ use super::tests::{gpu, temp_dir};
 use super::tests_ceiling::{id, image, one_gpu};
 use super::tests_ceiling_store::{in_dir, names, reader, service};
 use super::*;
-use crate::ceiling::plan::{PROOF_NEEDED, UNVALIDATED_NOT_ALLOWED};
+use crate::ceiling::plan::PROOF_NEEDED;
 use crate::ceiling::{PlanError, NO_IMAGE};
 use crate::testing::{fake_current_map, fake_key_value, Fake, FakeCeiling};
 
@@ -54,7 +54,7 @@ fn without_an_image_there_is_no_map_and_the_key_is_still_read() {
     let plan = engine.plan_override(&id(), &three_ceilings()).unwrap();
     assert!(plan.values.is_empty() && plan.warnings.is_empty());
     use PlanBlockerId::*;
-    assert_eq!(ids(&plan), [NoMap, ProofNeeded, UnvalidatedNotAllowed]);
+    assert_eq!(ids(&plan), [NoMap, ProofNeeded]);
     assert_eq!(plan.blockers[0].text, NO_IMAGE);
     assert_eq!(ceiling.key_reads(), 1, "a fresh read of the key");
     assert!(ceiling.encoded().is_empty(), "nothing to encode without a map");
@@ -92,11 +92,11 @@ fn with_an_image_the_plan_is_built_from_a_fresh_map_and_the_backends_encoding() 
     // No adapter rating is stored: the one warning, acknowledged.
     let warned: Vec<_> = plan.warnings.iter().map(|w| (w.id, w.acknowledged)).collect();
     assert_eq!(warned, [(OverrideWarningId::AdapterRating, true)], "{plan:?}");
-    // In this build no proof has passed and the switch is off, always.
+    // No proof has passed.
     let texts: Vec<_> = plan.blockers.iter().map(|blocker| blocker.text.as_str()).collect();
-    assert_eq!(texts, [PROOF_NEEDED, UNVALIDATED_NOT_ALLOWED]);
+    assert_eq!(texts, [PROOF_NEEDED]);
 
-    // The proof has neither, and so nothing stands in its way.
+    // The proof needs none, and so nothing stands in its way.
     let proof = engine.plan_override(&id(), &OverrideRequest::proof()).unwrap();
     assert!(proof.proof && proof.can_apply(), "{proof:?}");
     assert_eq!(proof.values[0].value, 174_000);
@@ -109,7 +109,7 @@ fn with_an_image_the_plan_is_built_from_a_fresh_map_and_the_backends_encoding() 
     let both = vec![OverrideWarningId::FarAboveFactory, OverrideWarningId::AdapterRating];
     let acknowledged = OverrideRequest { acknowledged: both, ..far };
     let plan = engine.plan_override(&id(), &acknowledged).unwrap();
-    assert_eq!(ids(&plan), [PlanBlockerId::ProofNeeded, PlanBlockerId::UnvalidatedNotAllowed]);
+    assert_eq!(ids(&plan), [PlanBlockerId::ProofNeeded]);
 
     // The errors of the rules, and a backend that refuses to encode.
     let low = OverrideRequest { power_ceiling_mw: Some(170_000), ..OverrideRequest::default() };

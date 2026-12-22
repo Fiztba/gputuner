@@ -46,7 +46,7 @@ pub(super) fn mark_denied(
     }
     match error {
         CliError::Service { message, .. } => {
-            CliError::LimitNeedsElevation { command: "profile at-start", said: message }
+            CliError::LimitNeedsElevation { command: "profile automatic", said: message }
         }
         other => explain(other, Kind::Store),
     }

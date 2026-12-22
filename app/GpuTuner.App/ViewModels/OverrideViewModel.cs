@@ -33,11 +33,9 @@ public sealed partial class OverrideViewModel : ObservableObject
     private string? _gpu;
     private bool _older;
     private bool _foreignOlder;
-    private MachineSettings? _settings;
     private (string Text, bool IsError) _foreignMessage = (string.Empty, false);
     private (string Text, bool IsError) _planMessage = (string.Empty, false);
     private (string Text, bool IsError) _keepRemoveMessage = (string.Empty, false);
-    private (string Text, bool IsError) _allowMessage = (string.Empty, false);
     private (string Text, bool IsError) _reloadMessage = (string.Empty, false);
     private (string Text, bool IsError) _imageMessage = (string.Empty, false);
 
@@ -46,7 +44,7 @@ public sealed partial class OverrideViewModel : ObservableObject
 
     /// <summary>
     /// Asks the user every question of the override's parts (the removal, the lone reload,
-    /// another program's values, the switch, replacing the firmware image) and returns the
+    /// another program's values, replacing the firmware image) and returns the
     /// answer. The window shows its question dialog with "Cancel" as the default; tests give
     /// their own. Without it, or when it fails, the answer is "Cancel" and nothing is sent that
     /// asks first.
@@ -278,37 +276,11 @@ public sealed partial class OverrideViewModel : ObservableObject
 
     public bool HasKeepRemoveMessage => _keepRemoveMessage.Text.Length > 0;
 
-    // Allow ceilings that have not been validated.
-
-    public string AllowText => AllowLabel;
-
-    /// <summary>What the service has stored. The box always goes back to it.</summary>
-    public bool AllowChecked => _settings?.AllowUnvalidatedOverrides == true;
-
-    public string AllowLine => _settings is null ? AllowUnknownText
-        : _settings.AllowUnvalidatedOverrides ? AllowOnText : AllowOffText;
-
-    public bool CanToggleAllow =>
-        _client is not null && !_calling && !_carrying && !_older && Elevated && _settings is not null;
-
-    public string AllowMessage => _allowMessage.Text;
-
-    public bool AllowMessageIsError => _allowMessage.IsError;
-
-    public bool HasAllowMessage => _allowMessage.Text.Length > 0;
-
     /// <summary>True while a call that only reads may be made for the selected GPU.</summary>
     private bool CanRead => _client is not null && !_calling && Shown is not null;
 
     /// <summary>True while a call that needs the <c>override</c> level may be made for the selected GPU.</summary>
     private bool CanChange => CanRead && !_carrying && Elevated;
-
-    /// <summary>Puts a new session's machine settings in place. Makes no call; the states already shown stay until the GPU is read again.</summary>
-    internal void ShowSession(MachineSettings? settings)
-    {
-        _settings = settings;
-        Render();
-    }
 
     /// <summary>The GPU the page is about; null when none is selected. Reads it when connected.</summary>
     internal void SetGpu(string? gpu)

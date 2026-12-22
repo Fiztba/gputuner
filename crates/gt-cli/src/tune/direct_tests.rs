@@ -189,8 +189,8 @@ fn direct_mode_lists_the_stored_profiles_and_says_when_it_cannot_read_them() {
         name: "Quiet".into(),
         gpu_model: pci,
         values: TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() },
-        apply_at_start: false,
-        can_apply_at_start: true,
+        automatic: gt_core::Automatic::NONE,
+        can_apply_automatically: true,
         state: ProfileState::Kept,
         state_detail: None,
         created_at_unix_s: 1_762_790_000,
@@ -207,7 +207,7 @@ fn direct_mode_lists_the_stored_profiles_and_says_when_it_cannot_read_them() {
     for part in [
         "GPUTuner profiles (source: direct)\nThe in-process engine only reads: ",
         "\nQuiet\n  id: p-3f9a1c0e5b7d2a41\n  sets: GPU temperature limit 80.0 C\n  \
-         state: kept (confirmed after use)\n  applies when Windows starts: no\n  applied now: no\n",
+         state: kept (confirmed after use)\n  applied automatically: no\n  applied now: no\n",
     ] {
         assert!(text.contains(part), "{part:?} missing from:\n{text}");
     }

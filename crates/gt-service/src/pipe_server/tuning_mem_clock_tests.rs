@@ -117,13 +117,13 @@ fn a_profile_with_the_offset_is_stored_applied_and_refused_the_start_up_mark_unt
     let mut client = rig.server.connect();
     let values = json!({ "mem_clock_offset_khz": 150_000 });
     let draft = |apply_at_start: bool| json!({ "profile": {
-        "name": "Fast", "gpu": rig.gpu, "values": values, "apply_at_start": apply_at_start
+        "name": "Fast", "gpu": rig.gpu, "values": values, "automatic": gt_core::Automatic::from(apply_at_start)
     } });
     let error = client.refused(m::PutProfile::NAME, draft(true));
     assert_eq!(error.code, ErrorCode::InvalidParams);
     assert_eq!(error.message, gt_engine::profiles::NOT_TESTED_AT_START);
     let stored = client.ok::<m::PutProfile>(draft(false)).profile;
-    assert!(!stored.can_apply_at_start);
+    assert!(!stored.can_apply_automatically);
     assert!(rig.controls.writes().is_empty());
     let applied = client.call(m::Apply::NAME, json!({ "gpu": rig.gpu, "profile": stored.id })).outcome.unwrap();
     assert_eq!(applied["state"]["applied"], values);

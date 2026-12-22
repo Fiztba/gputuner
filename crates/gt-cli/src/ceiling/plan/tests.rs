@@ -357,7 +357,7 @@ fn an_unknown_gpu_is_refused_with_the_ids_before_anything_is_asked() {
     assert_eq!(failure_code(&error), 2);
     assert_eq!(fake.methods(), [Method::GetSystem]);
     // With several GPUs a plan has to be told which one.
-    let mut fake = Fake::service();
+    let mut fake = Fake::two_to_tune();
     fake.answer(Method::PlanOverride, Answer::Result(reply(&example_plan())));
     let error =
         run_override(&mut fake, &plan_command(OverrideRequest::proof(), None), false).unwrap_err();

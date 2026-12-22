@@ -53,8 +53,7 @@ impl Tuning {
         let mut settled: Vec<(Pending, String)> = Vec::new();
         let mut any_survived = false;
         for one in &pending {
-            let gpu = &one.gpu;
-            let start = format!("start-up apply for {gpu}: the profile {}", one.profile);
+            let (gpu, start) = (&one.gpu, one.title());
             // One whose values were taken away on purpose is settled as
             // stopped, whatever this settling is for.
             let how = if one.released { Settle::Stopped } else { how };
@@ -177,7 +176,10 @@ impl Tuning {
         }
         let target = targets.iter().find(|target| target.id == gpu);
         let target = target.ok_or("the GPU is not there to be read")?;
+        // A power limit the driver let go of and the watch writes again is
+        // no sign of a tune that did not last.
         in_place(target, values, self.commanded_for(gpu, values))
+            .or_else(|why| if self.only_let_go(target, values) { Ok(()) } else { Err(why) })
     }
 
     /// Notes that what was applied to `gpu` at start was taken away on
@@ -221,8 +223,7 @@ impl Tuning {
             let mut lines = Vec::new();
             for one in &released {
                 if set_phase(&mut records, one, StartPhase::Stopped) {
-                    let start = format!("start-up apply for {}: the profile {}", one.gpu, one.profile);
-                    lines.push(stopped_line(&start, true));
+                    lines.push(stopped_line(&one.title(), true));
                 }
             }
             match lines.is_empty() {

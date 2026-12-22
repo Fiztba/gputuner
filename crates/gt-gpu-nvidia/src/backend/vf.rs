@@ -32,9 +32,15 @@
 //!   not named and whose offset changed makes the write fail, so that the
 //!   engine puts the curve back. Nothing else is read back here: the engine's
 //!   apply reads every point's offset.
+//! - *The memory clock offset takes the curve's offsets away.* NVML's set
+//!   call for it leaves every point at 0 (seen on the development laptop on
+//!   2026-12-22), so that write goes through [`keeping_the_curve`], which
+//!   puts back what the curve held.
 //!
 //! The table calls go through [`TableCalls`], which the NVAPI GPU
 //! implements and the tests fake: no test calls the real set function.
+
+use std::time::Duration;
 
 use gt_core::backend::{ItemError, Partial};
 use gt_core::control::{ControlId, ControlReading};
@@ -320,6 +326,54 @@ pub(super) fn write_vf_curve(
         )));
     }
     Ok(())
+}
+
+/// How long the driver is given to take the curve's offsets away after the
+/// memory clock offset was set. When it does was not seen closer than
+/// within a second.
+const TAKEN_WAIT: Duration = Duration::from_millis(1_000);
+/// How often the curve is looked at in that time.
+const TAKEN_POLL: Duration = Duration::from_millis(20);
+
+/// The offsets the curve holds now, when they can be read. Get calls only.
+fn held_now(calls: &impl TableCalls) -> Option<VfOffsets> {
+    let curve = calls.read_tables().and_then(|tables| tables.curve()).ok()?;
+    VfOffsets::in_force(&curve)
+}
+
+/// Makes `write`, which sets the memory clock offset, and leaves the V/F
+/// curve as it was. **Writes to the driver** twice where the curve holds an
+/// offset: the driver takes every offset of the curve away with that write,
+/// and they are written again ([`write_vf_curve`], within the range `range`
+/// answers) as soon as they are gone, or not at all when they are still
+/// there after [`TAKEN_WAIT`]. A curve that holds none, or cannot be read,
+/// is left alone and costs no wait. `pause` is passed in so that this is
+/// tested without waiting.
+pub(super) fn keeping_the_curve(
+    calls: Option<&impl TableCalls>,
+    range: impl Fn() -> Result<ClockOffsets, GpuError>,
+    mut pause: impl FnMut(Duration),
+    write: impl FnOnce() -> Result<(), GpuError>,
+) -> Result<(), GpuError> {
+    let held = calls.and_then(|calls| Some((calls, held_now(calls)?)));
+    write()?;
+    let Some((calls, held)) = held.filter(|(_, held)| !held.is_own()) else { return Ok(()) };
+    let mut waited = Duration::ZERO;
+    while held_now(calls).is_none_or(|now| now == held) {
+        if waited >= TAKEN_WAIT {
+            return Ok(());
+        }
+        pause(TAKEN_POLL);
+        waited += TAKEN_POLL;
+    }
+    write_vf_curve(calls, &held, &range()).map_err(|error| {
+        GpuError::other(format!(
+            "with {} the driver took the offsets of {} away, and they could not be written again: \
+             {error}",
+            ControlId::MemClockOffset.label(),
+            ControlId::VfCurve.label()
+        ))
+    })
 }
 
 #[cfg(test)]

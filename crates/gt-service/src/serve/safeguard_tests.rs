@@ -118,12 +118,13 @@ fn a_raised_profile_comes_back_at_every_start_until_a_brake_sets_it_aside() {
             name: "Raised".into(),
             gpu: Some(id.clone()),
             values: TuningValues { power_limit_mw: Some(190_000), ..TuningValues::default() },
-            apply_at_start: false,
+            automatic: gt_core::Automatic::NONE,
         };
         let raised = engine.put_profile_as(&draft, Override).unwrap();
         engine.apply_profile(&id, &raised.id, Override).unwrap();
         engine.keep(&id).unwrap();
-        let marked = ProfileDraft { id: Some(raised.id.clone()), apply_at_start: true, ..draft };
+        engine.pass_stability_test(&id);
+        let marked = ProfileDraft { id: Some(raised.id.clone()), automatic: gt_core::Automatic::BOTH, ..draft };
         let raised = engine.put_profile_as(&marked, Override).unwrap();
         engine.revert(&id).unwrap();
         assert!(engine.shutdown_within(Duration::from_secs(5)));
@@ -151,7 +152,7 @@ fn a_raised_profile_comes_back_at_every_start_until_a_brake_sets_it_aside() {
     assert_eq!(state.status, TuningStatus::None);
     assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::SetAside));
     let listed = client.ok::<m::ListProfiles>(json!({})).profiles.remove(0);
-    assert_eq!((listed.state, listed.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((listed.state, listed.automatic.any()), (ProfileState::Suspect, false));
     drop(client);
     run.stop.request();
     assert_eq!(run.outcome(), CLEAN_STOP);
@@ -166,7 +167,7 @@ fn a_raised_profile_comes_back_at_every_start_until_a_brake_sets_it_aside() {
     assert_eq!(machine.controls.writes().len(), writes, "nothing was written");
     assert_eq!(machine.power(), Some(175_000));
     let stored = load_profiles(&machine.dir, &test_trust()).unwrap().remove(0);
-    assert_eq!((stored.state, stored.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((stored.state, stored.automatic.any()), (ProfileState::Suspect, false));
     drop(client);
     run.stop.request();
     assert_eq!(run.outcome(), CLEAN_STOP);
@@ -184,12 +185,13 @@ fn a_raised_start_up_apply_is_put_back_at_a_windows_shutdown_and_comes_back_at_t
             name: "Raised".into(),
             gpu: Some(id.clone()),
             values: TuningValues { power_limit_mw: Some(185_000), ..TuningValues::default() },
-            apply_at_start: false,
+            automatic: gt_core::Automatic::NONE,
         };
         let raised = engine.put_profile_as(&draft, Override).unwrap();
         engine.apply_profile(&id, &raised.id, Override).unwrap();
         engine.keep(&id).unwrap();
-        let marked = ProfileDraft { id: Some(raised.id.clone()), apply_at_start: true, ..draft };
+        engine.pass_stability_test(&id);
+        let marked = ProfileDraft { id: Some(raised.id.clone()), automatic: gt_core::Automatic::BOTH, ..draft };
         engine.put_profile_as(&marked, Override).unwrap();
         engine.revert(&id).unwrap();
         assert!(engine.shutdown_within(Duration::from_secs(5)));

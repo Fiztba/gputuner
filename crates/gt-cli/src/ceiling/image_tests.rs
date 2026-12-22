@@ -221,7 +221,7 @@ fn what_the_service_refuses_is_said() {
 fn with_several_gpus_one_has_to_be_named() {
     let file = TempFile::new("which.rom", Some(&[1, 2, 3]));
     let mut service = Pieces::new(reply(&example_state()));
-    service.system = example("get_system.response.json")["result"].clone();
+    service.system = crate::tune::tests::two_to_tune();
     let error = run(&mut service, &image_command(&file.0), false).unwrap_err();
     assert!(matches!(error, CliError::WhichGpu(_)), "{error:?}");
     assert!(error.to_string().contains("'override image' has to be told which one"), "{error}");

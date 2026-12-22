@@ -76,6 +76,7 @@ impl Stamp {
             values: self.values,
             applied_at_unix_s: None,
             profile: profile.map(|(id, values)| Tested { id, values }),
+            raised_power_limit_mw: None,
             driver_version: self.driver_version.clone(),
             vbios_version: self.vbios_version.clone(),
             load_version: self.load_version.clone(),

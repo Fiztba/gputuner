@@ -151,9 +151,14 @@ public sealed partial class TestsViewModel : ObservableObject
     public string TimeLeft => Run switch
     {
         null => string.Empty,
-        { Kind: TestKind.Comparison, Piece: null } warming => AtMostLeftText(LeftOf(warming)),
+        { AtMost: true } or { Kind: TestKind.Comparison, Piece: null } => AtMostLeftText(LeftOf(Run)),
         var run => TimeLeftText(LeftOf(run)),
     };
+
+    /// <summary>Under the card's name, once the test has had its ten minutes and goes on; empty otherwise.</summary>
+    public string StabilityNote => IsTesting && Run!.AtMost ? HeatSettling : string.Empty;
+
+    public bool HasStabilityNote => StabilityNote.Length > 0;
 
     public string Power => Whole(_sample?.PowerMw, "W");
 
@@ -220,28 +225,34 @@ public sealed partial class TestsViewModel : ObservableObject
 
     public string Badge => OfApplied switch
     {
-        { Outcome: TestOutcome.Passed } passed => NoLongerCounts(passed, _versions) is null ? PassedWord : TestAgainWord,
+        { Outcome: TestOutcome.Passed } => PassedWord,
         { Outcome: TestOutcome.Failed } => FailedWord,
         _ => NotTestedWord,
     };
 
+    /// <summary>A pass counts whatever driver it is of; one of another driver or firmware asks for attention.</summary>
     public StateKind BadgeKind => Badge switch
     {
-        PassedWord => StateKind.Fine,
-        TestAgainWord => StateKind.Attention,
+        PassedWord => PassedOn(OfApplied!, _versions) is null ? StateKind.Fine : StateKind.Attention,
         FailedWord => StateKind.Problem,
         _ => StateKind.Information,
     };
 
-    /// <summary>When it was, or why it does not count any more.</summary>
+    /// <summary>When it was, or that a pass is of another driver or firmware than there is now.</summary>
     public string BadgeNote => OfApplied switch
     {
         null => string.Empty,
-        { Outcome: TestOutcome.Passed } passed when NoLongerCounts(passed, _versions) is { } why => why,
+        { Outcome: TestOutcome.Passed } passed when PassedOn(passed, _versions) is { } which => which,
         var result => Format.Ago(result.AtUnixS, Clock()),
     };
 
     public bool HasBadgeNote => BadgeNote.Length > 0;
+
+    /// <summary>What a pass alone would not say; empty when there is nothing.</summary>
+    public string PassedRemark => IsIdle && OfApplied is { Outcome: TestOutcome.Passed, Figures.Ending: { } ending }
+        ? RemarkOf(ending) : string.Empty;
+
+    public bool HasPassedRemark => PassedRemark.Length > 0;
 
     /// <summary>The result stands there but while the stability test runs: then the time left does.</summary>
     public bool ShowsBadge => !IsTesting;

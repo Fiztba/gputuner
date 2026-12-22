@@ -115,22 +115,6 @@
                     <TextBlock Text="{Binding ForeignMessage}" Tag="{Binding ForeignMessageIsError}" Style="{StaticResource Outcome}"
                                Visibility="{Binding HasForeignMessage, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
-
-                <!-- Allow ceilings that have not been validated: shows what the service has stored; a
-                     click asks it, and the box goes back to what it stored. The box's own words
-                     name it; no heading. -->
-                <StackPanel x:Name="AllowPart" Margin="0,16,0,0"
-                            Visibility="{Binding HasState, Converter={StaticResource BoolToVisibility}}">
-                    <CheckBox x:Name="AllowBox" Click="OnAllow" IsChecked="{Binding AllowChecked, Mode=OneWay}"
-                              IsEnabled="{Binding CanToggleAllow}" HorizontalAlignment="Left"
-                              ToolTip="{Binding NeedsAdminTip}" ToolTipService.ShowOnDisabled="True"
-                              AutomationProperties.Name="{Binding AllowText}">
-                        <TextBlock Text="{Binding AllowText}" TextWrapping="Wrap" />
-                    </CheckBox>
-                    <TextBlock Text="{Binding AllowLine}" Style="{StaticResource Muted}" Margin="0,6,0,0" />
-                    <TextBlock Text="{Binding AllowMessage}" Tag="{Binding AllowMessageIsError}" Style="{StaticResource Outcome}"
-                               Visibility="{Binding HasAllowMessage, Converter={StaticResource BoolToVisibility}}" />
-                </StackPanel>
             </StackPanel>
         </Expander>
 

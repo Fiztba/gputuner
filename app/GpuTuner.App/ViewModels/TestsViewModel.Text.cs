@@ -21,7 +21,7 @@ public sealed partial class TestsViewModel
     public const string StartingText = "Starting...";
     public const string StopText = "Stop";
     public const string StoppingText = "Stopping...";
-    public const string LengthNote = "10 minutes at full power";
+    public const string LengthNote = "10 to 20 minutes at full power";
     public const string CompareText = "Compare";
     public const string CompareLengthNote = "3 to 8 minutes at full power";
     public const string NothingAppliedNote = "Apply a tune first.";
@@ -41,10 +41,18 @@ public sealed partial class TestsViewModel
     public const string NotTestedWord = "Not tested";
     public const string PassedWord = "Passed";
     public const string FailedWord = "Failed";
-    public const string TestAgainWord = "Test again";
-    public const string DriverChanged = "The graphics driver changed";
-    public const string FirmwareChanged = "The GPU's firmware changed";
+
+    /// <summary>What the stability test does once it has had its ten minutes.</summary>
+    public const string HeatSettling = "Waiting for the heat to settle";
+
+    // Which driver or firmware a pass is of, when it is not the one there is now.
+    public const string OlderDriver = "On an older graphics driver";
+    public const string OtherDriver = "On another graphics driver";
+    public const string OlderFirmware = "On older GPU firmware";
+    public const string OtherFirmware = "On other GPU firmware";
     public const string VersionNotKnown = "The driver's version is not known";
+
+    public const string BatteryHelped = "The battery had to help the power adapter.";
     public const string NotFinishedTitle = "Not finished";
     public const string OwnSettingsFailedTitle = "This GPU makes errors without any tune";
     public const string PutBack = "The settings were put back.";
@@ -57,13 +65,17 @@ public sealed partial class TestsViewModel
     public const string LastTest = "Last stability test";
     public const string LastComparison = "Last speed comparison";
 
-    /// <summary>The note in a profile's row: it changes clocks, and no pass allows its start mark.</summary>
+    /// <summary>
+    /// The note in a profile's row: it changes clocks or raises a limit above the factory maximum,
+    /// and no pass allows its start mark.
+    /// </summary>
     public const string ProfileNotTested = "Start with Windows needs a passed stability test";
 
-    /// <summary>The same for a marked profile whose pass is another driver's or firmware's.</summary>
-    public const string ProfileTestAgain = "Not started with Windows: new graphics driver, test again";
+    /// <summary>The same on a PC with a battery, where a profile is marked for each power source.</summary>
+    public const string AutomaticNotTested = "Automatic use needs a passed stability test";
 
-    public const string ProfileTestAgainFirmware = "Not started with Windows: new GPU firmware, test again";
+    /// <summary>The start of the note of a marked profile whose pass is another driver's or firmware's.</summary>
+    internal const string TestedPrefix = "Tested ";
 
     internal const string ReadFailedPrefix = "The tests could not be read: ";
     internal const string UnreadableAnswer = "the service's answer could not be read.";
@@ -85,34 +97,69 @@ public sealed partial class TestsViewModel
         CultureInfo.InvariantCulture, $"Up to {(Math.Max(1, seconds) + 59) / 60} min left");
 
     /// <summary>
-    /// Why <paramref name="passed"/> does not count on <paramref name="now"/>: the driver or the
-    /// firmware is another, or one of the two versions is not known then or now. Null when it
-    /// counts. The rule is the service's (<c>TestResult::counts_on</c>).
+    /// Which driver or firmware <paramref name="passed"/> is of, when it is not the one of
+    /// <paramref name="now"/>, or when that cannot be told; null when it is. The pass counts all the
+    /// same: testing again after an update is the user's choice.
     /// </summary>
-    internal static string? NoLongerCounts(TestResult passed, TestVersions now)
+    internal static string? PassedOn(TestResult passed, TestVersions now)
     {
         if (passed.DriverVersion is null || now.Driver is null) return VersionNotKnown;
-        if (passed.DriverVersion != now.Driver) return DriverChanged;
-        return passed.VbiosVersion is not null && passed.VbiosVersion == now.Firmware ? null : FirmwareChanged;
+        if (passed.DriverVersion != now.Driver) return IsOlder(passed.DriverVersion, now.Driver) ? OlderDriver : OtherDriver;
+        if (passed.VbiosVersion is null || now.Firmware is null || passed.VbiosVersion == now.Firmware) return null;
+        return IsOlder(passed.VbiosVersion, now.Firmware) ? OlderFirmware : OtherFirmware;
     }
 
     /// <summary>
-    /// The line in a profile's row when it is not, or cannot be, started with Windows for want of
-    /// a stability test; empty otherwise. <paramref name="now"/> is null while the service knows
-    /// no tests. The service decides; its marks say all but whether a pass still counts.
+    /// Whether a version is lower than another, part by part: "566.14" and "95.06.25.00.4A", whose
+    /// parts are decimal or hexadecimal, so the longer part is the higher.
     /// </summary>
-    internal static string NoteFor(Profile profile, TestVersions? now)
+    internal static bool IsOlder(string then, string now)
     {
-        if (now is null || LimitValues.IsEmpty(profile.Values)) return string.Empty;
-        if (!profile.CanApplyAtStart) return ProfileNotTested;
-        if (!profile.ApplyAtStart || !LimitValues.ChangesClocks(profile.Values)) return string.Empty;
-        if (profile.Tests?.Stability is not { Outcome: TestOutcome.Passed } passed) return ProfileNotTested;
-        return NoLongerCounts(passed, now) switch
+        var (one, other) = (then.Split('.'), now.Split('.'));
+        for (var i = 0; i < Math.Min(one.Length, other.Length); i++)
         {
-            null => string.Empty,
-            FirmwareChanged => ProfileTestAgainFirmware,
-            _ => ProfileTestAgain,
-        };
+            var (a, b) = (one[i].TrimStart('0'), other[i].TrimStart('0'));
+            var order = a.Length != b.Length ? a.Length - b.Length : string.CompareOrdinal(a.ToUpperInvariant(), b.ToUpperInvariant());
+            if (order != 0) return order < 0;
+        }
+
+        return one.Length < other.Length;
+    }
+
+    /// <summary>
+    /// The line in a profile's row about its stability test: that it needs one to be started with
+    /// Windows, or that the one it passed is of another driver or firmware; empty otherwise.
+    /// <paramref name="raises"/>: it holds a limit above the factory maximum, and may be marked but
+    /// for the test. <paramref name="now"/> is null while the service knows no tests. The service
+    /// decides what starts.
+    /// </summary>
+    internal static string NoteFor(Profile profile, TestVersions? now, bool raises = false, bool hasBattery = false)
+    {
+        var notTested = hasBattery ? AutomaticNotTested : ProfileNotTested;
+        if (now is null || LimitValues.IsEmpty(profile.Values)) return string.Empty;
+        if (!profile.CanApplyAutomatically) return notTested;
+        if (!raises && !(profile.Automatic.Any && LimitValues.ChangesClocks(profile.Values))) return string.Empty;
+        if (profile.Tests?.Stability is not { Outcome: TestOutcome.Passed } passed) return notTested;
+        return profile.Automatic.Any && PassedOn(passed, now) is { } which && which != VersionNotKnown
+            ? TestedPrefix + char.ToLowerInvariant(which[0]) + which[1..]
+            : string.Empty;
+    }
+
+    /// <summary>
+    /// What a pass alone would not say, in a line each: that the raised power limit was not
+    /// reached, and that the battery had to help. Neither is a failure.
+    /// </summary>
+    internal static string RemarkOf(TestEnding ending)
+    {
+        var lines = new List<string>();
+        if (ending is { ReachedTheRaisedLimit: false, RaisedPowerLimitMw: { } limit })
+        {
+            var held = ending.LimitedBy == LimiterReason.Thermal ? "Held at {0} by the temperature limit" : "The GPU drew {0}";
+            lines.Add(string.Format(CultureInfo.InvariantCulture, held, Whole(ending.FullPowerMw, "W")) + $", so {Whole(limit, "W")} was not tested.");
+        }
+
+        if (ending.BatteryHelped) lines.Add(BatteryHelped);
+        return string.Join("\n", lines);
     }
 
     /// <summary>"3.1 % faster", "2.0 % slower"; null when no difference was measured, or one that rounds to nothing.</summary>
@@ -222,8 +269,42 @@ public sealed partial class TestsViewModel
             rows.Add(new("Temperature", $"{Whole(figures.CoreTempPeakMc, "°C")} at most{hotspot}"));
         }
 
+        if (figures.Ending is { } ending) rows.AddRange(EndOf(ending));
         rows.Add(new("Graphics driver", Format.Text(result.DriverVersion)));
         return rows;
+    }
+
+    /// <summary>How the GPU ran at the end of a test, for Details.</summary>
+    private static IEnumerable<MissingRow> EndOf(TestEnding ending)
+    {
+        if (ending.FullPowerMw is not null)
+        {
+            var held = ending.LimitedBy switch
+            {
+                LimiterReason.Thermal => ", held by the temperature limit",
+                LimiterReason.Power => ", held by the power limit",
+                _ => string.Empty,
+            };
+            yield return new("Power at the end", $"{Whole(ending.FullPowerMw, "W")} at full load{held}");
+        }
+
+        var temperatures = new[] { ("Core", ending.CoreTempMc), ("hotspot", ending.HotspotTempMc), ("memory", ending.MemoryTempMc) }
+            .Where(one => one.Item2 is not null)
+            .Select(one => $"{one.Item1} {Whole(one.Item2, "°C")}")
+            .ToList();
+        if (temperatures.Count > 0)
+        {
+            var rising = ending.Settled == false ? "; still getting warmer" : string.Empty;
+            yield return new("Heat at the end", string.Join(", ", temperatures) + rising);
+        }
+
+        if (ending.RaisedPowerLimitMw is { } limit)
+        {
+            var reached = ending.ReachedTheRaisedLimit switch { true => ", reached", false => ", not reached", null => string.Empty };
+            yield return new("Raised power limit", Whole(limit, "W") + reached);
+        }
+
+        if (ending.BatteryHelped) yield return new("Battery", "It had to help the power adapter");
     }
 
     private static string Whole(long? thousandths, string unit) => Format.Scaled(thousandths, 1000.0, "0", unit);

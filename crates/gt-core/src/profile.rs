@@ -45,6 +45,96 @@ pub enum ProfileState {
     Suspect,
 }
 
+/// What feeds the machine: the two a profile can be marked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Supply {
+    /// The mains, through the power adapter or a desktop's power supply.
+    Mains,
+    /// The battery.
+    Battery,
+}
+
+impl Supply {
+    /// What Windows says feeds the machine; `None` when it cannot tell.
+    pub fn of(on_ac: Option<bool>) -> Option<Self> {
+        on_ac.map(|on_ac| if on_ac { Supply::Mains } else { Supply::Battery })
+    }
+
+    /// The other one.
+    pub const fn other(self) -> Self {
+        match self {
+            Supply::Mains => Supply::Battery,
+            Supply::Battery => Supply::Mains,
+        }
+    }
+}
+
+/// When the service applies a profile by itself: at its start and when the
+/// supply changes, one mark for each supply. A file or a draft from before
+/// 2026-12-22 has one mark for both, `apply_at_start`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "AutomaticAsWritten")]
+pub struct Automatic {
+    /// Applied while the machine runs on mains.
+    pub mains: bool,
+    /// Applied while it runs on its battery.
+    pub battery: bool,
+}
+
+/// The two forms it is read in.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AutomaticAsWritten {
+    AtStart(bool),
+    Each { mains: bool, battery: bool },
+}
+
+impl From<AutomaticAsWritten> for Automatic {
+    fn from(written: AutomaticAsWritten) -> Self {
+        match written {
+            AutomaticAsWritten::AtStart(both) => both.into(),
+            AutomaticAsWritten::Each { mains, battery } => Self { mains, battery },
+        }
+    }
+}
+
+impl From<bool> for Automatic {
+    /// Both marks, or neither.
+    fn from(both: bool) -> Self {
+        Self { mains: both, battery: both }
+    }
+}
+
+impl Automatic {
+    /// Not applied by itself.
+    pub const NONE: Self = Self { mains: false, battery: false };
+    /// Applied whatever feeds the machine.
+    pub const BOTH: Self = Self { mains: true, battery: true };
+
+    /// Whether there is a mark at all.
+    pub const fn any(self) -> bool {
+        self.mains || self.battery
+    }
+
+    /// Whether the mark for `supply` is there.
+    pub const fn on(self, supply: Supply) -> bool {
+        match supply {
+            Supply::Mains => self.mains,
+            Supply::Battery => self.battery,
+        }
+    }
+
+    /// These marks without those of `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self { mains: self.mains && !other.mains, battery: self.battery && !other.battery }
+    }
+
+    /// Whether `other` has every one of these marks.
+    pub const fn within(self, other: Self) -> bool {
+        !self.without(other).any()
+    }
+}
+
 /// Something that happens to a profile and can move its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProfileEvent {
@@ -170,22 +260,23 @@ pub struct Profile {
     pub gpu_model: PciIds,
     /// The values it sets. A control it does not name is left as it is.
     pub values: TuningValues,
-    /// Whether it is applied when the service starts. At most one profile
-    /// per GPU model is.
-    pub apply_at_start: bool,
-    /// Whether its values allow the mark "apply at start" at all: every
+    /// When it is applied by itself. At most one profile per GPU model has
+    /// the mark for a supply.
+    #[serde(alias = "apply_at_start")]
+    pub automatic: Automatic,
+    /// Whether its values allow it to be marked `automatic` at all: every
     /// value in it is of a kind that may be applied at start
     /// ([`TuningValues::safe_for_start_up`]), or its newest stability test
     /// was passed. Worked out from the values and the results, never taken
     /// from a client or from the file. A profile that needs its test also has
-    /// to be `kept` to be marked, and is applied at start only while the
-    /// graphics driver and the firmware are those it was tested on. It says nothing of the
+    /// to be `kept` to be marked. It says nothing of the
     /// factory maximum, which this crate does not know: for a profile that
     /// holds a limit above it, the service allows the mark only when the
     /// profile is `kept` and the client holds the `override` level, and
     /// refuses it otherwise (`access_denied` for the level, `invalid_params`
     /// for a profile not kept), whatever this says.
-    pub can_apply_at_start: bool,
+    #[serde(alias = "can_apply_at_start")]
+    pub can_apply_automatically: bool,
     /// How far it has been proven: the user's word and what happened to it.
     /// What its tests came to is `tests`; a pass does not change the state.
     pub state: ProfileState,
@@ -213,12 +304,14 @@ impl Profile {
         !self.values.safe_for_start_up()
     }
 
-    /// Works out `can_apply_at_start` from the values and the results, and
-    /// clears an "apply at start" mark they do not allow.
+    /// Works out `can_apply_automatically` from the values and the results, and
+    /// clears marks they do not allow.
     pub fn refresh_computed(&mut self) {
-        self.can_apply_at_start =
+        self.can_apply_automatically =
             !self.values.is_empty() && (!self.needs_its_test() || self.tests.stability_passed());
-        self.apply_at_start &= self.can_apply_at_start;
+        if !self.can_apply_automatically {
+            self.automatic = Automatic::NONE;
+        }
     }
 
     /// Moves the state by `event` at `now_unix_s`, with `detail` as the
@@ -251,8 +344,9 @@ pub struct ProfileDraft {
     pub gpu: Option<GpuId>,
     /// The values it sets.
     pub values: TuningValues,
-    /// Whether it is applied when the service starts.
-    pub apply_at_start: bool,
+    /// When it is applied by itself.
+    #[serde(alias = "apply_at_start")]
+    pub automatic: Automatic,
 }
 
 /// Why a name is refused. The texts are what the client is told.

@@ -395,16 +395,6 @@ public sealed class OverrideTextTests
     }
 
     [Fact]
-    public void TheSwitchsAnswerIsSaidAsTheServiceStoredIt()
-    {
-        var settings = Result<SetAllowUnvalidatedOverridesResult>(Methods.SetAllowUnvalidatedOverrides).Settings;
-        Assert.Equal("Switched on for this machine.", OverrideViewModel.AllowOutcome(true, settings));
-        Assert.Equal(
-            "The service was asked to switch it off, but its settings say it is on.",
-            OverrideViewModel.AllowOutcome(false, settings));
-    }
-
-    [Fact]
     public void ARefusalIsSaidInTheServicesSentenceAndNotPermittedAsNeedsAdministrator()
     {
         Assert.Equal(

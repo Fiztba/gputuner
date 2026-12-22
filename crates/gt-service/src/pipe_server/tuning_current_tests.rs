@@ -216,10 +216,10 @@ fn a_profile_with_a_current_limit_is_stored_and_applied_over_the_wire() {
     let mut client = rig.server.connect();
     let values = json!({ "power_limit_mw": 150_000, "input_current_limit_ma": 12_000 });
     let draft = json!({ "profile": {
-        "name": "Input", "gpu": rig.gpu, "values": values, "apply_at_start": false
+        "name": "Input", "gpu": rig.gpu, "values": values, "automatic": { "mains": false, "battery": false }
     } });
     let stored = client.ok::<m::PutProfile>(draft).profile;
-    assert!(stored.can_apply_at_start);
+    assert!(stored.can_apply_automatically);
     assert!(rig.controls.writes().is_empty());
     let applied = client.call(m::Apply::NAME, json!({ "gpu": rig.gpu, "profile": stored.id })).outcome.unwrap();
     assert_eq!(applied["state"]["applied"], values);

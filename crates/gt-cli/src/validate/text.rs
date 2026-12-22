@@ -3,10 +3,10 @@
 use std::fmt::Write as _;
 
 use gt_core::validation::{
-    lasted_words, Comparison, Difference, StoredTest, TestFigures, TestKind, TestOutcome,
-    TestResult, TestState, COMPARISON_ORDER, STABILITY_SECONDS,
+    lasted_words, Comparison, Difference, StoredTest, TestEnding, TestFigures, TestKind,
+    TestOutcome, TestResult, TestState, COMPARISON_ORDER, STABILITY_MOST_SECONDS, STABILITY_SECONDS,
 };
-use gt_core::TuningValues;
+use gt_core::{LimiterReason, TuningValues};
 
 use crate::tune::text::values;
 use crate::tune::when;
@@ -24,13 +24,15 @@ pub(crate) fn before_start(kind: TestKind) -> String {
             .to_owned();
     }
     format!(
-        "The stability test keeps the GPU at full load for {} and checks every answer it gives.\n\
+        "The stability test keeps the GPU at full load for {}, and on until the heat has settled,\n\
+         at most {}. It checks every answer the GPU gives.\n\
          It tests what is applied now, or the GPU's own settings when nothing is.\n\
          If an answer is wrong or the driver stops responding, what is applied is put back.\n\
          The fans will be loud. Save your work first, and leave the laptop plugged in.\n\
          \n\
          To start it: gputuner test stability --yes\n",
-        lasted_words(STABILITY_SECONDS)
+        lasted_words(STABILITY_SECONDS),
+        lasted_words(STABILITY_MOST_SECONDS)
     )
 }
 
@@ -104,6 +106,31 @@ fn figures(out: &mut String, figures: &TestFigures, indent: &str) {
         let hotspot = figures.hotspot_temp_peak_mc.map(|mc| format!(", hotspot {}", degrees(mc)));
         let _ = writeln!(out, "{indent}temperature: {} at most{}", degrees(core), hotspot.unwrap_or_default());
     }
+    if let Some(ending) = &figures.ending {
+        ended(out, ending, indent);
+    }
+}
+
+/// How the GPU ran at the end, and what a pass does not say.
+fn ended(out: &mut String, ending: &TestEnding, indent: &str) {
+    let by = match ending.limited_by {
+        Some(LimiterReason::Thermal) => ", held by the temperature limit",
+        Some(LimiterReason::Power) => ", held by the power limit",
+        _ => "",
+    };
+    if let (Some(power), Some(core)) = (ending.full_power_mw, ending.core_temp_mc) {
+        let _ = writeln!(out, "{indent}full load at the end: {} at {}{by}", watts(power), degrees(core));
+    }
+    if ending.settled == Some(false) {
+        let _ = writeln!(out, "{indent}the GPU was still getting warmer when the test ended");
+    }
+    let limit = ending.raised_power_limit_mw;
+    if let (Some(false), Some(limit)) = (ending.reached_the_raised_limit(), limit) {
+        let _ = writeln!(out, "{indent}the raised power limit of {} was not reached", watts(limit));
+    }
+    if ending.battery_helped {
+        let _ = writeln!(out, "{indent}the battery had to help");
+    }
 }
 
 /// What a result says, below its first line.
@@ -167,7 +194,11 @@ pub(crate) fn show(
         let (which, far) = match run.kind {
             TestKind::Stability => (
                 "the stability test",
-                format!("{} of {}", lasted_words(run.lasted_s), lasted_words(run.seconds)),
+                if run.lasted_s < STABILITY_SECONDS {
+                    format!("{} of {}", lasted_words(run.lasted_s), lasted_words(STABILITY_SECONDS))
+                } else {
+                    format!("{}, until the heat has settled", lasted_words(run.lasted_s))
+                },
             ),
             TestKind::Comparison => (
                 "the comparison",

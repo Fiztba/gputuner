@@ -19,7 +19,6 @@ public enum PlanBlockerId
     UnconfirmedField,
     ProofNeeded,
     ProofFailed,
-    UnvalidatedNotAllowed,
     UnacknowledgedWarning,
     Other,
 }

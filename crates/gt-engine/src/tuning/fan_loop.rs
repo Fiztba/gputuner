@@ -170,7 +170,8 @@ impl FanLoops {
         Marks { restarts: self.restarts.load(Ordering::SeqCst), suspended: clock() }
     }
 
-    /// Notes that the fan setting applied to `gpu` was seen in place now.
+    /// Notes that what is applied to `gpu`, a fan setting or anything else,
+    /// was seen in place now.
     pub(crate) fn seen(&self, gpu: &GpuId) {
         let marks = self.marks();
         let mut seen = lock(&self.seen);
@@ -178,7 +179,7 @@ impl FanLoops {
         seen.push((gpu.clone(), marks));
     }
 
-    /// What the machine went through since the fan setting of `gpu` was
+    /// What the machine went through since what is applied to `gpu` was
     /// last seen in place, as the end of a sentence: the service saw an
     /// adapter come back from a restart, or the machine woke. `None` when
     /// neither, or when it was never seen in place.

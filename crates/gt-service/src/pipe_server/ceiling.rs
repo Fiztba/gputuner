@@ -2,12 +2,12 @@
 //! ("Service, command line and window" in "Milestones 4 and 6" of
 //! `docs/ARCHITECTURE.md`): `get_override` and `plan_override`, which only
 //! read and need `read`, and `put_firmware_image`, `read_firmware_image`,
-//! `apply_override`, `remove_override`, `keep_override` and
-//! `set_allow_unvalidated_overrides`, which need `override`.
+//! `apply_override`, `remove_override` and `keep_override`, which need
+//! `override`.
 //! `read_firmware_image`, in `read`, has the service read the image from the
 //! driver itself and keep it as a file's would be kept. `apply_override` and `remove_override` write the
 //! registry and are in `write`, with `keep_override`, which writes the
-//! override journal only; the machine switch is in `switch`.
+//! override journal only.
 //!
 //! None of the others writes to hardware, the driver or the registry. `get_override` and
 //! `plan_override` are a fresh read for the request, made on the session's
@@ -41,7 +41,6 @@ use crate::log;
 
 mod read;
 pub(crate) mod reload;
-mod switch;
 mod write;
 
 /// What is added to the sentence of an image that could not be kept when

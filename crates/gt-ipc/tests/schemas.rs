@@ -80,8 +80,8 @@ fn check_profile_examples(
         let name = profile.name.as_str();
         assert!(is_profile_id(&profile.id), "{}", profile.id);
         assert_eq!(validate_profile_name(name), Ok(name), "{name}");
-        assert_eq!(profile.can_apply_at_start, profile.values.safe_for_start_up(), "{name}");
-        assert!(!profile.apply_at_start || profile.can_apply_at_start, "{name}");
+        assert_eq!(profile.can_apply_automatically, profile.values.safe_for_start_up(), "{name}");
+        assert!(!profile.automatic.any() || profile.can_apply_automatically, "{name}");
         // Only a failed or a suspect profile says why.
         let explains = matches!(profile.state, ProfileState::Failed | ProfileState::Suspect);
         assert_eq!(profile.state_detail.is_some(), explains, "{name}");
@@ -101,7 +101,7 @@ fn check_profile_examples(
             assert_ne!(profile.id, other.id);
             let same_model = profile.gpu_model == other.gpu_model;
             assert!(!(same_model && same_profile_name(&profile.name, &other.name)));
-            assert!(!(same_model && profile.apply_at_start && other.apply_at_start));
+            assert!(!(same_model && profile.automatic.any() && other.automatic.any()));
         }
     }
 
@@ -111,7 +111,7 @@ fn check_profile_examples(
     assert_eq!(draft.id, None, "the example creates a profile");
     let gpu = draft.gpu.clone().expect("a new profile names the GPU it is for");
     assert_eq!((&stored.name, stored.values), (&draft.name, draft.values));
-    assert_eq!(stored.apply_at_start, draft.apply_at_start);
+    assert_eq!(stored.automatic.any(), draft.automatic.any());
     assert_eq!((stored.state, stored.last_applied_at_unix_s), (ProfileState::Untested, None));
     assert_eq!(stored.created_at_unix_s, stored.updated_at_unix_s);
 
@@ -218,7 +218,7 @@ fn check_fans_examples(seen: &mut BTreeSet<String>) {
     assert!(matches!(curve, FanSetting::Curve { .. }), "{curve:?}");
     // A profile may hold a curve, which the service's loop runs; with the
     // guard watching it, it may be applied at start.
-    assert!(!draft.apply_at_start && draft.values.safe_for_start_up());
+    assert!(!draft.automatic.any() && draft.values.safe_for_start_up());
     seen.insert(name.to_owned());
 }
 
@@ -327,7 +327,7 @@ fn check_vf_curve_examples(seen: &mut BTreeSet<String>) {
         assert_eq!(draft.values, holds, "{name}");
         // A clock can make the GPU unstable: such a profile is never applied
         // at start.
-        assert!(!draft.apply_at_start && !draft.values.safe_for_start_up());
+        assert!(!draft.automatic.any() && !draft.values.safe_for_start_up());
         seen.insert(name.to_owned());
     }
 }
@@ -340,7 +340,7 @@ fn check_validation_methods(seen: &mut BTreeSet<String>) {
 
     let shown = check_method::<m::GetTest>(seen).state;
     let run = shown.run.expect("a test is under way");
-    assert_eq!((run.seconds, run.stopping), (gt_core::validation::STABILITY_SECONDS, false));
+    assert_eq!((run.seconds, run.stopping), (gt_core::validation::STABILITY_MOST_SECONDS, false));
     let begun = check_method::<m::StartTest>(seen);
     let first = begun.state.run.expect("it has begun");
     assert_eq!((begun.id, begun.seconds, first.phase), (first.id, first.seconds, None));
@@ -393,7 +393,7 @@ fn check_validation_examples(seen: &mut BTreeSet<String>) {
     let list = round_trip::<m::ListProfilesResult>(name, &result);
     let profile = &list.profiles[0];
     assert!(profile.needs_its_test() && profile.tests.stability_passed());
-    assert!(profile.apply_at_start && profile.can_apply_at_start);
+    assert!(profile.automatic.any() && profile.can_apply_automatically);
     seen.insert(name.to_owned());
 }
 
@@ -602,8 +602,6 @@ fn every_schema_file_round_trips_through_its_type() {
     assert_eq!(reload.state.status, OverrideStatus::Written);
     assert!(reload.state.reload_begun_at_unix_s.is_some());
     assert!(kept_override.reload_begun_at_unix_s.is_none());
-    let switched = check_method::<gt_ipc::methods::SetAllowUnvalidatedOverrides>(&mut seen);
-    assert!(switched.settings.allow_unvalidated_overrides);
     let plan = check_method::<gt_ipc::methods::PlanOverride>(&mut seen).plan;
     // The plan's example obeys the rules: what it would write lies above
     // the factory value of the field it touches, and it cannot be applied
@@ -979,7 +977,6 @@ fn access_levels_follow_the_contract() {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides
             | Method::RemoveForeignOverride
             | Method::ReloadDriver => Access::Override,
             _ => Access::Read,
@@ -1003,7 +1000,6 @@ fn access_levels_follow_the_contract() {
         Method::ApplyOverride,
         Method::RemoveOverride,
         Method::KeepOverride,
-        Method::SetAllowUnvalidatedOverrides,
         Method::RemoveForeignOverride,
         Method::ReloadDriver,
     ];

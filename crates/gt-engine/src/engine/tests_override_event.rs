@@ -93,7 +93,6 @@ fn an_apply_that_failed_after_changing_the_key_sends_the_state_it_left() {
     assert_eq!(told(&events), expected);
     // Refused before anything was written: nothing.
     machine.ceiling.set_write_fault(None);
-    machine.switch(false);
     assert!(machine.apply(&ceiling_request()).is_err());
     assert_eq!(told(&events), []);
 }

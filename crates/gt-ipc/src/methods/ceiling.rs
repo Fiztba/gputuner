@@ -20,7 +20,7 @@
 //! checks the size and the hash, takes the image, and answers with the
 //! override's state.
 
-use gt_core::{GpuId, KeyValue, MachineSettings, OverridePlan, OverrideRequest, OverrideState};
+use gt_core::{GpuId, KeyValue, OverridePlan, OverrideRequest, OverrideState};
 use serde::{Deserialize, Serialize};
 
 use super::{Method, MethodSpec};
@@ -118,13 +118,6 @@ method_spec!(
     KeepOverrideParams,
     KeepOverrideResult
 );
-method_spec!(
-    /** `set_allow_unvalidated_overrides`. */
-    SetAllowUnvalidatedOverrides,
-    "set_allow_unvalidated_overrides",
-    SetAllowUnvalidatedOverridesParams,
-    SetAllowUnvalidatedOverridesResult
-);
 
 method_spec!(
     /** `reload_driver`. */
@@ -165,21 +158,6 @@ pub struct KeepOverrideParams {
 pub struct KeepOverrideResult {
     /// The state, as `get_override` gives it.
     pub state: OverrideState,
-}
-
-/// Parameters of `set_allow_unvalidated_overrides`. Needs the `override`
-/// level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetAllowUnvalidatedOverridesParams {
-    /// True to switch it on, false to switch it off.
-    pub allow: bool,
-}
-
-/// Result of `set_allow_unvalidated_overrides`: the settings afterwards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetAllowUnvalidatedOverridesResult {
-    /// The machine settings as they are stored now.
-    pub settings: MachineSettings,
 }
 
 /// Name of the event sent to subscribed clients on every change of the

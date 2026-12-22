@@ -34,7 +34,7 @@
 use gt_core::{
     fans_in_place, fans_present, ControlId, ControlReading, ControlValue, FanSetting, InPlace,
     IncidentKind, Partial, Present, Profile, ProfileEvent, ProfileState, TuningIncident,
-    TuningSource, TuningValues, VfSetting,
+    TuningValues, VfSetting,
 };
 
 use super::apply::curve_in_force;
@@ -369,7 +369,7 @@ impl Tuning {
         // whose values were changed since is not that profile any more.
         let profile = self.profile_of(entry).map(|profile| profile.id);
         // The boot guard, which looks next, sets the same crash aside once.
-        if let Some(id) = profile.as_ref().filter(|_| entry.source == TuningSource::StartUp) {
+        if let Some(id) = profile.as_ref().filter(|_| entry.source.is_automatic()) {
             self.start_up.note_aside_at_start(&entry.gpu, id);
         }
         let seen = FOUND_AT_START.to_owned();
@@ -392,7 +392,7 @@ impl Tuning {
         // The record of the start-up apply this entry came from, if it is
         // still in progress, is settled by the start-up apply that follows
         // (`take_up_same_run`): its run ended with the values in place.
-        if let Some(id) = entry.profile.as_deref().filter(|_| entry.source == TuningSource::StartUp) {
+        if let Some(id) = entry.profile.as_deref().filter(|_| entry.source.is_automatic()) {
             self.start_up.note_found_at_start(gpu, id);
         }
         let what = describe(&entry.applied);

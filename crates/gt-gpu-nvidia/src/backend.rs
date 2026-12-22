@@ -337,6 +337,19 @@ pub fn plausible_board_power_mw(mw: u32) -> Option<u32> {
     (1..=BOARD_POWER_SANITY_MW).contains(&mw).then_some(mw)
 }
 
+/// The least a reading has to be before it is held against the limit, in
+/// milliwatts: on battery the limit in force drops to 25 W at once, and what
+/// the GPU drew a moment before is a reading all the same.
+const FAR_ABOVE_FLOOR_MW: u32 = 300_000;
+
+/// Whether `power_mw` cannot be the draw of a GPU whose limit in force is
+/// `limit_mw`: it lies above twice that. A GPU that Windows switches off
+/// between two questions answered 593 506 mW, over and over, under a limit of
+/// 150 W (development laptop, 2026-12-22). Pure.
+pub(super) fn far_above_the_limit(power_mw: u32, limit_mw: Option<u32>) -> bool {
+    limit_mw.is_some_and(|limit| power_mw > limit.saturating_mul(2).max(FAR_ABOVE_FLOOR_MW))
+}
+
 /// Turns "the driver answered, but with nothing plausible" into an error.
 fn plausible<T>(r: Result<Option<T>, GpuError>, what: &str) -> Result<T, GpuError> {
     r?.ok_or_else(|| GpuError::other(format!("no plausible {what} value was returned")))

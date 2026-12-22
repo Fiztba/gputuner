@@ -126,7 +126,7 @@ fn save_sends_the_currents_in_milliamperes() {
                 "power_limit_mw": 150_000, "core_rail_current_limit_ma": 180_000,
                 "input_current_limit_ma": 12_434,
             },
-            "apply_at_start": false,
+            "automatic": { "mains": false, "battery": false },
         } })
     );
 }

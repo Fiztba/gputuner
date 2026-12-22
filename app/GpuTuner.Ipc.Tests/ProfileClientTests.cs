@@ -41,8 +41,8 @@ public sealed class ProfileClientTests
         Assert.Equal("Quiet", quiet.Name);
         Assert.Equal(Model, quiet.GpuModel);
         Assert.Equal(80000, quiet.Values.GpuTempLimitMc);
-        Assert.True(quiet.ApplyAtStart);
-        Assert.True(quiet.CanApplyAtStart);
+        Assert.True(quiet.Automatic.Any);
+        Assert.True(quiet.CanApplyAutomatically);
         Assert.Equal(ProfileState.Kept, quiet.State);
         Assert.Null(quiet.StateDetail);
         Assert.Equal(1762790000, quiet.CreatedAtUnixS);
@@ -52,8 +52,8 @@ public sealed class ProfileClientTests
         var cooler = profiles[1];
         Assert.Equal("Cooler", cooler.Name);
         Assert.Equal(76000, cooler.Values.GpuTempLimitMc);
-        Assert.False(cooler.ApplyAtStart);
-        Assert.True(cooler.CanApplyAtStart);
+        Assert.False(cooler.Automatic.Any);
+        Assert.True(cooler.CanApplyAutomatically);
         Assert.Equal(ProfileState.Failed, cooler.State);
         Assert.Contains("dropped while this profile was on trial", cooler.StateDetail);
         Assert.Equal(1762790200, cooler.LastAppliedAtUnixS);
@@ -66,7 +66,7 @@ public sealed class ProfileClientTests
         await using var _ = client;
         await using var __ = server;
 
-        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, false);
+        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, Automatic.None);
         var call = client.PutProfileAsync(draft);
         var request = await AnswerAsync(server, "put_profile.request.json", Example("put_profile.response.json"));
         var stored = (await call.WaitAsync(Patience)).Profile;
@@ -74,30 +74,30 @@ public sealed class ProfileClientTests
         // A new profile has no id yet, and says so: the field is written as null, not left out.
         Assert.Equal(
             "{\"profile\":{\"id\":null,\"name\":\"Evening\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":82000},\"apply_at_start\":false}}",
+            "\"values\":{\"gpu_temp_limit_mc\":82000},\"automatic\":{\"mains\":false,\"battery\":false}}}",
             request["params"]!.ToJsonString());
         Assert.Equal("p-51b0c3d9e8f7a602", stored.Id);
         Assert.Equal("Evening", stored.Name);
         Assert.Equal(Model, stored.GpuModel);
         Assert.Equal(82000, stored.Values.GpuTempLimitMc);
-        Assert.False(stored.ApplyAtStart);
-        Assert.True(stored.CanApplyAtStart);
+        Assert.False(stored.Automatic.Any);
+        Assert.True(stored.CanApplyAutomatically);
         Assert.Equal(ProfileState.Untested, stored.State);
         Assert.Null(stored.StateDetail);
         Assert.Equal(1762790500, stored.CreatedAtUnixS);
         Assert.Null(stored.LastAppliedAtUnixS);       // never applied: null, not zero
 
         // A change to a stored profile names it by its id.
-        var change = client.PutProfileAsync(draft with { Id = stored.Id, ApplyAtStart = true });
+        var change = client.PutProfileAsync(draft with { Id = stored.Id, Automatic = Automatic.Both });
         var asked = await ServiceClientTests.Receive(server);
         Assert.Equal("put_profile", asked["method"]!.GetValue<string>());
         Assert.Equal("p-51b0c3d9e8f7a602", asked["params"]!["profile"]!["id"]!.GetValue<string>());
-        Assert.True(asked["params"]!["profile"]!["apply_at_start"]!.GetValue<bool>());
+        Assert.True(asked["params"]!["profile"]!["automatic"]!["battery"]!.GetValue<bool>());
         var reply = Example("put_profile.response.json");
         reply["id"] = asked["id"]!.GetValue<ulong>();
-        reply["result"]!["profile"]!["apply_at_start"] = true;
+        reply["result"]!["profile"]!["automatic"]!["mains"] = true;
         await ServiceClientTests.Send(server, reply);
-        Assert.True((await change.WaitAsync(Patience)).Profile.ApplyAtStart);
+        Assert.True((await change.WaitAsync(Patience)).Profile.Automatic.Mains);
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => client.PutProfileAsync(null!));
     }
@@ -255,7 +255,7 @@ public sealed class ProfileClientTests
     {
         // None of the three has a value that could stand for "not said": a missing state must
         // not read as "untested", nor a missing answer as "no".
-        foreach (var missing in new[] { "state", "apply_at_start", "can_apply_at_start" })
+        foreach (var missing in new[] { "state", "automatic", "can_apply_automatically" })
         {
             var profile = Example("put_profile.response.json")["result"]!["profile"]!;
             profile.AsObject().Remove(missing);
@@ -282,7 +282,7 @@ public sealed class ProfileClientTests
             return refusal;
         }
 
-        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, false);
+        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, Automatic.None);
         var cases = new (string Request, Func<Task> Call, JsonNode Refusal, ErrorCode Code, string Method)[]
         {
             ("put_profile.request.json", () => client.PutProfileAsync(draft),
@@ -329,7 +329,7 @@ public sealed class ProfileClientTests
         await using var _ = client;
         await using var __ = server;
 
-        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, false);
+        var draft = new ProfileDraft(null, "Evening", Gpu, new TuningValues { GpuTempLimitMc = 82000 }, Automatic.None);
         var calls = new (string Request, Func<Task> Call)[]
         {
             ("list_profiles.request.json", () => client.ListProfilesAsync()),
@@ -435,14 +435,14 @@ public sealed class ProfileClientTests
 
         // Sent back in a draft, the value this version does not know goes out unchanged, so a
         // change of the name or of "apply at start" does not strip it from the profile.
-        var draft = new ProfileDraft(read.Id, read.Name, Gpu, read.Values, true);
+        var draft = new ProfileDraft(read.Id, read.Name, Gpu, read.Values, Automatic.Both);
         Assert.Equal(
             "{\"id\":\"p-51b0c3d9e8f7a602\",\"name\":\"Evening\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":82000,\"mem_clock_offset_khz\":250000},\"apply_at_start\":true}",
+            "\"values\":{\"gpu_temp_limit_mc\":82000,\"mem_clock_offset_khz\":250000},\"automatic\":{\"mains\":true,\"battery\":true}}",
             JsonSerializer.Serialize(draft, JsonOptions.Wire));
 
         // Whether a profile may be applied at start has no catch-all: it is true or false.
-        profile["can_apply_at_start"] = "maybe";
+        profile["can_apply_automatically"] = "maybe";
         Assert.Throws<JsonException>(() => profile.Deserialize<Profile>(JsonOptions.Wire));
     }
 }

@@ -23,7 +23,7 @@ use crate::tuning::TuningError;
 
 /// A draft of a new profile for `g0` that holds `values`.
 fn draft(name: &str, values: TuningValues) -> ProfileDraft {
-    ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, apply_at_start: false }
+    ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, automatic: gt_core::Automatic::NONE }
 }
 
 #[test]
@@ -58,9 +58,9 @@ fn the_values_of_a_profile_are_checked_the_way_an_apply_checks_them() {
     // A profile that holds both, and one that holds all three.
     let quiet = rig.save("Quiet", both(100_000, 200_000));
     assert_eq!(quiet.values, both(100_000, 200_000));
-    assert_eq!((quiet.state, quiet.can_apply_at_start), (ProfileState::Untested, true));
+    assert_eq!((quiet.state, quiet.can_apply_automatically), (ProfileState::Untested, true));
     let all = TuningValues { gpu_temp_limit_mc: Some(80_000), ..both(120_000, 200_000) };
-    assert!(rig.save("Cool", all).can_apply_at_start);
+    assert!(rig.save("Cool", all).can_apply_automatically);
     // Whether a control can be written at this moment is for the apply to
     // say: the values of a profile are still checked and stored.
     rig.controls.power_limit().set_writable(false);
@@ -109,10 +109,10 @@ fn a_profile_with_both_values_is_applied_on_trial_and_kept() {
         name: kept.name.clone(),
         gpu: None,
         values: kept.values,
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     let marked = rig.engine.put_profile(&marked).unwrap();
-    assert!(marked.apply_at_start && marked.state == ProfileState::Kept);
+    assert!(marked.automatic.any() && marked.state == ProfileState::Kept);
     // Put back, in the same order. A kept profile stays kept.
     assert_eq!(rig.engine.revert(&id()).unwrap().restored, both(175_000, 305_000));
     assert_eq!(rig.written(), [(LIMIT, 175_000), (BUDGET, 305_000)]);
@@ -161,7 +161,7 @@ fn a_start_up_apply_that_the_platform_no_longer_allows_is_refused_and_nothing_is
         name: quiet.name.clone(),
         gpu: None,
         values: quiet.values,
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     rig.engine.put_profile(&marked).unwrap();
     rig.engine.revert(&id()).unwrap();

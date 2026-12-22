@@ -34,7 +34,7 @@ public sealed record BatteryAssistStats(long Samples, long AssistSamples)
 }
 
 /// <summary>Machine-wide settings stored by the service. Null means "not entered".</summary>
-public sealed record MachineSettings(long? AdapterRatingMw, bool AllowUnvalidatedOverrides = false);
+public sealed record MachineSettings(long? AdapterRatingMw);
 
 /// <summary>Payload of the pushed <c>system_telemetry</c> event.</summary>
 public sealed record SystemTelemetryEvent(SystemSample Sample);

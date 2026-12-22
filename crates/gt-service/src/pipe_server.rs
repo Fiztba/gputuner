@@ -17,7 +17,7 @@
 //!   which takes a firmware image in pieces (put together in `image`) and
 //!   hands it to the engine, `apply_override`, `remove_override` and
 //!   `remove_foreign_override`, which write the GPU's driver key through
-//!   the engine, `keep_override` and `set_allow_unvalidated_overrides`.
+//!   the engine, and `keep_override`.
 //! - `cpu_cap`: `get_cpu_cap`, and `set_cpu_cap` and `clear_cpu_cap`,
 //!   which write the power plan through the engine.
 //! - `budget`: `get_budget`, and `start_calibration` and
@@ -38,13 +38,13 @@
 //! and one switches the adapter power budget on or off,
 //! `set_budget_enabled` (for `configure` clients; switching off takes the
 //! budget's cap away), and only through the engine in use, which
-//! validates, journals or saves first and reads back. Nine
+//! validates, journals or saves first and reads back. Eight
 //! change the service's own files and nothing else: `set_adapter_rating`
 //! (the settings), `set_system_reserve` and `set_total_draw_limit` (the
 //! budget's numbers), `put_profile`, `delete_profile` and `keep` (the
 //! profiles), and, for `override` clients only, `put_firmware_image` (the
-//! app's copy of a firmware image), `keep_override` (the override journal)
-//! and `set_allow_unvalidated_overrides` (the settings). The service's own
+//! app's copy of a firmware image) and `keep_override` (the override
+//! journal). The service's own
 //! watch also writes the power limit while a power ceiling is in force
 //! (the hold, see [`crate::applied`]), and the power plan when it moves or
 //! puts back the cap, and when the adapter power budget's clamp moves its

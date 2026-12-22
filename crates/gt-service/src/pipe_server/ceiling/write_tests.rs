@@ -351,7 +351,6 @@ fn the_failures_of_the_engine_become_the_wires() {
         (blocked(PlanBlockerId::ProofNeeded), ErrorCode::ProofNeeded),
         (blocked(PlanBlockerId::UnacknowledgedWarning), ErrorCode::UnacknowledgedWarning),
         (blocked(PlanBlockerId::UnconfirmedField), ErrorCode::NotAvailable),
-        (blocked(PlanBlockerId::UnvalidatedNotAllowed), ErrorCode::NotAvailable),
         (OverrideError::AlreadyWritten, ErrorCode::NotAvailable),
         (OverrideError::RestartNeeded, ErrorCode::RestartNeeded),
         (OverrideError::StateUnknown("x".into()), ErrorCode::NotAvailable),

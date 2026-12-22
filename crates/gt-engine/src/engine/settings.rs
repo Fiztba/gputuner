@@ -1,5 +1,4 @@
-//! The engine's machine settings (the adapter rating and "allow unvalidated
-//! overrides").
+//! The engine's machine settings (the adapter rating).
 //!
 //! They live in `settings.json` in the data folder and nowhere else. A
 //! change is written there first and only then taken into use, so the engine
@@ -88,25 +87,6 @@ impl Engine {
     ) -> Result<(MachineSettings, Vec<String>), SetAdapterRatingError> {
         let settings = self.change_settings(|next| next.set_adapter_rating_mw(rating_mw))?;
         Ok((settings, Vec::new()))
-    }
-
-    /// Switches "allow unvalidated overrides" on (`true`) or off (`false`)
-    /// for this machine and returns the settings now in force. It is stored
-    /// the way the adapter rating is, in the same file, and refused the
-    /// same way when there is no folder it may go to
-    /// ([`SetAdapterRatingError::NotSaved`]): a switch that would be gone
-    /// after a restart is never taken into use. This changes the app's own
-    /// settings file and nothing else. Switching it off leaves an override
-    /// that is written as it is: it only decides whether a ceiling may be
-    /// written from now on.
-    pub fn set_allow_unvalidated_overrides(
-        &self,
-        allow: bool,
-    ) -> Result<MachineSettings, SetAdapterRatingError> {
-        self.change_settings(|next| {
-            next.allow_unvalidated_overrides = allow;
-            Ok(())
-        })
     }
 
     /// Changes the settings with `change`, writes them to the settings file

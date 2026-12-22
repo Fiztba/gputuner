@@ -15,8 +15,10 @@
 //!   read at that moment.
 //! - `profile apply <name>` applies one (`apply` with its id), `profile keep`
 //!   marks the one applied to a GPU as kept (`keep`), `profile delete
-//!   <name>` deletes one (`delete_profile`), and `profile at-start <name>
-//!   on|off` sets or clears its "apply at start" mark (`put_profile`).
+//!   <name>` deletes one (`delete_profile`), and `profile automatic <name>
+//!   plugged-in|battery|both|off` marks when it is applied by itself
+//!   (`put_profile`); `profile at-start <name> on|off` is the same as `both`
+//!   and `off`.
 //!
 //! A name is matched without regard to case among the profiles of the GPU's
 //! model ([`pick`]). Nothing here knows a hardware value or a rule of the
@@ -24,7 +26,7 @@
 //! decision, and its sentence is printed when it refuses. The reply is the
 //! truth: what is printed after a change is what the service answered.
 
-use gt_core::{validate_profile_name, TuningValues};
+use gt_core::{Automatic, validate_profile_name, TuningValues};
 
 pub use options::ValueOptions;
 use options::EXAMPLE;
@@ -58,8 +60,8 @@ pub enum Action {
     Keep,
     /// Delete the profile with this name.
     Delete(String),
-    /// Set (`on`) or clear the "apply at start" mark of the profile `name`.
-    AtStart { name: String, on: bool },
+    /// Mark when the profile `name` is applied by itself.
+    Automatic { name: String, marks: Automatic },
 }
 
 impl Action {
@@ -71,7 +73,7 @@ impl Action {
             Self::Apply(_) => "profile apply",
             Self::Keep => "profile keep",
             Self::Delete(_) => "profile delete",
-            Self::AtStart { .. } => "profile at-start",
+            Self::Automatic { .. } => "profile automatic",
         }
     }
 
@@ -113,7 +115,7 @@ pub fn parse(
     gpu: Option<&str>,
     options: &ValueOptions<'_>,
 ) -> Result<ProfileCommand, CliError> {
-    const ACTIONS: &str = "save, apply, keep, delete, at-start";
+    const ACTIONS: &str = "save, apply, keep, delete, automatic, at-start";
     let action = match words {
         [] => Action::List,
         ["save"] => {
@@ -133,7 +135,7 @@ pub fn parse(
             }
             Action::Save { name, values, vf_curve }
         }
-        ["apply" | "delete" | "at-start"] => {
+        ["apply" | "delete" | "automatic" | "at-start"] => {
             return Err(usage(format!("profile {} needs a profile's name", words[0])))
         }
         ["apply", name] => Action::Apply(name_of(name)?),
@@ -151,9 +153,29 @@ pub fn parse(
                 "off" => false,
                 other => return Err(usage(format!("'{other}' is not on or off"))),
             };
-            Action::AtStart { name: name_of(name)?, on }
+            Action::Automatic { name: name_of(name)?, marks: on.into() }
         }
-        [action, ..] if ["save", "apply", "keep", "delete", "at-start"].contains(action) => {
+        ["automatic", name] => {
+            return Err(usage(format!(
+                "profile automatic needs plugged-in, battery, both or off after the name (for \
+                 example: gputuner profile automatic {name} plugged-in)"
+            )))
+        }
+        ["automatic", name, when] => {
+            let marks = match *when {
+                "plugged-in" => Automatic { mains: true, battery: false },
+                "battery" => Automatic { mains: false, battery: true },
+                "both" => Automatic::BOTH,
+                "off" => Automatic::NONE,
+                other => {
+                    return Err(usage(format!("'{other}' is not plugged-in, battery, both or off")))
+                }
+            };
+            Action::Automatic { name: name_of(name)?, marks }
+        }
+        [action, ..]
+            if ["save", "apply", "keep", "delete", "automatic", "at-start"].contains(action) =>
+        {
             return Err(usage(format!(
                 "too many arguments for 'profile {action}' (a name with spaces goes in quotes)"
             )))
@@ -288,7 +310,7 @@ pub fn run(
                 "name": existing.map_or_else(|| json!(typed), |p| p["name"].clone()),
                 "gpu": gpu.id,
                 "values": values_sent,
-                "apply_at_start": existing.is_some_and(|p| p["apply_at_start"] == true),
+                "automatic": existing.map_or(json!(Automatic::NONE), |p| p["automatic"].clone()),
             });
             let reply = source
                 .call(Method::PutProfile, json!({ "profile": draft }))
@@ -360,23 +382,23 @@ pub fn run(
             }
             Ok(text::deleted(name, profile))
         }
-        Action::AtStart { name: typed, on } => {
+        Action::Automatic { name: typed, marks } => {
             let profiles = stored(source)?;
             // The GPUs by id and model, for reading a control's factory
             // maximum should the mark be refused.
             let models: Vec<(String, Option<Value>)> =
                 gpus.iter().map(|gpu| (gpu.id.clone(), gpu.model.clone())).collect();
-            let profile = pick::by_name(gpus, wanted, &profiles, typed, "profile at-start")?;
+            let profile = pick::by_name(gpus, wanted, &profiles, typed, "profile automatic")?;
             let draft = json!({
                 "id": profile["id"],
                 "name": profile["name"],
                 "gpu": null,
                 "values": profile["values"],
-                "apply_at_start": on,
+                "automatic": marks,
             });
             let reply = match source.call(Method::PutProfile, json!({ "profile": draft })) {
                 Ok(reply) => reply,
-                Err(e) if *on && e.is_access_denied() => {
+                Err(e) if marks.any() && e.is_access_denied() => {
                     return Err(raised::mark_denied(source, &models, wanted, profile, e))
                 }
                 Err(e) => return Err(explain(e, Kind::Store)),
@@ -384,10 +406,10 @@ pub fn run(
             let profile = saved(&reply)?;
             if json {
                 return Ok(pretty(&json!({
-                    "source": name, "action": "at-start", "profile": profile,
+                    "source": name, "action": "automatic", "profile": profile,
                 })));
             }
-            Ok(text::at_start(name, profile))
+            Ok(text::automatic(name, profile))
         }
     }
 }

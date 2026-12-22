@@ -160,3 +160,16 @@ fn a_foreign_gpu_id_is_refused() {
         assert!(b.read_curve(&other).value.is_none());
     }
 }
+
+#[test]
+fn a_draw_far_above_the_limit_in_force_is_no_reading() {
+    // What NVML answered of a GPU that slept between two questions.
+    assert!(far_above_the_limit(593_506, Some(150_000)));
+    assert!(far_above_the_limit(593_506, Some(262_000)));
+    // A moment above the limit, the limit of the battery right after the
+    // unplug, a large desktop card, and no limit to go by.
+    for (power, limit) in [(260_000, 150_000), (125_000, 25_000), (593_506, 450_000)] {
+        assert!(!far_above_the_limit(power, Some(limit)), "{power} {limit}");
+    }
+    assert!(!far_above_the_limit(593_506, None));
+}

@@ -166,9 +166,6 @@ public static class Methods
     /// <summary>Store or forget the user's own total draw limit. Needs <c>configure</c>.</summary>
     public const string SetTotalDrawLimit = "set_total_draw_limit";
 
-    /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
-    public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
-
     /// <summary>The test of a tune under way and the newest results. Open to every client.</summary>
     public const string GetTest = "get_test";
 

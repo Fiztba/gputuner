@@ -63,7 +63,6 @@ public sealed class RaiseRenderingTests
         TaskCompletionSource? release = null;
         var elevated = state != "k-not-elevated";
         var proofPassed = state is not ("d-running" or "e-refused");
-        var allow = proofPassed;
         JsonObject? overrideState = state switch
         {
             "f-trial-possible" or "j-details" => FakeOverride.Raised("on_trial", RaiseSequenceTests.PowerEnd, RaiseSequenceTests.CoreEnd, RaiseSequenceTests.InputEnd),
@@ -85,12 +84,12 @@ public sealed class RaiseRenderingTests
                 if (state == "e-refused")
                 {
                     x.Fake.Respond = request => Task.FromResult<JsonNode?>(
-                        request["method"]!.GetValue<string>() == Methods.SetAllowUnvalidatedOverrides
+                        request["method"]!.GetValue<string>() == Methods.ApplyOverride
                             ? FakeOverride.Refusal("invalid_params", Refused)
                             : null);
                 }
             },
-            elevated: elevated, proofPassed: proofPassed, allow: allow, state: overrideState, ui: WpfHost.Ui);
+            elevated: elevated, proofPassed: proofPassed, state: overrideState, ui: WpfHost.Ui);
         try
         {
             await s.Ui.Run(() => s.Window.SelectedPage = MainViewModel.LimitsPageIndex);
@@ -369,7 +368,7 @@ public sealed class RaiseRenderingTests
                 break;
             case "e-refused":
                 // One short sentence: the step's words, said once.
-                Has("Not raised: " + Refused + ".");
+                Has("Not written. " + char.ToUpperInvariant(Refused[0]) + Refused[1..] + ".");
                 break;
             case "f-trial-waiting":
                 // Said once, in the trial bar (its title and message are one text).
@@ -408,7 +407,7 @@ public sealed class RaiseRenderingTests
     public async Task TheQuestionFitsItsDialogWithMoreDetailsClosedAndOpen(string when)
     {
         await using var s = await RaiseSequenceTests.StartAsync(
-            more: x => x.RaiseAnswer = false, proofPassed: when == "later", allow: when == "later", ui: WpfHost.Ui);
+            more: x => x.RaiseAnswer = false, proofPassed: when == "later", ui: WpfHost.Ui);
         await RaiseSequenceTests.Shown(s);
         await RaiseSequenceTests.Move(s, ControlId.PowerLimit, 250000);
         await RaiseSequenceTests.Apply(s);

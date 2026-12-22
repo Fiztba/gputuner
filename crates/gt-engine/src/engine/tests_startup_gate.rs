@@ -27,7 +27,7 @@ fn only_a_kept_profile_is_applied_at_start_and_never_on_top_of_other_values() {
     let run = service_run(&dir, &limit, Some(MONDAY));
     assert_eq!(run.start(), "start-up apply: no profile is marked to be applied at start");
     // Marked, and not kept: untested, then on trial.
-    let marked = ProfileDraft { apply_at_start: true, ..change_of(&quiet) };
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..change_of(&quiet) };
     run.engine.put_profile(&marked).unwrap();
     let line = run.start();
     assert!(line.contains("is not applied: it is untested, and only a kept profile"), "{line}");
@@ -110,7 +110,7 @@ fn each_gpu_is_decided_on_its_own() {
             name: "Quiet".into(),
             gpu: Some(gpu.clone()),
             values: limit_mc(80_000),
-            apply_at_start: true,
+            automatic: gt_core::Automatic::BOTH,
         };
         let profile = first.put_profile(&draft).unwrap();
         first.apply_profile(&gpu, &profile.id, crate::ApplyLevel::Tune).unwrap();

@@ -1,6 +1,7 @@
 //! What a test comes to, from its samples, its reports and its end.
 
 use gt_core::validation::LoadEnd;
+use gt_core::LimiterReason;
 
 use super::*;
 
@@ -13,6 +14,7 @@ fn subject(values: Option<TuningValues>) -> Subject {
         values,
         applied_at_unix_s: values.map(|_| 100),
         profile: None,
+        raised_power_limit_mw: None,
         driver_version: Some("621.47".into()),
         vbios_version: Some("95.03".into()),
         load_version: "0.1.0".into(),
@@ -150,7 +152,7 @@ fn a_run_nobody_reports_on_any_more_ends_by_itself() {
     // Told to stop, and the reports go on.
     assert!(run.cancel(at(10)));
     assert!(!run.cancel(at(12)), "told once");
-    assert!(run.report("heavy".into(), 1, None, at(19)), "the report says so");
+    assert_eq!(run.report("heavy".into(), 1, None, at(19)), LoadNext::Stop, "the report says so");
     assert_eq!(run.overdue(at(19)), None);
     run.report("heavy".into(), 1, None, at(20));
     assert_eq!(run.overdue(at(20)), Some(End::Cancelled));
@@ -160,9 +162,90 @@ fn a_run_nobody_reports_on_any_more_ends_by_itself() {
 fn clients_see_how_far_it_is_and_no_further_than_its_length() {
     let mut run = run_of(30);
     let seen = run.seen(at(31));
-    assert_eq!((seen.id, seen.seconds, seen.lasted_s), (7, 600, 31));
+    assert_eq!((seen.id, seen.seconds, seen.lasted_s), (7, 1200, 31));
+    assert_eq!((seen.left_s, seen.at_most), (569, false));
     assert_eq!((seen.phase.as_deref(), seen.checks, seen.stopping), (Some("heavy"), 290, false));
     run.cancel(at(31));
     assert!(run.seen(at(31)).stopping);
-    assert_eq!(run.seen(at(700)).lasted_s, 600);
+    // Past its least time it goes on until the heat has settled, for as long as that takes.
+    let seen = run.seen(at(700));
+    assert_eq!((seen.lasted_s, seen.left_s, seen.at_most), (700, 500, true));
+    let seen = run.seen(at(1_300));
+    assert_eq!((seen.lasted_s, seen.left_s), (1_200, 0));
+}
+
+/// A run of `seconds` whose core is at `core` by the second, with what the
+/// load is told at its end.
+fn warmed(subject: Subject, seconds: u64, core: impl Fn(u64) -> i32) -> (Run, LoadNext) {
+    let mut run = Run::new(7, subject, 100, at(0));
+    let mut next = LoadNext::GoOn;
+    for second in 0..=seconds {
+        let warm = TelemetrySample {
+            core_temp_mc: Some(core(second)),
+            limiter: Some(gt_core::LimiterReasons::new([LimiterReason::Thermal], 1)),
+            ..sample(Some(100), 800_000)
+        };
+        let phase = if second % 60 < 16 { "heavy" } else { "memory" };
+        next = run.report(phase.into(), second, None, at(second));
+        run.sample(&warm, at(second));
+    }
+    (run, next)
+}
+
+#[test]
+fn it_ends_after_ten_minutes_once_the_heat_has_settled() {
+    let steady = |_| 84_000;
+    assert_eq!(warmed(subject(None), 599, steady).1, LoadNext::GoOn);
+    let (run, next) = warmed(subject(None), 600, steady);
+    assert_eq!(next, LoadNext::Finish);
+    let result = run.result(&load(LoadEnd::Clean), at(601), 900);
+    assert_eq!((result.outcome, result.detail.as_str()), (TestOutcome::Passed, "every answer was right for 10 min"));
+    let ending = result.figures.ending.unwrap();
+    assert_eq!((ending.settled, ending.full_power_mw, ending.core_temp_mc), (Some(true), Some(150_000), Some(84_000)));
+    assert_eq!((ending.limited_by, ending.hotspot_temp_mc), (Some(LimiterReason::Thermal), Some(95_000)));
+    assert_eq!((ending.raised_power_limit_mw, ending.battery_helped, ending.memory_temp_mc), (None, false, None));
+}
+
+#[test]
+fn a_gpu_that_still_gets_warmer_is_tested_on_and_passes_all_the_same_after_twenty_minutes() {
+    // A water loop: a degree a minute for 14 minutes, then no more.
+    let slow = |second: u64| 40_000 + second.min(840) as i32 * 1000 / 60;
+    assert_eq!(warmed(subject(None), 700, slow).1, LoadNext::GoOn);
+    assert_eq!(warmed(subject(None), 900, slow).1, LoadNext::GoOn);
+    let (run, next) = warmed(subject(None), 1_000, slow);
+    assert_eq!(next, LoadNext::Finish);
+    let result = run.result(&load(LoadEnd::Clean), at(1_000), 900);
+    assert_eq!(result.detail, "every answer was right for 16 min");
+    // One that never stops.
+    let never = |second: u64| 40_000 + second as i32 * 1000 / 60;
+    assert_eq!(warmed(subject(None), 1_199, never).1, LoadNext::GoOn);
+    let (run, next) = warmed(subject(None), 1_200, never);
+    assert_eq!(next, LoadNext::Finish);
+    let result = run.result(&load(LoadEnd::Clean), at(1_200), 900);
+    assert_eq!((result.outcome, result.figures.ending.unwrap().settled), (TestOutcome::Passed, Some(false)));
+}
+
+#[test]
+fn a_comparison_is_never_told_that_it_is_enough() {
+    let compared = Subject { kind: TestKind::Comparison, ..subject(None) };
+    assert_eq!(warmed(compared, 1_300, |_| 84_000).1, LoadNext::GoOn);
+}
+
+#[test]
+fn a_pass_says_what_the_raised_limit_drew_and_whether_the_battery_helped() {
+    let raised = Subject { raised_power_limit_mw: Some(225_000), ..subject(None) };
+    let (mut run, _) = warmed(raised, 600, |_| 87_000);
+    let seen = |run: &Run| run.result(&load(LoadEnd::Clean), at(600), 900).figures.ending.unwrap();
+    assert_eq!(seen(&run).raised_power_limit_mw, Some(225_000));
+    assert_eq!(seen(&run).reached_the_raised_limit(), Some(false));
+    let battery = |helps| SystemSample { battery_assist: helps, ..SystemSample::empty(0) };
+    // A tenth of the time is what a peak may do; more is help.
+    (0..9).for_each(|_| run.system_sample(&battery(Some(false))));
+    run.system_sample(&battery(None));
+    run.system_sample(&battery(Some(true)));
+    assert!(!seen(&run).battery_helped);
+    run.system_sample(&battery(Some(true)));
+    assert!(seen(&run).battery_helped);
+    // Only a pass has an ending.
+    assert_eq!(run.result(&load(LoadEnd::Wrong), at(600), 900).figures.ending, None);
 }

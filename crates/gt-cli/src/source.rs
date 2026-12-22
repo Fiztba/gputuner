@@ -300,12 +300,6 @@ impl Source for Direct {
             Method::RemoveForeignOverride => {
                 return Err(CliError::OverrideNeedsService { command: "override remove-foreign" })
             }
-            // The machine settings are stored by the service alone.
-            Method::SetAllowUnvalidatedOverrides => {
-                return Err(CliError::OverrideNeedsService {
-                    command: "override allow-unvalidated",
-                })
-            }
             // The cap as this engine sees it: it reads the power plan and,
             // having no data folder it writes, answers `unavailable`.
             Method::GetCpuCap => json!({ "state": engine.cpu_cap_state() }),

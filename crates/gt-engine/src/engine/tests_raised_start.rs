@@ -21,7 +21,7 @@ use super::tests_override::WHO;
 use super::tests_profiles::change_of;
 use crate::profiles::Settle;
 use crate::ceiling::journal;
-use crate::profiles::store::{load_start_records, load_stored, StartPhase};
+use crate::profiles::store::{load_start_records, load_stored, save_stored, StartPhase};
 use crate::profiles::ProfileError;
 use crate::testing::FakeWrite::{Policy, Target};
 use crate::ApplyLevel::{Override, Tune};
@@ -31,16 +31,16 @@ pub(super) fn power_limit(mw: u32) -> TuningValues {
 }
 
 pub(super) fn draft(name: &str, mw: u32, apply_at_start: bool) -> ProfileDraft {
-    ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values: power_limit(mw), apply_at_start }
+    ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values: power_limit(mw), automatic: apply_at_start.into() }
 }
 
 /// The draft that changes nothing about `profile` but its mark.
 pub(super) fn marked(profile: &Profile, apply_at_start: bool) -> ProfileDraft {
-    ProfileDraft { apply_at_start, ..change_of(profile) }
+    ProfileDraft { automatic: apply_at_start.into(), ..change_of(profile) }
 }
 
 /// The profile `Raised` (190 W on the factory 175 W), stored, applied with
-/// `override`, kept, marked with `override`, and its values put back: what
+/// `override`, kept, passed, marked with `override`, and its values put back: what
 /// a user leaves who wants it in force after every start.
 pub(super) fn kept_and_marked(machine: &Machine) -> Profile {
     let engine = machine.engine();
@@ -48,8 +48,9 @@ pub(super) fn kept_and_marked(machine: &Machine) -> Profile {
     engine.apply_profile(&id(), &raised.id, Override).unwrap();
     let (kept, _) = engine.keep(&id()).unwrap();
     assert_eq!(kept.state, ProfileState::Kept);
+    engine.pass_stability_test(&id());
     let raised = engine.put_profile_as(&marked(&kept, true), Override).unwrap();
-    assert_eq!((raised.state, raised.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((raised.state, raised.automatic.any()), (ProfileState::Kept, true));
     engine.revert(&id()).unwrap();
     raised
 }
@@ -84,7 +85,7 @@ impl Machine {
 }
 
 #[test]
-fn a_raised_profile_is_marked_only_by_override_and_only_once_kept() {
+fn a_raised_profile_is_marked_only_by_override_and_only_once_kept_and_passed() {
     let mut machine = Machine::new("raised-mark");
     machine.ceiling_on_trial();
     let engine = machine.engine();
@@ -96,8 +97,8 @@ fn a_raised_profile_is_marked_only_by_override_and_only_once_kept() {
     assert_eq!(
         text,
         "nothing was stored: this profile holds the power limit of 190.0 W, above its factory \
-         maximum of 175.0 W, and marking a limit above the factory maximum to be applied when the \
-         service starts needs an elevated administrator (the `override` access level, held by a \
+         maximum of 175.0 W, and marking a limit above the factory maximum to be applied automatically \
+         needs an elevated administrator (the `override` access level, held by a \
          terminal opened with \"Run as administrator\")"
     );
     // An `override` client, on a profile that is not kept: refused, with
@@ -108,7 +109,7 @@ fn a_raised_profile_is_marked_only_by_override_and_only_once_kept() {
         text,
         "nothing was stored: this profile holds the power limit of 190.0 W, above its factory \
          maximum of 175.0 W, and a profile with a limit above the factory maximum is marked to be \
-         applied when the service starts only once it has been applied and kept; it is untested. \
+         applied automatically only once it has been applied and kept; it is untested. \
          Apply it as an elevated administrator, keep it, and mark it then"
     );
     // A new profile neither.
@@ -120,24 +121,29 @@ fn a_raised_profile_is_marked_only_by_override_and_only_once_kept() {
     assert_eq!(on_trial.state, ProfileState::OnTrial);
     let error = engine.put_profile_as(&marked(&on_trial, true), Override).unwrap_err();
     assert!(error.to_string().contains("it is on_trial"), "{error}");
-    assert!(engine.profiles().iter().all(|profile| !profile.apply_at_start));
+    assert!(engine.profiles().iter().all(|profile| !profile.automatic.any()));
     // Kept, by `override`: allowed, and the mark records the level.
     let (kept, _) = engine.keep(&id()).unwrap();
     let error = engine.put_profile_as(&marked(&kept, true), Tune).unwrap_err();
     assert!(matches!(error, ProfileError::NeedsOverride(_)), "kept is not enough for tune");
+    // Kept, and never tested: refused with the sentence that says so.
+    let error = engine.put_profile_as(&marked(&kept, true), Override).unwrap_err();
+    assert!(error.to_string().contains("only once it has passed the stability test"), "{error}");
+    let passed = engine.pass_stability_test(&id());
+    assert_eq!(passed.figures.ending.unwrap().raised_power_limit_mw, Some(190_000));
     let marked_now = engine.put_profile_as(&marked(&kept, true), Override).unwrap();
-    assert_eq!((marked_now.state, marked_now.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((marked_now.state, marked_now.automatic.any()), (ProfileState::Kept, true));
     let stored = load_stored(&machine.dir, &test_trust()).unwrap();
     assert_eq!(stored.override_marks, [raised.id.clone()]);
     // A new name keeps the mark and its level, whoever renames it.
     let renamed = ProfileDraft { name: "Raised high".into(), ..marked(&marked_now, true) };
     let renamed = engine.put_profile_as(&renamed, Tune).unwrap();
-    assert!(renamed.apply_at_start);
+    assert!(renamed.automatic.any());
     assert_eq!(load_stored(&machine.dir, &test_trust()).unwrap().override_marks, [raised.id.clone()]);
     // Changed values lose the state and the mark, whatever the draft says.
     let changed = ProfileDraft { values: power_limit(185_000), ..marked(&renamed, true) };
     let changed = engine.put_profile_as(&changed, Override).unwrap();
-    assert_eq!((changed.state, changed.apply_at_start), (ProfileState::Untested, false));
+    assert_eq!((changed.state, changed.automatic.any()), (ProfileState::Untested, false));
     assert!(load_stored(&machine.dir, &test_trust()).unwrap().override_marks.is_empty());
     // Taking the mark off takes the level with it.
     engine.revert(&id()).unwrap();
@@ -151,10 +157,10 @@ fn values_at_or_below_the_factory_maximum_are_marked_as_before() {
     // Untested, with `tune`, as milestone 2 allows: the mark is the `tune`
     // level's, and changed values keep the mark the draft asks for.
     let within = engine.put_profile(&draft("Within", 170_000, true)).unwrap();
-    assert!(within.apply_at_start);
+    assert!(within.automatic.any());
     let changed = ProfileDraft { values: power_limit(165_000), ..marked(&within, true) };
     let changed = engine.put_profile(&changed).unwrap();
-    assert_eq!((changed.state, changed.apply_at_start), (ProfileState::Untested, true));
+    assert_eq!((changed.state, changed.automatic.any()), (ProfileState::Untested, true));
     assert!(load_stored(&machine.dir, &test_trust()).unwrap().override_marks.is_empty());
 }
 
@@ -229,7 +235,7 @@ fn passed_over(tag: &str, before: impl FnOnce(&mut Machine)) -> (Vec<String>, Pr
     assert_eq!(machine.start_record(), None, "no record of a start-up apply");
     // The profile and its mark stay as they are.
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Kept, true));
     (lines, raised, machine)
 }
 
@@ -242,6 +248,20 @@ fn pass_over_line(raised: &Profile, status: &str) -> String {
          and a later start applies it once the ceiling is in force",
         raised.id
     )
+}
+
+#[test]
+fn a_mark_from_before_the_rule_waits_for_the_stability_test() {
+    let (lines, _raised, _machine) = passed_over("raised-start-untested", |machine| {
+        // As a version up to 2026-12-21 left it: marked, and never tested.
+        let mut stored = load_stored(&machine.dir, &test_trust()).unwrap();
+        for profile in &mut stored.profiles {
+            profile.tests = Default::default();
+        }
+        save_stored(&machine.dir, &test_trust(), &stored.profiles, &stored.override_marks).unwrap();
+        machine.service_start(FRIDAY, 200_000);
+    });
+    assert!(has(&lines, "only once it has passed the stability test"), "{lines:?}");
 }
 
 #[test]
@@ -306,7 +326,7 @@ fn the_override_decisions_come_first_then_the_boot_guard_then_the_apply() {
     assert!(has(&lines, "was set aside already at this start"), "{lines:?}");
     assert_eq!(machine.limit.writes(), writes, "nothing was applied");
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
     assert_eq!(machine.start_record(), None, "the record is cleared");
     let incident = machine.engine().tuning_state(&id()).last_incident.expect("an incident");
     assert_eq!(incident.kind, IncidentKind::SetAside);

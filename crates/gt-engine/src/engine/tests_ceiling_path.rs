@@ -1,5 +1,4 @@
-//! A power ceiling's whole path through the engine: the machine switch,
-//! the proof and its removal, the ceiling written in its place, the first
+//! A power ceiling's whole path through the engine: the proof and its removal, the ceiling written in its place, the first
 //! run, the check, keep and removal; and every refusal by state. On the
 //! fake backend, whose driver key is a list held in memory and whose power
 //! limit lives in memory and follows the board power maximum the fake
@@ -194,10 +193,6 @@ impl Machine {
         self.engine().keep_override(&id(), WHO)
     }
 
-    pub(super) fn switch(&self, allow: bool) {
-        self.engine().set_allow_unvalidated_overrides(allow).unwrap();
-    }
-
     pub(super) fn blockers(&self, request: &OverrideRequest) -> Vec<PlanBlockerId> {
         let plan = self.engine().plan_override(&id(), request).unwrap();
         plan.blockers.iter().map(|blocker| blocker.id).collect()
@@ -213,14 +208,13 @@ impl Machine {
     }
 
     /// [`Machine::proof_on_trial`], the proof removed in TUESDAY, Windows
-    /// restarted into WEDNESDAY at factory, the switch on and the ceiling
+    /// restarted into WEDNESDAY at factory and the ceiling
     /// written: the state is `written`, waiting for a restart.
     pub(super) fn ceiling_written(&mut self) -> OverrideState {
         self.proof_on_trial();
         self.engine().remove_override(&id(), WHO).unwrap();
         self.boot(WEDNESDAY, 175_000);
         assert_eq!(self.state().status, OverrideStatus::None);
-        self.switch(true);
         self.apply(&ceiling_request()).unwrap()
     }
 
@@ -261,51 +255,17 @@ fn not_kept(error: OverrideError) -> String {
 }
 
 #[test]
-fn the_switch_is_stored_read_back_by_a_new_engine_and_refused_without_a_folder() {
-    let mut machine = Machine::new("path-switch");
-    assert!(!machine.engine().settings().allow_unvalidated_overrides, "off by default");
-    let settings = machine.engine().set_allow_unvalidated_overrides(true).unwrap();
-    assert!(settings.allow_unvalidated_overrides);
-    assert_eq!(machine.engine().settings(), settings);
-    // A new engine reads it from the data folder.
-    machine.restart_with(TUESDAY, vec![machine.whole()]);
-    assert!(machine.engine().settings().allow_unvalidated_overrides);
-    let stored = crate::settings_store::read(&machine.dir, &test_trust()).unwrap().unwrap();
-    assert!(stored.allow_unvalidated_overrides);
-    // The adapter rating is stored beside it, and each leaves the other.
-    machine.engine().set_adapter_rating(Some(330_000)).unwrap();
-    let settings = machine.engine().set_allow_unvalidated_overrides(false).unwrap();
-    assert_eq!((settings.adapter_rating_mw, settings.allow_unvalidated_overrides), (Some(330_000), false));
-    // An engine that only reads refuses, and changes nothing.
-    let reader = super::tests_ceiling_store::reader(in_dir(&machine.dir), &machine.ceiling);
-    let error = reader.set_allow_unvalidated_overrides(true).unwrap_err();
-    assert!(matches!(error, SetAdapterRatingError::NotSaved(crate::settings_store::SettingsStoreError::NoDirectory { .. })), "{error:?}");
-    assert!(!reader.settings().allow_unvalidated_overrides);
-    drop(reader);
-    let stored = crate::settings_store::read(&machine.dir, &test_trust()).unwrap().unwrap();
-    assert!(!stored.allow_unvalidated_overrides, "nothing was written");
-}
-
-#[test]
-fn the_blockers_of_a_ceiling_come_and_go_with_the_proof_and_the_switch() {
+fn the_blocker_of_a_ceiling_comes_and_goes_with_the_proof() {
     let mut machine = Machine::new("path-blockers");
     let ceiling = ceiling_request();
-    use PlanBlockerId::{ProofNeeded, UnvalidatedNotAllowed};
-    assert_eq!(machine.blockers(&ceiling), [ProofNeeded, UnvalidatedNotAllowed]);
-    machine.switch(true);
+    use PlanBlockerId::ProofNeeded;
     assert_eq!(machine.blockers(&ceiling), [ProofNeeded]);
-    machine.switch(false);
     machine.proof_on_trial();
-    assert_eq!(machine.blockers(&ceiling), [UnvalidatedNotAllowed]);
-    machine.switch(true);
     assert!(machine.blockers(&ceiling).is_empty());
-    // The proof needs no switch either way.
     assert!(machine.blockers(&OverrideRequest::proof()).is_empty());
-    machine.switch(false);
-    assert_eq!(machine.blockers(&ceiling), [UnvalidatedNotAllowed]);
     // Without the record of proofs the proof is needed again.
     std::fs::remove_file(machine.dir.join(crate::ceiling::PROOFS_FILE)).unwrap();
-    assert_eq!(machine.blockers(&ceiling), [ProofNeeded, UnvalidatedNotAllowed]);
+    assert_eq!(machine.blockers(&ceiling), [ProofNeeded]);
 }
 
 #[test]
@@ -362,7 +322,6 @@ fn a_ceiling_is_written_held_checked_kept_and_removed() {
 #[test]
 fn an_apply_is_refused_by_state_until_the_proof_is_removed_and_windows_restarted() {
     let mut machine = Machine::new("path-refusals");
-    machine.switch(true);
     // The proof written: neither another proof nor a ceiling.
     machine.apply(&OverrideRequest::proof()).unwrap();
     for request in [OverrideRequest::proof(), ceiling_request()] {
@@ -409,7 +368,6 @@ fn keep_says_why_in_every_state_but_on_trial_and_never_keeps_the_proof() {
     // A ceiling: before its restart, before its check, then kept, then
     // kept already.
     machine.boot(WEDNESDAY, 175_000);
-    machine.switch(true);
     machine.apply(&ceiling_request()).unwrap();
     assert_eq!(not_kept(machine.keep().unwrap_err()), "the override is not on trial yet: it takes effect when the driver loads again (a reload of the driver on request, or the next restart of Windows), and can be kept once the check after the driver loaded it has passed");
     machine.boot(THURSDAY, 200_000);
@@ -472,15 +430,4 @@ fn a_ceiling_on_trial_goes_with_a_missing_gpu_and_a_kept_one_stays() {
     assert!(has(&lines, "nothing is done: the override is kept"), "{lines:?}");
     assert_eq!(machine.ceiling.key_now().len(), 1, "the kept values stay");
     assert_eq!(machine.state().status, OverrideStatus::Kept);
-}
-
-#[test]
-fn switching_off_leaves_a_written_ceiling_as_it_is() {
-    let mut machine = Machine::new("path-switch-off");
-    machine.ceiling_on_trial();
-    let key = machine.ceiling.key_now();
-    machine.switch(false);
-    assert_eq!(machine.ceiling.key_now(), key);
-    assert_eq!(machine.state().status, OverrideStatus::OnTrial);
-    assert_eq!(machine.keep().unwrap().status, OverrideStatus::Kept, "keeping needs no switch");
 }

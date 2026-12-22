@@ -95,7 +95,7 @@ public sealed class ProfileSectionTests
         var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile));
         Assert.Equal(
             "{\"profile\":{\"id\":null,\"name\":\"Evening\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":82000},\"apply_at_start\":false}}",
+            "\"values\":{\"gpu_temp_limit_mc\":82000},\"automatic\":{\"mains\":false,\"battery\":false}}}",
             sent["params"]!.ToJsonString());
         Assert.Equal(
             new SectionShot(
@@ -315,7 +315,7 @@ public sealed class ProfileSectionTests
             Assert.Equal("Apply the profile Quieter", quiet.ApplyLabel);
             Assert.Equal("Keep the profile Quieter", quiet.KeepLabel);
             Assert.Equal("Delete the profile Quieter", quiet.DeleteLabel);
-            Assert.Equal("Apply the profile Quieter when Windows starts", quiet.AtStartLabel);
+            Assert.Equal("Apply the profile Quieter when plugged in", quiet.AtStartLabel);
         });
     }
 

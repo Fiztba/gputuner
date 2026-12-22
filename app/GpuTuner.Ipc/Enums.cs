@@ -162,9 +162,10 @@ public enum TuningStatus { None, Applied, Unknown, Other }
 /// <summary>
 /// What asked for the values that are applied: a client that named the values
 /// (<see cref="Manual"/>), a client that named a profile (<see cref="Profile"/>), or the
-/// service itself when it started (<see cref="StartUp"/>, wire <c>start_up</c>).
+/// service itself: when it started (<see cref="StartUp"/>, wire <c>start_up</c>), or when the PC
+/// was plugged in or went on battery.
 /// </summary>
-public enum TuningSource { Manual, Profile, StartUp, Other }
+public enum TuningSource { Manual, Profile, StartUp, PluggedIn, OnBattery, Other }
 
 /// <summary>
 /// How far a profile has been tried. <see cref="Other"/> stands for a state a newer service
@@ -229,6 +230,18 @@ public enum TuningIncidentKind
     /// applied at start again.
     /// </summary>
     TestFailed,
+
+    /// <summary>At the service's start the profile marked for it was not applied.</summary>
+    StartApplyRefused,
+
+    /// <summary>
+    /// The PC may have gone down under the profile it last applied by itself: nothing was applied,
+    /// and the profile lost its marks.
+    /// </summary>
+    SuspectAtStart,
+
+    /// <summary>The PC was plugged in or unplugged, and the profile marked for that was not applied.</summary>
+    SwitchRefused,
 
     Other,
 }

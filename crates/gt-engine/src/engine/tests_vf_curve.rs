@@ -128,7 +128,7 @@ impl CurveRig {
 
     fn save(&self, name: &str, values: TuningValues) -> Result<gt_core::Profile, ProfileError> {
         let draft =
-            ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, apply_at_start: false };
+            ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, automatic: gt_core::Automatic::NONE };
         self.engine.put_profile(&draft)
     }
 
@@ -718,7 +718,7 @@ fn a_profile_holds_the_curve_on_trial_and_kept_and_is_not_applied_at_start_untes
     let rig = rig("vf-profile");
     let fast = rig.save("Fast", vf(up_to(80, 30_000))).unwrap();
     assert_eq!(fast.values, vf(up_to(80, 30_000)));
-    assert_eq!((fast.state, fast.can_apply_at_start), (ProfileState::Untested, false));
+    assert_eq!((fast.state, fast.can_apply_automatically), (ProfileState::Untested, false));
     // Checked the way an apply checks it.
     let error = rig.save("Bad", vf(flat(1_500_000))).unwrap_err();
     assert!(matches!(error, ProfileError::OutOfRange(_)), "{error:?}");
@@ -739,7 +739,7 @@ fn a_profile_holds_the_curve_on_trial_and_kept_and_is_not_applied_at_start_untes
             name: kept.name.clone(),
             gpu: None,
             values,
-            apply_at_start: true,
+            automatic: gt_core::Automatic::BOTH,
         };
         let error = rig.engine.put_profile(&marked).unwrap_err();
         assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");

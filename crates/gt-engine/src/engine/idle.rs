@@ -37,6 +37,13 @@ impl Engine {
         self.idle.left_alone()
     }
 
+    /// Whether a GPU that was left alone came to be awake again since the
+    /// last call. What is applied to it was not looked at meanwhile, so the
+    /// watch looks at once and does not wait for its next turn. From memory.
+    pub fn take_woke(&self) -> bool {
+        self.idle.take_woke()
+    }
+
     /// The lines for the service log about every change of a GPU's state
     /// since the last call, oldest first: one per change, with what Windows
     /// said and, where something of this app's keeps the GPU awake, what it

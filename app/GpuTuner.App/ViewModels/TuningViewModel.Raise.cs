@@ -4,14 +4,14 @@ using GpuTuner.Ipc;
 namespace GpuTuner.App.ViewModels;
 
 /// <summary>Where the raise sequence stands; <see cref="Idle"/> while none runs.</summary>
-internal enum RaisePhase { Idle, ReadingImage, Checking, Asking, Allowing, Proving, Raising, Applying }
+internal enum RaisePhase { Idle, ReadingImage, Checking, Asking, Proving, Raising, Applying }
 
 /// <summary>
 /// Raising above factory, on the Limits page (docs/ARCHITECTURE.md, "Raising above factory, on
 /// the Limits page"). The power limit's, the core rail's and the input current's sliders reach the
 /// ends of <see cref="RaiseEnds"/> while a raise could be asked for (<see cref="EndFor"/>); Apply
 /// with a slider above the maximum in force runs one sequence (<see cref="RaiseAsync"/>): the image
-/// read where it is needed, the plan of the ends, one question, then the switch, the proof, the
+/// read where it is needed, the plan of the ends, one question, then the proof, the
 /// raise and the ordinary apply of the moved limits. Every call of the override goes through the
 /// override's own calls, waits and outcome words (OverrideViewModel.Raise.cs). The main level gains
 /// only one line beside Apply, one line under the title while a raise is in force, one bar while
@@ -326,7 +326,7 @@ public sealed partial class TuningViewModel
         }
 
         var blockers = (plan.Blockers ?? []).Where(b => b is not null).ToList();
-        var stopping = blockers.Where(b => b.Id is not (PlanBlockerId.ProofNeeded or PlanBlockerId.UnvalidatedNotAllowed
+        var stopping = blockers.Where(b => b.Id is not (PlanBlockerId.ProofNeeded
             or PlanBlockerId.UnacknowledgedWarning)).ToList();
         if (stopping.Count > 0)
         {
@@ -342,7 +342,6 @@ public sealed partial class TuningViewModel
         }
 
         var proof = blockers.Any(b => b.Id == PlanBlockerId.ProofNeeded);
-        var allow = blockers.Any(b => b.Id == PlanBlockerId.UnvalidatedNotAllowed);
 
         // 3. The one question, and the only one of this Apply. "Cancel" sends nothing more.
         Phase = RaisePhase.Asking;
@@ -361,20 +360,7 @@ public sealed partial class TuningViewModel
             return;
         }
 
-        // 4. The switch, when it is off.
-        if (allow)
-        {
-            Phase = RaisePhase.Allowing;
-            SayRaise(gpu, AllowingLine);
-            var allowed = await ov.AllowForRaiseAsync();
-            if (!allowed.Done)
-            {
-                Stop(run, allowed.Line);
-                return;
-            }
-        }
-
-        // 5. The proof, when none has passed here: two reloads.
+        // 4. The proof, when none has passed here: two reloads.
         if (proof)
         {
             Phase = RaisePhase.Proving;
@@ -390,8 +376,8 @@ public sealed partial class TuningViewModel
 
         }
 
-        // The plan once more, immediately before the raise is written: the question, the switch
-        // and the proof took time, and anything may have changed what stands in the way.
+        // The plan once more, immediately before the raise is written: the question and the
+        // proof took time, and anything may have changed what stands in the way.
         Phase = RaisePhase.Checking;
         SayRaise(gpu, CheckingRaiseLine);
         (plan, planLine) = await ov.PlanForRaiseAsync(gpu, request);
@@ -415,7 +401,7 @@ public sealed partial class TuningViewModel
             return;
         }
 
-        // 6. The raise, with the soft limits that were asked about acknowledged: one reload.
+        // 5. The raise, with the soft limits that were asked about acknowledged: one reload.
         Phase = RaisePhase.Raising;
         SayRaise(gpu, run.Reloads >= 2 ? RaisingWithProofLine : RaisingLine);
         var acknowledged = (plan.Warnings ?? []).Where(w => w is not null).Select(w => w.Id).Distinct().ToList();
@@ -426,7 +412,7 @@ public sealed partial class TuningViewModel
             return;
         }
 
-        // 7. The ordinary apply of the moved limits, once they are read again with the raised maximums.
+        // 6. The ordinary apply of the moved limits, once they are read again with the raised maximums.
         Phase = RaisePhase.Applying;
         SayRaise(gpu, ApplyingLine);
         if (!await WaitForRaisedLimitsAsync(run))

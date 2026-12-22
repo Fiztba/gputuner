@@ -57,7 +57,35 @@ public sealed partial class TuningViewModel
         private set => Set(ref _profilesNoteIsCaution, value);
     }
 
-    public string AtStartNoteText => AtStartNote;
+    public string AtStartNoteText => HasBattery ? AutomaticNote : AtStartNote;
+
+    /// <summary>The heading over that rule in Details.</summary>
+    public string AtStartHeading => HasBattery ? "Applying automatically" : "Starting with Windows";
+
+    /// <summary>Over the first switch of each row.</summary>
+    public string FirstSwitchHeading => HasBattery ? "Plugged in" : "Start with Windows";
+
+    private bool _hasBattery;
+
+    /// <summary>True on a PC with a battery: a profile then has a switch for each power source.</summary>
+    public bool HasBattery
+    {
+        get => _hasBattery;
+        private set
+        {
+            if (!Set(ref _hasBattery, value)) return;
+            Raise(nameof(AtStartNoteText));
+            Raise(nameof(AtStartHeading));
+            Raise(nameof(FirstSwitchHeading));
+            RenderAgain();
+        }
+    }
+
+    /// <summary>The PC's newest reading: whether there is a battery. One that cannot tell changes nothing.</summary>
+    internal void ObserveSystem(SystemSample? sample)
+    {
+        if (sample?.BatteryPresent is { } present) HasBattery = present;
+    }
 
     private bool _hasRaisedProfile;
 
@@ -189,7 +217,8 @@ public sealed partial class TuningViewModel
         for (var i = 0; i < listed.Count; i++)
         {
             Profiles[i].Show(listed[i], controls);
-            Profiles[i].TestNote = TestsViewModel.NoteFor(listed[i], versions);
+            // While rights are missing for a raised limit, the row says that and no more.
+            Profiles[i].TestNote = TestsViewModel.NoteFor(listed[i], versions, Raised(listed[i], load) is { Max: not null } && Elevated(), HasBattery);
         }
 
         HasRaisedProfile = listed.Any(profile => Raised(profile, load) is not null);
@@ -248,14 +277,22 @@ public sealed partial class TuningViewModel
         // for an elevated administrator. Taking the mark away needs no more than tuning does.
         var raised = Raised(profile, load);
         var needsElevation = raised is not null && !Elevated();
+        // And it is marked only once it has passed the stability test, by a service that knows tests.
+        var needsTest = raised is { Max: not null } && TestVersions?.Invoke() is not null
+                        && profile.Tests?.Stability is not { Outcome: TestOutcome.Passed };
         return new ProfileSwitches(
             IsApplied: applied,
             CanApply: canApply && !needsElevation,
             CanKeep: idle && applied && profile.State == ProfileState.OnTrial,
             // Not while its values are, or may still be, on any GPU: the service would refuse.
             CanDelete: idle && !_loads.Values.Any(other => other.Holds(profile.Id)),
-            CanSetAtStart: idle && profile.CanApplyAtStart && (!needsElevation || profile.ApplyAtStart),
-            ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value) : string.Empty);
+            CanSetAtStart: MayMark(HasBattery ? profile.Automatic.Mains : profile.Automatic.Any),
+            ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value) : string.Empty,
+            CanSetOnBattery: MayMark(profile.Automatic.Battery),
+            HasBattery: HasBattery);
+
+        // A mark that is there can always be taken away.
+        bool MayMark(bool marked) => idle && profile.CanApplyAutomatically && ((!needsElevation && !needsTest) || marked);
     }
 
     /// <summary>The selected GPU's controls by id, as its answer lists them; null for one it does not list.</summary>

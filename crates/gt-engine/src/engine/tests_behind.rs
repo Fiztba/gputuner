@@ -74,7 +74,7 @@ fn a_profile_set_aside_whose_file_could_not_be_written_is_written_at_the_next_lo
     let on_disk = |dir: &std::path::Path| {
         let stored = profile_store::load_stored(dir, &test_trust()).unwrap();
         let profile = stored.profiles.into_iter().find(|p| p.id == raised.id).unwrap();
-        (profile.state, profile.apply_at_start, stored.override_marks.contains(&raised.id))
+        (profile.state, profile.automatic.any(), stored.override_marks.contains(&raised.id))
     };
     assert_eq!(on_disk(&machine.dir).1, true);
 
@@ -85,7 +85,7 @@ fn a_profile_set_aside_whose_file_could_not_be_written_is_written_at_the_next_lo
     let (dropped, lines) = machine.engine().check_applied_logged();
     assert_eq!(dropped.len(), 1, "{lines:?}");
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
     assert_eq!(on_disk(&machine.dir).1, true, "the file still marks it for start, at the override level");
     assert!(on_disk(&machine.dir).2);
     let lines = machine.engine().write_what_is_behind(false);
@@ -219,11 +219,10 @@ fn a_first_run_that_could_not_be_recorded_is_recorded_before_discovery_has_had_i
 }
 
 /// The settings file is held by another program, with no sharing, at the
-/// moment the service starts: the settings in memory start empty. A change
-/// of one setting made later is made to what the file holds, not to the
-/// empty settings, so that the other setting is not erased without a word.
+/// moment the service starts: the settings in memory start empty. A later
+/// change is made to what the file holds, and the file is not lost.
 #[test]
-fn a_change_after_a_settings_file_that_could_not_be_read_at_start_keeps_the_other_setting() {
+fn a_change_after_a_settings_file_that_could_not_be_read_at_start_is_made_to_the_file() {
     use std::os::windows::fs::OpenOptionsExt;
     let mut machine = rig("behind-settings");
     let (dir, trust) = (machine.dir.clone(), test_trust());
@@ -236,11 +235,12 @@ fn a_change_after_a_settings_file_that_could_not_be_read_at_start_keeps_the_othe
     assert!(!machine.engine.settings_failures().is_empty(), "the read at start failed");
     assert_eq!(machine.engine.settings().adapter_rating_mw, None);
     assert!(file.exists(), "a file that could not be read is left where it is");
-    let after = machine.engine.set_allow_unvalidated_overrides(true).unwrap();
-    assert_eq!(after.adapter_rating_mw, Some(330_000), "the stored rating is kept");
-    assert!(after.allow_unvalidated_overrides);
+    // Refused for its value: what the file holds is in force again.
+    assert!(machine.engine.set_adapter_rating(Some(5)).is_err());
+    let after = machine.engine.set_adapter_rating(Some(280_000)).unwrap();
+    assert_eq!(after.adapter_rating_mw, Some(280_000));
     let stored = crate::settings_store::read(&dir, &trust).unwrap().unwrap();
-    assert_eq!((stored.adapter_rating_mw, stored.allow_unvalidated_overrides), (Some(330_000), true));
+    assert_eq!(stored.adapter_rating_mw, Some(280_000));
     drop(machine);
     std::fs::remove_dir_all(&dir).unwrap();
 }

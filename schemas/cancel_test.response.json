@@ -17,9 +17,10 @@
           }
         },
         "started_at_unix_s": 1762791000,
-        "seconds": 600,
+        "seconds": 1200,
         "lasted_s": 80,
         "left_s": 520,
+        "at_most": false,
         "phase": "memory",
         "checks": 983040000,
         "stopping": true

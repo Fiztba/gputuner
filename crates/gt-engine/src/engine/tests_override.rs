@@ -316,7 +316,6 @@ fn what_stands_in_the_way_refuses_the_apply_by_its_first_blocker() {
     let OverrideError::Blocked { first, text } = &error else { panic!("{error:?}") };
     assert_eq!(*first, PlanBlockerId::ProofNeeded);
     assert!(text.contains(crate::ceiling::plan::PROOF_NEEDED), "{text}");
-    assert!(text.contains(crate::ceiling::plan::UNVALIDATED_NOT_ALLOWED), "every blocker is named: {text}");
     assert!(error.to_string().starts_with("the override was not written: "));
     // Somebody else's value in the key.
     rig.ceiling.set_key_values(vec![fake_key_value("romOverride00", 0x7000, 1)]);

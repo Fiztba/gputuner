@@ -22,12 +22,6 @@ pub struct MachineSettings {
     /// when it has not been entered (the adapter budget is then off).
     #[serde(default)]
     pub adapter_rating_mw: Option<u32>,
-    /// "Allow unvalidated overrides": while it is on, a power ceiling may be
-    /// raised on this machine although no validation of it exists yet. Off
-    /// by default; switching it needs the `override` level. The proof needs
-    /// no switch: it raises nothing.
-    #[serde(default)]
-    pub allow_unvalidated_overrides: bool,
 }
 
 impl MachineSettings {
@@ -106,7 +100,7 @@ mod tests {
     fn rating_is_never_defaulted() {
         let settings = MachineSettings::default();
         assert_eq!(settings.adapter_rating_mw, None);
-        let expected = r#"{"adapter_rating_mw":null,"allow_unvalidated_overrides":false}"#;
+        let expected = r#"{"adapter_rating_mw":null}"#;
         assert_eq!(serde_json::to_string(&settings).unwrap(), expected);
         assert_eq!(serde_json::from_str::<MachineSettings>("{}").unwrap(), settings);
     }
@@ -119,25 +113,20 @@ mod tests {
         assert_eq!(settings.set_adapter_rating_mw(Some(5)), Err(out_of_range(5)));
         assert_eq!(settings.adapter_rating_mw, Some(280_000));
         let json = serde_json::to_string(&settings).unwrap();
-        assert_eq!(json, r#"{"adapter_rating_mw":280000,"allow_unvalidated_overrides":false}"#);
+        assert_eq!(json, r#"{"adapter_rating_mw":280000}"#);
         assert_eq!(serde_json::from_str::<MachineSettings>(&json).unwrap(), settings);
         settings.set_adapter_rating_mw(None).unwrap();
         assert_eq!(settings.adapter_rating_mw, None);
     }
 
-    /// Settings as an older version stored them: without the switch.
-    fn edited_default() -> MachineSettings {
-        serde_json::from_str(r#"{"adapter_rating_mw":null}"#).unwrap()
-    }
-
     #[test]
     fn settings_read_from_disk_are_checked() {
         assert_eq!(MachineSettings::default().validate(), Ok(()));
-        let rated = MachineSettings { adapter_rating_mw: Some(90_000), ..Default::default() };
+        let rated = MachineSettings { adapter_rating_mw: Some(90_000) };
         assert_eq!(rated.validate(), Ok(()));
-        // The switch is off unless it was stored as on.
-        assert!(!MachineSettings::default().allow_unvalidated_overrides);
-        assert!(!edited_default().allow_unvalidated_overrides);
+        // As versions up to 2026-12-21 stored them: with a switch that is gone.
+        let older = r#"{"adapter_rating_mw":90000,"allow_unvalidated_overrides":true}"#;
+        assert_eq!(serde_json::from_str::<MachineSettings>(older).unwrap(), rated);
         let edited: MachineSettings =
             serde_json::from_str(r#"{"adapter_rating_mw":4000000}"#).unwrap();
         assert_eq!(edited.validate(), Err(out_of_range(4_000_000)));

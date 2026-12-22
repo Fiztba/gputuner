@@ -85,12 +85,12 @@ fn current_limits_still_applied_at_start_are_put_back_in_the_fixed_order() {
 fn a_profile_with_a_current_limit_is_stored_applied_kept_and_applied_at_start() {
     let rig = rig("current-profile");
     // Checked the way an apply checks it.
-    let draft = |values| ProfileDraft { id: None, name: "Rails".into(), gpu: Some(id()), values, apply_at_start: false };
+    let draft = |values| ProfileDraft { id: None, name: "Rails".into(), gpu: Some(id()), values, automatic: gt_core::Automatic::NONE };
     let error = rig.engine.put_profile(&draft(one(CORE, 187_223))).unwrap_err();
     assert_eq!(error.to_string(), "187.223 A is not a whole multiple of 0.1 A, the step of the core rail current limit");
     let rails = rig.save("Rails", amps(Some(188_000), Some(12_000), None));
     assert_eq!(rails.values, amps(Some(188_000), Some(12_000), None));
-    assert_eq!((rails.state, rails.can_apply_at_start), (ProfileState::Untested, true));
+    assert_eq!((rails.state, rails.can_apply_automatically), (ProfileState::Untested, true));
     assert!(rig.written().is_empty(), "storing writes nothing to hardware");
 
     let applied = rig.engine.apply_profile(&id(), &rails.id, crate::ApplyLevel::Tune).unwrap();
@@ -105,10 +105,10 @@ fn a_profile_with_a_current_limit_is_stored_applied_kept_and_applied_at_start() 
         name: kept.name.clone(),
         gpu: None,
         values: kept.values,
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     let marked = rig.engine.put_profile(&marked).unwrap();
-    assert!(marked.apply_at_start && marked.state == ProfileState::Kept);
+    assert!(marked.automatic.any() && marked.state == ProfileState::Kept);
     assert_eq!(rig.engine.revert(&id()).unwrap().restored, amps(Some(189_000), Some(12_434), None));
     assert_eq!(rig.written(), [(CORE, 189_000), (INPUT, 12_434)]);
 

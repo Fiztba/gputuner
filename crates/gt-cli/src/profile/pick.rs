@@ -133,7 +133,7 @@ pub(crate) fn for_save<'p>(
     }
 }
 
-/// The profile for a command that needs no GPU (`delete`, `at-start`): a
+/// The profile for a command that needs no GPU (`delete`, `automatic`): a
 /// profile of a model that is not on this machine can be named too. A GPU
 /// named: the profile with that name among its model's. None named: the
 /// one profile with that name; with several, `--gpu` or the id is needed.

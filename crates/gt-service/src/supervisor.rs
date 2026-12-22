@@ -31,6 +31,13 @@
 //! quality report or decided on it (recovery, the override's decisions and
 //! the hold): the platform controller needs that moment.
 //!
+//! A GPU can also stop being read without its adapter going away: after
+//! Windows has reset the graphics driver, the vendor's library may answer
+//! nothing any more to a process that had it open. When the engine has read
+//! nothing of a GPU for ten seconds that it read before
+//! ([`Engine::lost_touch`]), it is closed here and discovery runs at once,
+//! as when an adapter came back; not again within [`OPEN_ANEW_PACE`].
+//!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to
 //! end its process ([`Stop::fail_and_abandon`]).
@@ -139,7 +146,15 @@ pub struct Timing {
     /// How often, at most, it says again that the name is still held (see
     /// [`PIPE_HELD_NOTE_EVERY`]).
     pub pipe_held_note_every: Duration,
+    /// How long after the vendor's libraries were opened anew for a GPU that
+    /// was no longer read they are not again (see [`OPEN_ANEW_PACE`]).
+    pub open_anew_pace: Duration,
 }
+
+/// How long the service waits, at least, between two openings of the
+/// vendor's libraries for a GPU that is no longer read: five minutes. Every
+/// one disconnects the clients.
+pub const OPEN_ANEW_PACE: Duration = Duration::from_secs(300);
 
 /// How often a service that could not claim its pipe name at start tries
 /// again, for as long as it runs without it: every five seconds.
@@ -182,6 +197,7 @@ impl Default for Timing {
             reload_wait: RELOAD_WAIT,
             pipe_claim_every: PIPE_CLAIM_EVERY,
             pipe_held_note_every: PIPE_HELD_NOTE_EVERY,
+            open_anew_pace: OPEN_ANEW_PACE,
         }
     }
 }
@@ -209,6 +225,9 @@ struct Notes {
     /// The lines about each GPU's power of the engine in use, read once
     /// when its discovery finished (see `power`).
     power: Vec<String>,
+    /// When the libraries were last opened anew for a GPU that was no longer
+    /// read.
+    opened_anew: Option<Instant>,
 }
 
 /// The lines the log gets about an engine: what discovery found, where each
@@ -528,6 +547,9 @@ impl Supervisor {
                     return Idle::Woken(woken);
                 }
             }
+            if self.open_anew(notes) {
+                return Idle::Woken(Woken { arrived: None });
+            }
             // The one more restart a check on the watch decided: at once.
             self.restart_wanted_now();
             // A restart of an adapter this app asked for, with no engine
@@ -539,6 +561,32 @@ impl Supervisor {
                 return Idle::Woken(woken);
             }
         }
+    }
+
+    /// Closes the engine in use when it no longer reads a GPU it read before,
+    /// so that the discovery made next opens the vendor's libraries anew.
+    /// Whether it did. Not while an operation is under way: this looks again
+    /// a moment later.
+    fn open_anew(&self, notes: &mut Notes) -> bool {
+        let Some(engine) = self.slot.get() else { return false };
+        let lost = engine.lost_touch();
+        let recent = notes.opened_anew.is_some_and(|at| at.elapsed() < self.timing.open_anew_pace);
+        if lost.is_empty() || recent || self.stop.is_set() {
+            return false;
+        }
+        let Some(report) = engine.close_to_open_anew(self.timing.adapter_close) else {
+            return false;
+        };
+        notes.opened_anew = Some(Instant::now());
+        let gpus: Vec<&str> = lost.iter().map(|gpu| gpu.as_str()).collect();
+        log::line(&format!(
+            "nothing was read of {} for ten seconds, as after a reset of the graphics driver: the \
+             engine in use was closed ({}) and hardware discovery runs now, which opens the \
+             vendor's libraries anew",
+            gpus.join(", "),
+            report.summary()
+        ));
+        true
     }
 
     /// One step of the look for adapters that came back without a notice
@@ -571,6 +619,8 @@ mod adopt_tests;
 mod adapter_settle_tests;
 #[cfg(test)]
 pub(crate) mod adapter_tests;
+#[cfg(test)]
+mod open_anew_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

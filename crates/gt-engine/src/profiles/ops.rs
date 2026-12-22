@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gt_core::identity::PciIds;
 use gt_core::{
-    profile_id_from, GpuId, Profile, ProfileDraft, ProfileEvent, ProfileState, TuningSource,
+    profile_id_from, Automatic, GpuId, Profile, ProfileDraft, ProfileEvent, ProfileState, TuningSource,
     TuningState, TuningValues,
 };
 
@@ -30,7 +30,7 @@ fn new_profile_id() -> String {
 pub(crate) fn mark_needs_override(above: &AboveMax) -> ProfileError {
     ProfileError::NeedsOverride(format!(
         "nothing was stored: this profile holds {}, and marking a limit above the factory maximum \
-         to be applied when the service starts needs an elevated administrator (the `override` \
+         to be applied automatically needs an elevated administrator (the `override` \
          access level, held by a terminal opened with \"Run as administrator\")",
         above.words()
     ))
@@ -41,9 +41,21 @@ pub(crate) fn mark_needs_override(above: &AboveMax) -> ProfileError {
 pub(crate) fn mark_not_kept(above: &AboveMax, state: ProfileState) -> ProfileError {
     ProfileError::Invalid(format!(
         "nothing was stored: this profile holds {}, and a profile with a limit above the factory \
-         maximum is marked to be applied when the service starts only once it has been applied \
+         maximum is marked to be applied automatically only once it has been applied \
          and kept; it is {state}. Apply it as an elevated administrator, keep it, and mark it \
          then",
+        above.words()
+    ))
+}
+
+/// The refusal of a start mark on a profile that holds `above`, a value
+/// above its control's factory maximum, and has not passed the stability
+/// test with these values.
+pub(crate) fn mark_not_tested(above: &AboveMax) -> ProfileError {
+    ProfileError::Invalid(format!(
+        "nothing was stored: this profile holds {}, and a profile with a limit above the factory \
+         maximum is marked to be applied automatically only once it has passed the \
+         stability test. Apply it, have it pass the test, and mark it then",
         above.words()
     ))
 }
@@ -57,8 +69,9 @@ pub(crate) fn mark_not_kept(above: &AboveMax, state: ProfileState) -> ProfileErr
 ///   same: through a new name, and by whoever sends the draft.
 /// - Changed values lose the mark, whatever the draft says.
 /// - A new mark, or one made before with `tune`, needs the `override` level
-///   ([`ProfileError::NeedsOverride`]) and a profile that is `kept`
-///   ([`ProfileError::Invalid`]); `kept` is the state before the draft.
+///   ([`ProfileError::NeedsOverride`]) and a profile that is `kept` and has
+///   passed the stability test ([`ProfileError::Invalid`]); `kept` is the
+///   state before the draft.
 ///
 /// Without a value known to lie above, or without a mark, it is
 /// [`RaisedMark::Tune`]: milestone 2's rules alone.
@@ -69,14 +82,15 @@ pub(crate) fn raised_mark(
     was_override: bool,
     level: ApplyLevel,
 ) -> Result<RaisedMark, ProfileError> {
-    let marked_before = was.is_some_and(|was| was.apply_at_start);
-    // The same values, still marked: a mark made with `override` stays,
-    // whether or not a GPU is there to tell what lies above.
-    let kept_mark = put.profile.apply_at_start && !put.values_changed;
-    if kept_mark && marked_before && was_override {
+    let marks_before = was.map_or(Automatic::NONE, |was| was.automatic);
+    // The same values, with no mark that was not there: one made with
+    // `override` stays, whether or not a GPU is there to tell what lies
+    // above.
+    let kept_mark = put.profile.automatic.any() && !put.values_changed;
+    if kept_mark && put.profile.automatic.within(marks_before) && was_override {
         return Ok(RaisedMark::Override);
     }
-    let Some(above) = raised.filter(|_| put.profile.apply_at_start) else {
+    let Some(above) = raised.filter(|_| put.profile.automatic.any()) else {
         return Ok(RaisedMark::Tune);
     };
     if put.values_changed {
@@ -88,6 +102,9 @@ pub(crate) fn raised_mark(
     let state = was.map_or(ProfileState::Untested, |was| was.state);
     if state != ProfileState::Kept {
         return Err(mark_not_kept(above, state));
+    }
+    if !put.profile.tests.stability_passed() {
+        return Err(mark_not_tested(above));
     }
     Ok(RaisedMark::Override)
 }
@@ -109,8 +126,8 @@ pub(crate) enum RaisedMark {
 /// to `put_profile` and in the list, until its state next changes.
 pub const MARK_LOST_WITH_VALUES: &str = "its values changed, so it is untested again, and it was \
     not marked to be applied at start: a profile with a limit above the factory maximum is marked \
-    only once it has been applied and kept with those values. Apply it as an elevated \
-    administrator, keep it, and mark it then. Another profile of this GPU model that was marked \
+    only once it has been applied and kept, and has passed the stability test, with those values. \
+    Another profile of this GPU model that was marked \
     keeps its mark";
 
 /// The sentence for a `keep` that has nothing to keep.
@@ -180,14 +197,14 @@ impl Tuning {
             };
             // The start marks before the draft: a mark that does not stand
             // takes no other profile's mark away.
-            let marks_before: Vec<(String, bool, u64)> = list
+            let marks_before: Vec<(String, Automatic, u64)> = list
                 .iter()
-                .map(|p| (p.id.clone(), p.apply_at_start, p.updated_at_unix_s))
+                .map(|p| (p.id.clone(), p.automatic, p.updated_at_unix_s))
                 .collect();
             let mut put = rules::put(list, draft, gpu, check, new_profile_id, unix_now())?;
             let id = put.profile.id.clone();
             let mut mark = RaisedMark::Tune;
-            if put.profile.apply_at_start {
+            if put.profile.automatic.any() {
                 let profile = &put.profile;
                 let above = checked.take().unwrap_or_else(|| {
                     target_of(&profile.gpu_model).map_or_else(Vec::new, |target| {
@@ -216,14 +233,14 @@ impl Tuning {
                     for other in list.iter_mut().filter(|other| other.id != id) {
                         let before = marks_before.iter().find(|(was, ..)| was == &other.id);
                         if let Some((_, marked, updated)) = before {
-                            if *marked && !other.apply_at_start {
-                                other.apply_at_start = true;
+                            if other.automatic != *marked {
+                                other.automatic = *marked;
                                 other.updated_at_unix_s = *updated;
                             }
                         }
                     }
                     if let Some(listed) = list.iter_mut().find(|listed| listed.id == id) {
-                        listed.apply_at_start = false;
+                        listed.automatic = gt_core::Automatic::NONE;
                         // The answer says why the mark was not given.
                         listed.state_detail = Some(MARK_LOST_WITH_VALUES.to_owned());
                         put.profile = listed.clone();

@@ -50,4 +50,12 @@ public partial class ProfilesView : UserControl
             await card.SetProfileAtStartAsync(row.Id, box.IsChecked == true);
         }
     }
+
+    private async void OnProfileOnBattery(object sender, RoutedEventArgs e)
+    {
+        if (TuningCard is { } card && sender is CheckBox box && RowOf(sender) is { } row)
+        {
+            await card.SetProfileOnBatteryAsync(row.Id, box.IsChecked == true);
+        }
+    }
 }

@@ -1,4 +1,4 @@
-//! `keep_override` and `set_allow_unvalidated_overrides` over a real pipe,
+//! `keep_override` over a real pipe,
 //! on a private pipe name per test: the wire examples, the `override` level,
 //! and the log lines.
 //!
@@ -22,13 +22,12 @@ use gt_engine::ceiling::proofs::{self, Proofs};
 use gt_engine::ceiling::ProofKey;
 use gt_engine::testing::{fake_policies, FakeCeiling};
 use gt_ipc::methods as m;
-use gt_ipc::{ErrorCode, Method};
+use gt_ipc::ErrorCode;
 use serde_json::{json, Value};
 
 use super::super::tuning_tests::schema;
 use super::super::wire_tests::Server;
 use super::super::Identify;
-use super::switch::switched_text;
 use super::tests::image_of;
 use crate::log;
 use crate::testing::{
@@ -227,38 +226,7 @@ fn keep_override_says_why_it_keeps_nothing() {
 }
 
 #[test]
-fn the_switch_gives_the_wire_example_and_every_change_is_logged_with_the_account() {
-    let sid = unique_gpu("S-1-5-21-switch");
-    let rig = KeepRig::start("ovr-switch", unique_gpu("ovr-switch"), elevated_administrator(&sid));
-    let mut client = rig.server.connect();
-    client.ok::<m::SetAdapterRating>(json!({ "rating_mw": 330_000 }));
-    let request = schema("set_allow_unvalidated_overrides.request.json");
-    assert_eq!(request["method"], m::SetAllowUnvalidatedOverrides::NAME);
-    let answer = client.call(m::SetAllowUnvalidatedOverrides::NAME, request["params"].clone()).outcome.unwrap();
-    let example = schema("set_allow_unvalidated_overrides.response.json")["result"].clone();
-    assert_eq!(answer, example, "the answer is the example");
-    assert!(client.ok::<m::GetSettings>(json!({})).settings.allow_unvalidated_overrides);
-    // Again, and off.
-    client.ok::<m::SetAllowUnvalidatedOverrides>(json!({ "allow": true }));
-    let off = client.ok::<m::SetAllowUnvalidatedOverrides>(json!({ "allow": false }));
-    assert!(!off.settings.allow_unvalidated_overrides);
-    assert_eq!(off.settings.adapter_rating_mw, Some(330_000), "the rating stays");
-    let lines = log::capture::containing(&sid);
-    let asked = format!("settings: set_allow_unvalidated_overrides by {sid}");
-    assert!(ends(&lines, &format!("{asked}: \"allow unvalidated overrides\" is switched on (it was off)")), "{lines:?}");
-    assert!(ends(&lines, &format!("{asked}: \"allow unvalidated overrides\" stays on")), "{lines:?}");
-    assert!(ends(&lines, &format!("{asked}: \"allow unvalidated overrides\" is switched off (it was on)")), "{lines:?}");
-    // A request that cannot be read changes nothing, and is logged.
-    let error = client.refused(m::SetAllowUnvalidatedOverrides::NAME, json!({ "allow": "yes" }));
-    assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert!(lines.len() < log::capture::containing(&sid).len(), "the refusal is logged");
-    assert!(!client.ok::<m::GetSettings>(json!({})).settings.allow_unvalidated_overrides);
-    drop(client);
-    rig.finish();
-}
-
-#[test]
-fn both_methods_need_the_override_level_and_change_nothing_below_it() {
+fn keeping_needs_the_override_level_and_changes_nothing_below_it() {
     for (tag, held, identify) in [
         ("ovr-keep-user", "read", standard_user as fn(&str) -> Arc<Identify>),
         ("ovr-keep-admin", "tune", administrator),
@@ -267,16 +235,10 @@ fn both_methods_need_the_override_level_and_change_nothing_below_it() {
         let rig = KeepRig::start(tag, unique_gpu(tag), identify(&sid));
         rig.on_trial();
         let mut client = rig.server.connect();
-        for (method, params) in [
-            (Method::KeepOverride, json!({ "gpu": rig.gpu })),
-            (Method::SetAllowUnvalidatedOverrides, json!({ "allow": true })),
-        ] {
-            let error = client.refused(method.name(), params);
-            assert_eq!(error.code, ErrorCode::AccessDenied, "{tag} {}", method.name());
-            assert!(error.message.contains(&format!("holds `{held}`")), "{tag}: {}", error.message);
-        }
+        let error = client.refused(m::KeepOverride::NAME, json!({ "gpu": rig.gpu }));
+        assert_eq!(error.code, ErrorCode::AccessDenied, "{tag}");
+        assert!(error.message.contains(&format!("holds `{held}`")), "{tag}: {}", error.message);
         assert_eq!(client.ok::<m::GetOverride>(json!({ "gpu": rig.gpu })).state.status, OverrideStatus::OnTrial);
-        assert!(!client.ok::<m::GetSettings>(json!({})).settings.allow_unvalidated_overrides);
         drop(client);
         rig.finish();
     }
@@ -293,13 +255,6 @@ fn keep_is_refused_once_a_stop_has_begun() {
     assert_eq!(client.ok::<m::GetOverride>(json!({ "gpu": rig.gpu })).state.status, OverrideStatus::OnTrial);
     drop(client);
     rig.finish();
-}
-
-#[test]
-fn a_switch_is_named_plainly() {
-    assert_eq!(switched_text(false, true), "\"allow unvalidated overrides\" is switched on (it was off)");
-    assert_eq!(switched_text(true, false), "\"allow unvalidated overrides\" is switched off (it was on)");
-    assert_eq!(switched_text(false, false), "\"allow unvalidated overrides\" stays off");
 }
 
 #[test]

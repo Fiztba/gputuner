@@ -96,8 +96,8 @@ pub use power_policy::{
     PowerPolicyRole, PowerPolicyUnit, PowerReading,
 };
 pub use profile::{
-    is_profile_id, profile_id_from, same_profile_name, validate_profile_name, Profile,
-    ProfileDraft, ProfileEvent, ProfileNameError, ProfileState, MAX_PROFILES,
+    is_profile_id, profile_id_from, same_profile_name, validate_profile_name, Automatic, Profile,
+    ProfileDraft, ProfileEvent, ProfileNameError, ProfileState, Supply, MAX_PROFILES,
     PROFILE_NAME_MAX_CHARS,
 };
 pub use report::{CompatibilityReport, GpuReport, REPORT_FORMAT_VERSION};

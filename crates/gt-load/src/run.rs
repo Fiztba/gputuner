@@ -71,7 +71,8 @@ pub struct Wrong {
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Its time was up and every answer was right.
+    /// Its time was up, or it was told that it is, and every answer was
+    /// right.
     Clean,
     /// An answer was wrong.
     Wrong(Wrong),
@@ -183,6 +184,8 @@ pub struct Run<'a> {
     clock: &'a dyn Clock,
     say: &'a mut dyn FnMut(Progress<'_>),
     stop: &'a AtomicBool,
+    /// Raised when the time of a plan is up before its own end.
+    enough: Option<&'a AtomicBool>,
     begun_ms: u64,
     said_ms: u64,
     under_way: VecDeque<Ask>,
@@ -238,6 +241,7 @@ impl<'a> Run<'a> {
             clock,
             say,
             stop,
+            enough: None,
             begun_ms: now,
             said_ms: now,
             under_way: VecDeque::new(),
@@ -249,6 +253,12 @@ impl<'a> Run<'a> {
             bursts: 0,
             totals: Totals::default(),
         }
+    }
+
+    /// The same run, whose plan is over as soon as `enough` is raised.
+    pub fn until(mut self, enough: &'a AtomicBool) -> Self {
+        self.enough = Some(enough);
+        self
     }
 
     /// Runs `plan` to its end, or to the first wrong answer or trouble.
@@ -273,8 +283,13 @@ impl<'a> Run<'a> {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// Whether a plan ends here, for whichever reason.
+    fn is_over(&self) -> bool {
+        self.stopped() || self.enough.is_some_and(|enough| enough.load(Ordering::Relaxed))
+    }
+
     fn phases(&mut self, plan: &Plan) -> Result<(), Halt> {
-        while !self.stopped() {
+        while !self.is_over() {
             let Some((phase, ends)) = plan.at(self.clock.now_ms() - self.begun_ms) else { break };
             self.phase(&phase, self.begun_ms + ends)?;
         }
@@ -287,13 +302,13 @@ impl<'a> Run<'a> {
         let depth = if phase.pace == Pace::Full { self.device.depth() } else { 1 };
         loop {
             let now = self.clock.now_ms();
-            if now >= ends || self.stopped() {
+            if now >= ends || self.is_over() {
                 return Ok(());
             }
             let stretch = phase.pace.stretch(self.bursts);
             self.bursts = self.bursts.wrapping_add(1);
             let until = stretch.map_or(ends, |(work, _)| ends.min(now + work));
-            while self.clock.now_ms() < until && !self.stopped() {
+            while self.clock.now_ms() < until && !self.is_over() {
                 self.fill(phase.work, depth)?;
                 self.settle()?;
                 self.tell(phase);

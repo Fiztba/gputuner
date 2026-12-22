@@ -2,6 +2,7 @@
   "id": 92,
   "ok": true,
   "result": {
-    "stop": false
+    "stop": false,
+    "enough": true
   }
 }

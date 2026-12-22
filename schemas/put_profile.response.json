@@ -15,8 +15,11 @@
       "values": {
         "gpu_temp_limit_mc": 82000
       },
-      "apply_at_start": false,
-      "can_apply_at_start": true,
+      "automatic": {
+        "mains": false,
+        "battery": false
+      },
+      "can_apply_automatically": true,
       "state": "untested",
       "state_detail": null,
       "created_at_unix_s": 1762790500,

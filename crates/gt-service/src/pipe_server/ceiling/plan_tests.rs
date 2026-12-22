@@ -151,7 +151,7 @@ fn without_an_image_a_plan_says_why_and_while_starting_there_is_none() {
     assert!(plan.values.is_empty() && plan.warnings.is_empty());
     let ids: Vec<_> = plan.blockers.iter().map(|blocker| blocker.id).collect();
     use gt_core::PlanBlockerId::*;
-    assert_eq!(ids, [NoMap, ProofNeeded, UnvalidatedNotAllowed]);
+    assert_eq!(ids, [NoMap, ProofNeeded]);
     assert!(rig.ceiling.key_reads() >= 1, "the key is read for the request");
     drop(client);
     rig.finish();

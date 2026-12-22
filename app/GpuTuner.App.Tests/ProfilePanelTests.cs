@@ -103,8 +103,15 @@ public sealed class ProfilePanelTests
     [Fact]
     public void TheSwitchShowsWhatIsStoredAndAsksOnAClick()
     {
-        var box = Row().Descendants(Wpf + "CheckBox").Single();
-
+        // One for each power source; the second only on a PC with a battery.
+        var boxes = Row().Descendants(Wpf + "CheckBox").ToList();
+        Assert.Equal(2, boxes.Count);
+        Assert.Equal("{Binding ApplyOnBattery, Mode=OneWay}", Attr(boxes[1], "IsChecked"));
+        Assert.Equal("OnProfileOnBattery", Attr(boxes[1], "Click"));
+        Assert.Equal("{Binding CanSetOnBattery}", Attr(boxes[1], "IsEnabled"));
+        Assert.Equal("{Binding OnBatteryLabel}", Attr(boxes[1], "AutomationProperties.Name"));
+        Assert.Equal("{Binding HasBattery, Converter={StaticResource BoolToVisibility}}", Attr(boxes[1], "Visibility"));
+        var box = boxes[0];
         Assert.Equal("{StaticResource Switch}", Attr(box, "Style"));
         // One way: the box never writes to the profile. A click asks the service instead.
         Assert.Equal("{Binding ApplyAtStart, Mode=OneWay}", Attr(box, "IsChecked"));
@@ -112,7 +119,7 @@ public sealed class ProfilePanelTests
         Assert.Equal("{Binding CanSetAtStart}", Attr(box, "IsEnabled"));
         Assert.Equal("{Binding AtStartLabel}", Attr(box, "AutomationProperties.Name"));
         // What the switches do is said once, over their column.
-        Assert.Contains(Named("ListCard").Descendants(Wpf + "TextBlock"), t => Attr(t, "Text") == "Start with Windows");
+        Assert.Contains(Named("ListCard").Descendants(Wpf + "TextBlock"), t => Attr(t, "Text") == "{Binding FirstSwitchHeading}");
     }
 
     [Fact]

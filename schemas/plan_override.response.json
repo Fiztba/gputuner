@@ -62,10 +62,6 @@
           "text": "no proof has passed on this GPU model, firmware version and driver yet; the first override raises nothing"
         },
         {
-          "id": "unvalidated_not_allowed",
-          "text": "raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine"
-        },
-        {
           "id": "unacknowledged_warning",
           "text": "the request does not acknowledge the warning adapter_rating"
         },

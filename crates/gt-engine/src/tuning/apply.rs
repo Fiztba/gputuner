@@ -454,6 +454,22 @@ fn present_values(
     Ok(PresentValues { values: present, unchanged })
 }
 
+/// `present` with the factory maximum in place of a power limit above it,
+/// while a raised ceiling of this app's is in force. A driver that holds no
+/// limit of its own reads as the raised maximum; nothing is to go back to
+/// that, and the hold keeps the factory maximum there anyway. Pure.
+fn held_down(present: TuningValues, seen: &[Seen]) -> TuningValues {
+    let own = seen.iter().find(|one| one.info.id == ControlId::PowerLimit);
+    let own = own.and_then(|one| one.own.as_ref()).filter(|own| own.ceiling.is_some());
+    let factory = own.and_then(|own| u32::try_from(own.max).ok());
+    match (present.power_limit_mw, factory) {
+        (Some(now), Some(factory)) if now > factory => {
+            TuningValues { power_limit_mw: Some(factory), ..present }
+        }
+        _ => present,
+    }
+}
+
 /// The offsets the V/F curve of `target` holds now at every changeable
 /// point, from a read of the curve, or why they could not be read. Reads
 /// only.
@@ -726,6 +742,7 @@ impl Tuning {
 
         // 2. The present values, read just now.
         let PresentValues { values: present, unchanged } = present_values(target, &read, &written)?;
+        let present = held_down(present, &seen);
         // A value that is already there reads back whether or not the driver
         // takes values, so writing it shows nothing: only a control whose
         // value this apply changes can be confirmed by it.

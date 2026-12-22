@@ -483,10 +483,8 @@ impl Engine {
     }
 
     /// What a plan of `gpu` asks besides the state, read now: whether a
-    /// proof has passed, or why the record of proofs cannot be read; whether "allow unvalidated overrides" is switched
-    /// on for this machine ([`Engine::set_allow_unvalidated_overrides`]; off,
-    /// every ceiling is blocked by `unvalidated_not_allowed`, and the proof
-    /// needs no switch); and what the soft limit `adapter_rating` is worked
+    /// proof has passed, or why the record of proofs cannot be read; and what
+    /// the soft limit `adapter_rating` is worked
     /// out from: the adapter rating stored in the machine settings, the
     /// adapter budget's numbers from memory (the user's own limit, the
     /// reserve, the most the CPU package has drawn since the service
@@ -501,7 +499,6 @@ impl Engine {
         Gates {
             proof_passed: proof.as_ref().is_ok_and(|passed| *passed),
             proof_unread: proof.err(),
-            unvalidated_allowed: settings.allow_unvalidated_overrides,
             adapter: plan::AdapterFigures {
                 rating_mw: settings.adapter_rating_mw,
                 own_limit_mw: numbers.own_limit_mw,

@@ -59,14 +59,14 @@ fn a_raised_kept_profile_keeps_its_mark_through_a_shutdown_while_closed() {
     assert!(incident.detail.contains("nothing was put back"), "{}", incident.detail);
     assert!(incident.detail.contains("the driver's default"), "{}", incident.detail);
     let profile = machine.profile(&raised.id);
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Kept, true));
 
     // The next start of Windows: nothing is set aside, and the profile is
     // applied at start again.
     let lines = machine.service_start(FRIDAY, 200_000);
     assert!(!has(&lines, "safeguard"), "{lines:?}");
     let profile = machine.profile(&raised.id);
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Kept, true));
     let lines = machine.engine().start_up_apply();
     assert!(has(&lines, "was applied: the power limit of 190.0 W"), "{lines:?}");
 }
@@ -86,7 +86,7 @@ fn a_raised_start_up_apply_inside_its_two_minutes_is_stopped_and_applied_again()
     let lines = machine.engine().start_up_apply();
     assert!(has(&lines, "was applied: the power limit of 190.0 W"), "{lines:?}");
     let profile = machine.profile(&raised.id);
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Kept, true));
 }
 
 #[test]

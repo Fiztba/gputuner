@@ -50,7 +50,7 @@ impl Default for StoredProfiles {
 /// `marks` without the ids of profiles in `profiles` that are not marked
 /// "apply at start", or not there at all. Pure.
 pub(crate) fn standing_marks(profiles: &[Profile], marks: &[String]) -> Vec<String> {
-    let marked = |id: &&String| profiles.iter().any(|p| &p.id == *id && p.apply_at_start);
+    let marked = |id: &&String| profiles.iter().any(|p| &p.id == *id && p.automatic.any());
     let mut standing: Vec<String> = Vec::new();
     for id in marks.iter().filter(marked) {
         if !standing.contains(id) {

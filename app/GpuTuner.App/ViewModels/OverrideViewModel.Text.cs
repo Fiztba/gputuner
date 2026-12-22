@@ -73,9 +73,6 @@ public sealed partial class OverrideViewModel
         "Nothing was removed: the connection to the GPUTuner service, the GPU shown or the values in the " +
         "driver's settings changed while the question was open.";
 
-    internal const string ChangedWhileAskedAllow =
-        "Not changed: the connection to the GPUTuner service changed while the question was open.";
-
     // Keep and remove.
 
     internal const string KeepLabel = "Keep";
@@ -91,20 +88,6 @@ public sealed partial class OverrideViewModel
         ", once the two minutes after the reload of the graphics driver are over.";
 
     internal const string RemoveLabel = "Remove the raise...";
-
-    // Allow unvalidated overrides.
-
-    internal const string AllowLabel = "Allow ceilings that have not been validated (this machine)";
-
-    internal const string AllowOnText =
-        "On: a power ceiling may be raised on this machine although no validation of it exists " +
-        "yet. Switching it off leaves an override already written alone.";
-
-    internal const string AllowOffText =
-        "Off: no power ceiling can be raised on this machine while it is off. The proof needs no switch.";
-
-    internal const string AllowUnknownText =
-        "Whether this is on is not known: the machine settings could not be read.";
 
     // Outcomes.
 
@@ -452,15 +435,6 @@ public sealed partial class OverrideViewModel
                  "writes no override before that.",
         };
     }
-
-    internal static string AllowOutcome(bool asked, MachineSettings? settings) => settings switch
-    {
-        null => "The service answered without its settings. " + WhatHoldsNow,
-        { AllowUnvalidatedOverrides: var now } when now == asked =>
-            now ? "Switched on for this machine." : "Switched off for this machine.",
-        { AllowUnvalidatedOverrides: var now } =>
-            $"The service was asked to switch it {(asked ? "on" : "off")}, but its settings say it is {(now ? "on" : "off")}.",
-    };
 
     /// <summary>
     /// The line after a refusal. <c>not_permitted</c> is said as "needs administrator";

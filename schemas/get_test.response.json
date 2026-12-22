@@ -17,9 +17,10 @@
           }
         },
         "started_at_unix_s": 1762791000,
-        "seconds": 600,
+        "seconds": 1200,
         "lasted_s": 75,
         "left_s": 525,
+        "at_most": false,
         "phase": "memory",
         "checks": 921442304,
         "stopping": false
@@ -46,7 +47,17 @@
               "power_avg_mw": 131500,
               "power_peak_mw": 150300,
               "core_temp_peak_mc": 84000,
-              "hotspot_temp_peak_mc": 97000
+              "hotspot_temp_peak_mc": 97000,
+              "ending": {
+                "settled": true,
+                "full_power_mw": 139800,
+                "limited_by": "thermal",
+                "raised_power_limit_mw": 225000,
+                "core_temp_mc": 84500,
+                "hotspot_temp_mc": 97300,
+                "memory_temp_mc": null,
+                "battery_helped": false
+              }
             }
           }
         }

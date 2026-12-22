@@ -291,8 +291,14 @@ pub fn engine_with_system(
     Engine::from_parts_with_system(discovery_of(gpus), Vec::new(), config, system_source).unwrap()
 }
 
+/// As [`engine_with_gpus`], with a sampler of `config`.
+pub fn engine_with_config(gpus: Vec<DiscoveredGpu>, config: SamplerConfig) -> Engine {
+    let system = Arc::new(OnAcDischarging);
+    Engine::from_parts_with_system(discovery_of(gpus), Vec::new(), config, system).unwrap()
+}
+
 /// A discovery that found `gpus` and met no problem.
-fn discovery_of(gpus: Vec<DiscoveredGpu>) -> Discovery {
+pub fn discovery_of(gpus: Vec<DiscoveredGpu>) -> Discovery {
     let cpu = gt_core::CpuInfo {
         vendor: None,
         name: None,

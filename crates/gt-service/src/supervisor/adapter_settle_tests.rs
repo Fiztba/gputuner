@@ -118,7 +118,7 @@ fn a_raised_limit_that_went_with_the_driver_is_set_aside_and_its_profile_is_susp
         name: "Raised".into(),
         gpu: Some(folder.id()),
         values: power(190_000),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     };
     let raised = first.put_profile_as(&draft, ApplyLevel::Override).unwrap();
     first.apply_profile(&folder.id(), &raised.id, ApplyLevel::Override).unwrap();

@@ -117,8 +117,6 @@ public sealed class SchemaRoundTripTests
         ["set_total_draw_limit.response.json"] = typeof(Response<BudgetResult>),
         ["keep_override.request.json"] = typeof(Request<KeepOverrideParams>),
         ["keep_override.response.json"] = typeof(Response<KeepOverrideResult>),
-        ["set_allow_unvalidated_overrides.request.json"] = typeof(Request<SetAllowUnvalidatedOverridesParams>),
-        ["set_allow_unvalidated_overrides.response.json"] = typeof(Response<SetAllowUnvalidatedOverridesResult>),
         // The fans: an apply and a profile that carry a fan setting, and the control with its fans' part.
         ["apply_fans.request.json"] = typeof(Request<ApplyParams>),
         ["apply_fans.response.json"] = typeof(Response<ApplyResult>),

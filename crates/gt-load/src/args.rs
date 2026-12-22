@@ -14,7 +14,8 @@ It changes no setting. It makes the GPU draw full power while it runs.
 
 --pci takes vendor:device[:subsystem vendor:subsystem device], each in hex.
 Without --luid and --pci the machine must have exactly one GPU. With
---until-input-ends it stops when its standard input is closed. It prints one
+--until-input-ends it stops when its standard input is closed, and at a line
+that says enough it ends as if its time were up. It prints one
 JSON line a second and one at the end. It ends with 0 when every answer was
 right, 2 when one was wrong, 3 when the GPU could not be used, 1 otherwise.
 

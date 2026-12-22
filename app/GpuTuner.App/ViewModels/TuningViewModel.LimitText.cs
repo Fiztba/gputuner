@@ -27,8 +27,8 @@ public sealed partial class TuningViewModel
 
     /// <summary>The rule under the profiles for a profile that holds a limit above the factory maximum.</summary>
     public const string RaisedAtStartNote =
-        "A profile with a limit above the factory maximum is applied when Windows starts only " +
-        "once it is kept, and marking it so needs the window to run as administrator.";
+        "A profile with a limit above the factory maximum is applied automatically only once it is kept and has " +
+        "passed the stability test. Marking it so needs the window to run as administrator.";
 
     /// <summary>"the power limit at 145 W, above its factory maximum of 140 W".</summary>
     internal static string AboveWords(LimitKind kind, long value, long? max) =>

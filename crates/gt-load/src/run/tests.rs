@@ -262,6 +262,23 @@ fn a_lost_device_ends_the_run_and_nothing_is_tried_again() {
 }
 
 #[test]
+fn a_run_that_has_had_enough_ends_at_once_and_clean() {
+    let clock = FakeClock::default();
+    let mut gpu = FakeGpu::new(&clock, Fault::None);
+    let (stop, enough) = (AtomicBool::new(false), AtomicBool::new(false));
+    let mut last_ms = 0;
+    let mut say = |progress: Progress<'_>| {
+        last_ms = progress.at_ms;
+        enough.store(progress.at_ms >= 90_000, Ordering::Relaxed);
+    };
+    let run = Run::new(&mut gpu, &clock, &mut say, &stop).until(&enough);
+    let (outcome, totals) = run.go(&Plan::cycle(1_200));
+    assert_eq!(outcome, Outcome::Clean);
+    assert!((90_000..92_000).contains(&last_ms), "{last_ms}");
+    assert!(totals.covers(&Plan::cycle(1_200)));
+}
+
+#[test]
 fn a_run_that_is_stopped_is_neither_clean_nor_wrong() {
     let run = ran_until(&Plan::cycle(600), Fault::None, 5_000);
     assert_eq!(run.outcome, Outcome::Stopped);

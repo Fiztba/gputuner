@@ -65,7 +65,7 @@ fn whole_test(rig: &Rig, seconds: &AtomicU64, client: &mut Client, id: u64) {
 fn fast(rig: &Rig, client: &mut Client) -> String {
     let draft = json!({ "profile": {
         "name": "Fast", "gpu": rig.gpu, "values": { "mem_clock_offset_khz": 150_000 },
-        "apply_at_start": false,
+        "automatic": { "mains": false, "battery": false },
     } });
     let id = client.ok::<m::PutProfile>(draft).profile.id;
     client.ok::<m::Apply>(json!({ "gpu": rig.gpu, "profile": id }));
@@ -79,16 +79,16 @@ fn a_tune_that_passes_may_be_marked_and_one_that_fails_is_put_back() {
     let mut client = rig.server.connect();
     let profile = fast(&rig, &mut client);
     let begun = client.ok::<m::StartTest>(start(&rig));
-    assert_eq!((begun.seconds, begun.pci.is_some()), (600, true));
+    assert_eq!((begun.seconds, begun.pci.is_some()), (1200, true));
     assert_eq!(begun.state.run.as_ref().and_then(|run| run.profile.clone()), Some(profile.clone()));
     whole_test(&rig, &seconds, &mut client, begun.id);
     let ended = client.ok::<m::EndTest>(end(begun.id, LoadEnd::Clean, None));
     assert_eq!((ended.result.outcome, ended.result.figures.checks), (TestOutcome::Passed, 700));
     let mark = json!({ "profile": {
         "id": profile, "name": "Fast", "values": { "mem_clock_offset_khz": 150_000 },
-        "apply_at_start": true,
+        "automatic": { "mains": true, "battery": true },
     } });
-    assert!(client.ok::<m::PutProfile>(mark).profile.apply_at_start);
+    assert!(client.ok::<m::PutProfile>(mark).profile.automatic.any());
 
     // The same tune gives a wrong answer another time.
     rig.controls.forget_writes();
@@ -98,7 +98,7 @@ fn a_tune_that_passes_may_be_marked_and_one_that_fails_is_put_back() {
     assert_eq!(ended.result.outcome, TestOutcome::Failed);
     assert_eq!(rig.controls.writes(), [(MEM, 0)]);
     let listed = client.ok::<m::ListProfiles>(json!({})).profiles;
-    assert_eq!((listed[0].state, listed[0].apply_at_start), (ProfileState::Failed, false));
+    assert_eq!((listed[0].state, listed[0].automatic.any()), (ProfileState::Failed, false));
     let line = line_about(&profile, "FAILED");
     assert!(line.contains("1 of 32 answers") && line.contains("put back"), "{line}");
     drop(client);

@@ -67,8 +67,6 @@ pub struct Gates {
     /// says the record cannot be read and why ("no record" is a file that is
     /// not there, never one that could not be read).
     pub proof_unread: Option<String>,
-    /// Whether "allow unvalidated overrides" is switched on.
-    pub unvalidated_allowed: bool,
     /// What the soft limit `adapter_rating` is worked out from. Nothing
     /// else reads it.
     pub adapter: AdapterFigures,
@@ -120,10 +118,6 @@ pub const STORE_ADAPTER_RATING: &str = "gputuner adapter set <watts>";
 pub const PROOF_NEEDED: &str = "no proof has passed on this GPU model, firmware version and \
     driver yet; the first override raises nothing";
 
-/// The blocker `unvalidated_not_allowed`'s sentence.
-pub const UNVALIDATED_NOT_ALLOWED: &str =
-    "raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine";
-
 /// Works out the plan of `request` from `state`. Pure: `encode` is the
 /// backend's encoder ([`gt_core::GpuBackend::encode_override_values`]),
 /// asked once, and only when there is a map and every touched field is
@@ -161,10 +155,6 @@ pub(crate) fn plan_encoded(
         // Not suggested while the record that may hold a failed one is not read.
         if !gates.proof_passed && gates.proof_unread.is_none() {
             blockers.push(blocker(PlanBlockerId::ProofNeeded, PROOF_NEEDED.to_owned()));
-        }
-        if !gates.unvalidated_allowed {
-            let text = UNVALIDATED_NOT_ALLOWED.to_owned();
-            blockers.push(blocker(PlanBlockerId::UnvalidatedNotAllowed, text));
         }
     };
     let empty = |blockers| OverridePlan {

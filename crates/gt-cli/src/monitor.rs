@@ -182,11 +182,11 @@ impl Monitor {
 /// What keeps an unused GPU awake, in words, from its wire name.
 pub fn kept_awake_words(by: &str) -> String {
     match by {
-        "applied" => "a tuning of GPUTuner's that is applied to it (put it back to let the GPU sleep)".into(),
-        "override" => "a power ceiling of GPUTuner's in its driver's key, which is watched while it is there".into(),
-        "start_up_apply" => "what was applied at start, which is still being checked".into(),
+        "applied" => "a tuning of GPUTuner's that runs its fans (put it back to let the GPU sleep)".into(),
+        "override" => "a raised ceiling of GPUTuner's that is still being checked".into(),
+        "start_up_apply" => "what was applied by itself, which is still being checked".into(),
         "budget" => "the adapter budget, which is switched on and steers by every GPU's draw (gputuner budget off lets the GPU sleep)".into(),
-        "calibration" => "a calibration that is under way".into(),
+        "calibration" => "a calibration or a test that is under way".into(),
         other => format!("something this version does not know ({other})"),
     }
 }
@@ -379,8 +379,8 @@ mod tests {
         let kept = state_note(&json!({ "state": "awake", "kept_awake_by": "applied" })).unwrap();
         assert_eq!(
             kept,
-            "nothing is using this GPU, but GPUTuner keeps it awake: a tuning of GPUTuner's that is \
-             applied to it (put it back to let the GPU sleep)"
+            "nothing is using this GPU, but GPUTuner keeps it awake: a tuning of GPUTuner's that runs \
+             its fans (put it back to let the GPU sleep)"
         );
         // What a newer service may say is said as not known, never hidden.
         assert!(state_note(&json!({ "state": "napping" })).unwrap().contains("does not know (napping)"));

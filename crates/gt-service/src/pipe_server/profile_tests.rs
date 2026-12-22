@@ -37,7 +37,7 @@ pub(super) fn fields(object: &Value) -> Vec<String> {
 pub(super) fn new_profile(name: &str, gpu: &str, mc: i32) -> Value {
     json!({ "profile": {
         "id": null, "name": name, "gpu": gpu,
-        "values": { "gpu_temp_limit_mc": mc }, "apply_at_start": false
+        "values": { "gpu_temp_limit_mc": mc }, "automatic": { "mains": false, "battery": false }
     } })
 }
 
@@ -134,10 +134,10 @@ fn a_client_that_holds_tune_stores_applies_keeps_and_deletes_a_profile() {
     // A change to it: marked to be applied at start. It stays kept.
     let change = json!({ "profile": {
         "id": id, "name": "Evening",
-        "values": { "gpu_temp_limit_mc": 82_000 }, "apply_at_start": true
+        "values": { "gpu_temp_limit_mc": 82_000 }, "automatic": { "mains": true, "battery": true }
     } });
     let changed = client.ok::<m::PutProfile>(change).profile;
-    assert_eq!((changed.state, changed.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((changed.state, changed.automatic.any()), (ProfileState::Kept, true));
     assert_eq!(load_profiles(&rig.dir, &test_trust()).unwrap(), [changed]);
 
     // While it is applied it cannot be deleted.
@@ -177,7 +177,7 @@ fn a_client_that_holds_tune_stores_applies_keeps_and_deletes_a_profile() {
         format!(
             "tuning: put_profile by {ADMIN_SID} of `Evening`, a change to the profile `Evening` \
              ({id}): stored as the profile `Evening` ({id}): gpu_temp_limit 82.0 C, kept, \
-             applied when the service starts"
+             applied by itself"
         )
     );
     let refused = line(&id, "not deleted");

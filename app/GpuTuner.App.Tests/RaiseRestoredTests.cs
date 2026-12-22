@@ -26,13 +26,13 @@ public sealed class RaiseRestoredTests
 
     private const string RemoveThere = "Remove the raise... under Details, The raise, takes the value away.";
 
-    /// <summary>The first raise on the laptop: the switch already on, no proof passed yet.</summary>
+    /// <summary>The first raise on the laptop: no proof passed yet.</summary>
     private static Task<OverrideSession> StartProof(Action<OverrideSession>? more = null) =>
-        RaiseSequenceTests.StartAsync(more: more, allow: true);
+        RaiseSequenceTests.StartAsync(more: more);
 
-    /// <summary>A later raise: the proof passed and the switch on.</summary>
+    /// <summary>A later raise: the proof passed.</summary>
     private static Task<OverrideSession> StartLater(Action<OverrideSession>? more = null, TimeSpan? callTimeout = null) =>
-        RaiseSequenceTests.StartAsync(more: more, proofPassed: true, allow: true, callTimeout: callTimeout);
+        RaiseSequenceTests.StartAsync(more: more, proofPassed: true, callTimeout: callTimeout);
 
     /// <summary>The power limit moved to 250 W and Apply pressed; returns when the raise has ended.</summary>
     private static async Task RaiseTo250(OverrideSession s)
@@ -122,7 +122,6 @@ public sealed class RaiseRestoredTests
             Assert.False(s.Tuning.CanApply);
             Assert.False(s.Tuning.CanPutBack);
             Assert.False(s.Page.CanRemove);
-            Assert.False(s.Page.CanToggleAllow);
             Assert.True(s.Page.CarriesReload);
         });
         Assert.Equal(1, s.Fake.Count(Methods.ApplyOverride));
@@ -632,27 +631,6 @@ public sealed class RaiseRestoredTests
         Assert.Equal(
             "Not raised: the GPU's driver key holds 2 override values that GPUTuner did not write.",
             (await Outcome(s)).Text);
-    }
-
-    [Fact]
-    public async Task TheSwitchIsSetOnlyWhenThePlanNamesItsBlocker()
-    {
-        // The window's settings say off; the plan does not name the blocker: nothing is switched.
-        await using var s = await StartLater(x =>
-        {
-            x.Fake.Respond = request => Task.FromResult<JsonNode?>(
-                request["method"]!.GetValue<string>() == Methods.GetSettings
-                    ? FakeOverride.Ok(new JsonObject
-                    {
-                        ["settings"] = new JsonObject { ["adapter_rating_mw"] = null, ["allow_unvalidated_overrides"] = false },
-                    })
-                    : null);
-        });
-
-        await RaiseTo250(s);
-
-        Assert.Equal(0, s.Fake.Count(Methods.SetAllowUnvalidatedOverrides));
-        Assert.Single(s.TuningFake!.Requests(Methods.Apply));
     }
 
     [Fact]

@@ -26,7 +26,7 @@ public sealed class ProfileLayoutTests
     private static readonly double[] Widths = LaidOutPages.PageWidths;
 
     /// <summary>The heading over the column of switches, said once for the list.</summary>
-    private const string AtStartHeader = "Start with Windows";
+    private static readonly string[] AtStartHeader = ["Apply automatically", "Plugged in", "On battery"];
 
     private const string SaveLabel = "New profile";
 
@@ -143,7 +143,7 @@ public sealed class ProfileLayoutTests
             [
                 "Limits", "Applied", "From the profile Quiet at start-up · 2 hours ago", "GPU temperature limit",
                 "Applied · before 87 °C", "80 °C", .. cpu, "Details",
-                "Profiles", AtStartHeader,
+                "Profiles", .. AtStartHeader,
                 "Quiet", "Applied", "Temperature 80 °C",
                 "Cooler", "Failed", "Temperature 76 °C",
                 "Evening", "Temperature 82 °C",
@@ -155,7 +155,7 @@ public sealed class ProfileLayoutTests
                 "Limits", "On trial", $"From the profile {WideName} · 2 hours ago",
                 $"Keep the profile {WideName}? " + ViewModels.TuningViewModel.TrialMessage,
                 "GPU temperature limit", "Applied · before 87 °C", "76 °C", .. cpu, "Details",
-                "Profiles", AtStartHeader,
+                "Profiles", .. AtStartHeader,
                 LongName, "Suspect", "Temperature 80 °C",
                 WideName, "On trial", "Temperature 76 °C",
                 "New profile", "Details",
@@ -181,7 +181,7 @@ public sealed class ProfileLayoutTests
             [
                 "Limits", "Not known", ViewModels.TuningViewModel.NotKnownLine, "GPU temperature limit", "87 °C",
                 ViewModels.TuningViewModel.FirstChangeShort, .. cpu, "Details",
-                "Profiles", AtStartHeader, "Quiet", "Temperature 80 °C", "New profile", "Details",
+                "Profiles", .. AtStartHeader, "Quiet", "Temperature 80 °C", "New profile", "Details",
             ],
         };
 
@@ -462,7 +462,7 @@ public sealed class ProfileLayoutTests
             Assert.False(board.RowBox("Quiet").IsChecked);
             Assert.False(board.RowBox("Quiet").IsEnabled);
         });
-        Assert.True(session.Tuning.Requests(Methods.PutProfile)[0]["params"]!["profile"]!["apply_at_start"]!.GetValue<bool>());
+        Assert.True(session.Tuning.Requests(Methods.PutProfile)[0]["params"]!["profile"]!["automatic"]!["mains"]!.GetValue<bool>());
 
         release.SetResult();
         await session.Ui.Until(() => board.RowBox("Quiet").IsChecked == true, "the box shows the stored mark");
@@ -474,7 +474,7 @@ public sealed class ProfileLayoutTests
         await session.Ui.Until(
             () => session.Card.ProfileMessage.StartsWith("Not permitted", StringComparison.Ordinal),
             "the refusal is shown");
-        Assert.False(session.Tuning.Requests(Methods.PutProfile)[1]["params"]!["profile"]!["apply_at_start"]!.GetValue<bool>());
+        Assert.False(session.Tuning.Requests(Methods.PutProfile)[1]["params"]!["profile"]!["automatic"]!["mains"]!.GetValue<bool>());
         await session.Ui.RunAsync(async () =>
         {
             await Idle();
@@ -503,7 +503,7 @@ public sealed class ProfileLayoutTests
         var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile));
         Assert.Equal(
             "{\"profile\":{\"id\":null,\"name\":\"Evening\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":81000},\"apply_at_start\":false}}",
+            "\"values\":{\"gpu_temp_limit_mc\":81000},\"automatic\":{\"mains\":false,\"battery\":false}}}",
             sent["params"]!.ToJsonString());
         await session.Ui.RunAsync(async () =>
         {
@@ -516,7 +516,7 @@ public sealed class ProfileLayoutTests
             Assert.False(board.RowBox("Evening").IsChecked);
             Assert.Equal(
                 [
-                    "Profiles", AtStartHeader, "Evening", "Temperature 81 °C",
+                    "Profiles", .. AtStartHeader, "Evening", "Temperature 81 °C",
                     "Saved the profile Evening: GPU temperature limit 81 °C.", SaveLabel, "Details",
                 ],
                 board.ShownTexts().SkipWhile(text => text != "Profiles"));

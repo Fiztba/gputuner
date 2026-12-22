@@ -48,7 +48,7 @@ public sealed class TestClientTests
         await ServiceClientTests.Send(server, Example("test.event.json"));
 
         var run = (await seen.Task.WaitAsync(Patience)).State!.Run!;
-        Assert.Equal((600, 80, true), (run.Seconds, run.LastedS, run.Stopping));
+        Assert.Equal((1200, 80, true), (run.Seconds, run.LastedS, run.Stopping));
         Assert.Equal(1, client.SkippedEvents);
         Assert.True(client.IsConnected);
         Assert.Equal("test", Protocol.TestEvent);

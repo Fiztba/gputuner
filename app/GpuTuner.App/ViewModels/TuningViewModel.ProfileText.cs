@@ -9,6 +9,13 @@ public sealed partial class TuningViewModel
         "Only kept profiles are applied when Windows starts, and one that changes a clock only " +
         "after it passed the stability test. A start that did not survive two minutes turns it off.";
 
+    /// <summary>The same on a PC with a battery, where a profile is marked for each power source.</summary>
+    public const string AutomaticNote =
+        "The marked profile is applied when Windows starts, and ten seconds after the PC is plugged in or unplugged. " +
+        "It replaces what is applied. Where none is marked, a profile marked for the other source is put back. " +
+        "Only kept profiles are applied, and one that changes a clock only after it passed the stability test. " +
+        "If the PC goes down within two minutes of it, the profile is no longer applied automatically.";
+
     internal const string NoProfiles = "No profile is stored for this GPU model yet.";
 
     /// <summary>
@@ -51,10 +58,13 @@ public sealed partial class TuningViewModel
     /// <summary>The one short line of the question, for the profile applied at the start of Windows.</summary>
     internal const string StartsWithoutProfile = "Windows then starts without a profile.";
 
+    /// <summary>The same on a PC with a battery.</summary>
+    internal const string NotAutomaticAnyMore = "It is then no longer applied automatically.";
+
     /// <summary>The one question asked before a profile is deleted: its name, and what it costs at the start of Windows.</summary>
-    internal static Question DeleteQuestion(string? name, bool atStart) => new(
+    internal static Question DeleteQuestion(string? name, bool atStart, bool hasBattery = false) => new(
         string.IsNullOrWhiteSpace(name) ? "Delete the profile?" : $"Delete the profile \"{name}\"?",
-        atStart ? [StartsWithoutProfile] : [],
+        !atStart ? [] : hasBattery ? [NotAutomaticAnyMore] : [StartsWithoutProfile],
         DeleteLabel);
 
     /// <summary>What a profile sets, as a line of its row.</summary>
@@ -162,18 +172,21 @@ public sealed partial class TuningViewModel
         $"Not deleted. The service answered that it did not delete {ProfileNamed(name)}.";
 
     /// <summary>
-    /// The result line after the service stored a change of "apply at start". It says what the
-    /// service stored, which is what counts, and that only a kept profile is applied at start.
-    /// <paramref name="asked"/> stands in where the service's answer does not name the profile.
+    /// The result line after the service stored a change of a mark. It says what the service stored,
+    /// which is what counts, and that only a kept profile is applied by itself.
+    /// <paramref name="asked"/> stands in where the service's answer does not name the profile;
+    /// <paramref name="when"/> says which mark, and <paramref name="of"/> reads it.
     /// </summary>
-    internal static string AtStartMessage(string? name, PutProfileResult result, bool asked)
+    internal static string AtStartMessage(
+        string? name, PutProfileResult result, bool asked, string when = "when Windows starts", Func<Automatic, bool>? of = null)
     {
         var stored = result?.Profile;
         var profile = TheProfile(stored?.Name ?? name);
-        if (!(stored?.ApplyAtStart ?? asked)) return profile + " is no longer applied when Windows starts.";
+        var marked = stored?.Automatic is { } marks ? of?.Invoke(marks) ?? marks.Any : asked;
+        if (!marked) return $"{profile} is no longer applied {when}.";
         return stored?.State == ProfileState.Kept
-            ? profile + " is applied when Windows starts from now on."
-            : profile + " is marked to be applied when Windows starts. That happens only once it is kept.";
+            ? $"{profile} is applied {when} from now on."
+            : $"{profile} is marked to be applied {when}. That happens only once it is kept.";
     }
 
     /// <summary>The line for a request about a profile that the service did not answer in time.</summary>

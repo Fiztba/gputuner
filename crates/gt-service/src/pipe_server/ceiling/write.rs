@@ -49,8 +49,7 @@ pub const OVERRIDE_TEXT_CHARS: usize = 2_000;
 /// - A ceiling that is no raise is `out_of_range`.
 /// - A plan that cannot be applied has the code of its first blocker:
 ///   `no_map`, `foreign_values`, `proof_needed`, `unacknowledged_warning`;
-///   a field that is not confirmed, "allow unvalidated overrides" switched
-///   off, and a proof that failed on this GPU (`proof_failed`, for which
+///   a field that is not confirmed, and a proof that failed on this GPU (`proof_failed`, for which
 ///   the wire has no code of its own) are `not_available`.
 /// - A removal that is still pending is `restart_needed`.
 /// - A reload (`reload_driver`): a GPU that is not the journal's is
@@ -81,7 +80,6 @@ pub fn override_failure(error: &OverrideError) -> Failure {
             PlanBlockerId::ProofNeeded => ErrorCode::ProofNeeded,
             PlanBlockerId::UnacknowledgedWarning => ErrorCode::UnacknowledgedWarning,
             PlanBlockerId::UnconfirmedField
-            | PlanBlockerId::UnvalidatedNotAllowed
             | PlanBlockerId::ProofFailed => ErrorCode::NotAvailable,
         },
         OverrideError::RestartNeeded => ErrorCode::RestartNeeded,

@@ -6,8 +6,10 @@
 //! reports at that moment.
 //!
 //! Controls are written one at a time, in the fixed order of
-//! [`ControlId::ALL`], wherever values are written or put back. No control
-//! depends on another, so the order never changes.
+//! [`ControlId::ALL`], wherever values are written or put back. The order
+//! never changes: where the driver takes one control away with the write of
+//! another (the V/F curve with the memory clock offset, on NVIDIA), the
+//! backend's write leaves the other as it was.
 //!
 //! Every control holds one number but the fans and the V/F curve. The
 //! fans' setting is read back

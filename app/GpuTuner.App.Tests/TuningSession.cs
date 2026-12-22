@@ -323,9 +323,20 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>Presses Delete on a profile's row; the question is answered with <see cref="AnswerYes"/>.</summary>
     public Task DeleteProfileAsync(string name) => Ui.RunAsync(() => Card.DeleteProfileAsync(IdOf(name)));
 
-    /// <summary>Clicks a profile's "Apply when Windows starts" box so that it would be ticked or cleared.</summary>
+    /// <summary>
+    /// Clicks a profile's first switch so that it would be on or off: "Plugged in" on the fake, which
+    /// is a laptop, or "Start with Windows" after <see cref="WithoutBattery"/>.
+    /// </summary>
     public Task SetAtStartAsync(string name, bool applyAtStart) =>
         Ui.RunAsync(() => Card.SetProfileAtStartAsync(IdOf(name), applyAtStart));
+
+    /// <summary>Clicks a profile's switch for the battery.</summary>
+    public Task SetOnBatteryAsync(string name, bool on) =>
+        Ui.RunAsync(() => Card.SetProfileOnBatteryAsync(IdOf(name), on));
+
+    /// <summary>The PC says that it has no battery.</summary>
+    public Task WithoutBattery() =>
+        Ui.Run(() => Card.ObserveSystem(new SystemSample(0, true, false, false, false, null, null, false)));
 
     /// <summary>Waits until the card is doing nothing: no call of its own is in flight.</summary>
     public async Task Settled()

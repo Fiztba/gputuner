@@ -20,7 +20,7 @@ namespace GpuTuner.App.Tests;
 /// The design's rules, the contrast check and the layout check. Nothing is shown and no test runs.
 /// </summary>
 /// <remarks>
-/// Set GPUTUNER_TEST_SHOTS to a folder to have every rendering saved in its subfolder "p71". One of
+/// Set GPUTUNER_TEST_SHOTS to a folder to have every rendering saved in its subfolder "p73". One of
 /// the design's rules is set aside: a voltage in mV, which a V/F curve's values are given in.
 /// </remarks>
 [Collection(ThemedCollection.Name)]
@@ -38,7 +38,7 @@ public sealed partial class P67RenderingTests
     ];
 
     private static string? Folder =>
-        Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder ? Path.Combine(folder, "p71") : null;
+        Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder ? Path.Combine(folder, "p73") : null;
 
     private static JsonObject Shape(long offsetKhz, long limitUv) => new()
     {
@@ -48,7 +48,7 @@ public sealed partial class P67RenderingTests
     public static TheoryData<string> States() =>
     [
         "a-not-tested", "b-running", "c-passed", "d-failed", "e-unplugged", "f-new-driver", "g-details", "h-refused",
-        "i-warming-up", "j-measuring", "k-compared", "l-compared-hot", "m-compare-next",
+        "i-warming-up", "j-measuring", "k-compared", "l-compared-hot", "m-compare-next", "n-settling", "o-raised",
     ];
 
     private static void Stage(TuningSession s, string state)
@@ -56,7 +56,7 @@ public sealed partial class P67RenderingTests
         s.Tuning.ServeLimits();
         s.Tuning.ServeVfCurve();
         s.Tuning.ServeTests();
-        s.Tuning.Tested(FakeTuning.Pass(s.Now - 26 * 60));
+        s.Tuning.Tested(FakeTuning.Pass(s.Now - 26 * 60, ending: FakeTuning.Ending(settled: state != "g-details")));
         if (state == "g-details") return;
         // Where it is about the comparison, the profile is kept already.
         s.Tuning.AddProfile(Tune, Shape(90000, 900000), state[0] >= 'i' ? "kept" : "untested");
@@ -64,6 +64,12 @@ public sealed partial class P67RenderingTests
         {
             case "b-running":
                 s.Tuning.TestRuns(220);
+                break;
+            case "n-settling":
+                s.Tuning.TestRuns(660);
+                break;
+            case "o-raised":
+                s.Tuning.Tested(FakeTuning.Pass(s.Now - 240, ending: FakeTuning.Ending(raisedMw: 225_000, battery: true)), profile: Tune);
                 break;
             case "c-passed":
                 s.Tuning.Tested(FakeTuning.Pass(s.Now - 240), profile: Tune);
@@ -121,7 +127,12 @@ public sealed partial class P67RenderingTests
     }
 
     [Fact]
-    public async Task TheProfilesPageSaysWhichProfileNeedsATest()
+    public Task TheProfilesPageSaysWhichProfileNeedsATest() => RenderProfiles("profiles", laptop: true);
+
+    [Fact]
+    public Task TheProfilesPageOfAPcWithoutABatteryHasOneSwitch() => RenderProfiles("profiles-desktop", laptop: false);
+
+    private static async Task RenderProfiles(string name, bool laptop)
     {
         await using var session = await TuningSession.StartAsync(s =>
         {
@@ -135,11 +146,26 @@ public sealed partial class P67RenderingTests
         }, ui: WpfHost.Ui, page: MainViewModel.ProfilesPageIndex);
         await session.Settled();
         await session.Ui.Until(() => session.Card.Profiles[0].HasTestNote, "the notes are there");
+        if (laptop)
+        {
+            session.Tuning.MarkElsewhere(Tune, mains: true, battery: false);
+            session.Tuning.MarkElsewhere("Quiet", mains: false, battery: true);
+            await session.PushProfilesEventAsync();
+            await session.Ui.Until(() => session.Card.Profiles[2] is { ApplyAtStart: false, ApplyOnBattery: true }, "each has its own");
+        }
+        else
+        {
+            session.Tuning.MarkElsewhere("Quiet", mains: false, battery: false);
+            await session.PushProfilesEventAsync();
+            await session.WithoutBattery();
+            await session.Ui.Until(() => session.Card.Profiles[2] is { ApplyAtStart: false, HasBattery: false }, "one switch");
+        }
+
         foreach (var (theme, themeName) in Themes)
         {
             foreach (var size in Sizes)
             {
-                await Render(session.Window, theme, size, $"profiles-{themeName}-{(size.Width < 900 ? "720" : "1100")}", "profiles");
+                await Render(session.Window, theme, size, $"{name}-{themeName}-{(size.Width < 900 ? "720" : "1100")}", "profiles");
             }
         }
     }

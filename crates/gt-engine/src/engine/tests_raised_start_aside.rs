@@ -40,7 +40,7 @@ fn a_crash_under_a_raised_start_up_apply_is_set_aside_once() {
     assert_eq!(incident, after_recovery);
     assert!(incident.detail.contains(FOUND_AT_START), "{}", incident.detail);
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
     assert_eq!(after.state_detail, detail);
     assert_eq!(machine.start_record(), None, "the record is cleared");
 
@@ -70,5 +70,5 @@ fn the_boot_guard_alone_still_sets_a_raised_start_up_apply_aside() {
     assert!(has(&lines, "safeguard for g0"), "{lines:?}");
     assert!(has(&lines, "the boot guard found that the start-up apply which brought it"), "{lines:?}");
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
 }

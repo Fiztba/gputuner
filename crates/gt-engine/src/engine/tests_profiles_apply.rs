@@ -368,7 +368,7 @@ fn every_state_of_a_profile_is_reached_and_left_through_the_engine() {
     assert_eq!((changed.state, changed.state_detail), (Untested, None));
     // Applied, kept, and the mark for start-up is its own matter.
     rig.apply_profile(&quiet.id);
-    let marked = ProfileDraft { apply_at_start: true, ..change_of(&rig.profile(&quiet.id)) };
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..change_of(&rig.profile(&quiet.id)) };
     assert_eq!(rig.engine.put_profile(&marked).unwrap().state, OnTrial);
     assert_eq!(rig.engine.keep(&id()).unwrap().0.state, Kept);
     rig.engine.revert(&id()).unwrap();

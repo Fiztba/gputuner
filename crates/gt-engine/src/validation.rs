@@ -5,6 +5,7 @@
 //! meanwhile, decides what the test came to and acts on a failure:
 //!
 //! - `run`: a test under way and what it came to. Pure.
+//! - `heat`: whether the GPU has stopped getting warmer. Pure.
 //! - [`file`]: `validation.json`, with the test under way stamped before it
 //!   begins, so that a machine that goes down under a test is known to have.
 //! - this file: beginning, following and ending a test. **A failure puts
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::validation::{Measured, Side, StoredTest, TestKind, TestOutcome, TestResult, TestState};
-use gt_core::{GpuId, IncidentKind, TelemetrySample, TuningState};
+use gt_core::{ControlId, GpuId, IncidentKind, SystemSample, TelemetrySample, TuningState};
 use gt_platform::secure_dir::Trust;
 
 use crate::awake;
@@ -27,10 +28,11 @@ use crate::tuning::store::{Phase, TuningStoreError};
 use crate::tuning::{unix_now, Home, Target, Tuning};
 
 pub mod file;
+mod heat;
 mod run;
 
 use file::{Stamp, ValidationFile};
-pub use run::Moment;
+pub use run::{LoadNext, Moment};
 use run::{found_at_start, End, Run, Subject, Tested};
 
 /// Why a call about a test changed nothing. The texts are plain sentences
@@ -116,7 +118,7 @@ impl Validation {
         self.mem.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn now(&self) -> Moment {
+    pub(crate) fn now(&self) -> Moment {
         let clock = Arc::clone(&self.clock.lock().unwrap_or_else(PoisonError::into_inner));
         clock()
     }
@@ -243,15 +245,26 @@ impl Tuning {
         let entry = self.journal().and_then(|journal| journal.entry(target.id).cloned());
         let entry = entry.filter(|entry| entry.phase == Phase::Applied);
         // A result is a profile's only when the profile is all there is: a
-        // value applied beside it could make it pass, or fail.
-        let profile = entry.as_ref().and_then(|entry| {
-            let profile = self.profile_of(entry)?;
-            (profile.values.controls() == entry.applied.controls())
-                .then_some(Tested { id: profile.id, values: profile.values })
+        // value applied beside it could make it pass, or fail. The same
+        // values applied by hand are the profile's all the same.
+        let profile = entry
+            .as_ref()
+            .and_then(|entry| self.profile_like(entry, target.pci))
+            .map(|profile| Tested { id: profile.id, values: profile.values });
+        // From a fresh read: a pass says nothing of a raised limit that the
+        // test never drew.
+        let raised_power_limit_mw = state.applied.and_then(|applied| {
+            let limit = applied.power_limit_mw?;
+            let above = self.above_max_now(home, target, &applied);
+            above
+                .iter()
+                .any(|one| one.id == ControlId::PowerLimit && one.max.is_some())
+                .then_some(limit)
         });
         let subject = Subject {
             gpu: target.id.clone(),
             kind,
+            raised_power_limit_mw,
             values: state.applied,
             applied_at_unix_s: state.applied_at_unix_s,
             profile,
@@ -282,7 +295,7 @@ impl Tuning {
         })
     }
 
-    /// Takes a report of the test `id`. Whether the load is to stop.
+    /// Takes a report of the test `id`. What its load is to do next.
     pub(crate) fn report_test(
         &self,
         home: &Home<'_>,
@@ -290,9 +303,9 @@ impl Tuning {
         phase: &str,
         checks: u64,
         memory_bytes: Option<u64>,
-    ) -> Result<bool, TestError> {
+    ) -> Result<LoadNext, TestError> {
         let now = self.validation.now();
-        let stop = {
+        let next = {
             let mut mem = self.validation.mem();
             let ended = mem.last.as_ref().is_some_and(|(last, _)| *last == id);
             match mem.run.as_mut().filter(|run| run.id == id) {
@@ -300,12 +313,12 @@ impl Tuning {
                 Some(run) => {
                     run.report(phase.chars().take(32).collect(), checks, memory_bytes, now)
                 }
-                None if ended => return Ok(true),
+                None if ended => return Ok(LoadNext::Stop),
                 None => return Err(TestError::NoSuchTest(id)),
             }
         };
         self.publish_test(home);
-        Ok(stop)
+        Ok(next)
     }
 
     /// Has the settings in force that `piece` of the comparison `id`
@@ -389,6 +402,13 @@ impl Tuning {
         let now = self.validation.now();
         if let Some(run) = self.validation.mem().run.as_mut().filter(|run| &run.subject.gpu == gpu) {
             run.sample(sample, now);
+        }
+    }
+
+    /// Gathers one sample of the machine's for the test under way.
+    pub(crate) fn system_sample_test(&self, sample: &SystemSample) {
+        if let Some(run) = self.validation.mem().run.as_mut() {
+            run.system_sample(sample);
         }
     }
 
@@ -525,8 +545,8 @@ impl Tuning {
         }
     }
 
-    /// Clears the stamp and, with `keep`, keeps `result`: with the profile
-    /// that was tested, and as the newest of the GPU.
+    /// Clears the stamp and, with `keep`, keeps `result`: with every profile
+    /// of the values that were tested, and as the newest of the GPU.
     fn conclude(
         &self,
         home: &Home<'_>,

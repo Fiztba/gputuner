@@ -9,7 +9,7 @@ use gt_core::{
     PowerPolicyUnit,
 };
 
-use super::{plan, Gates, PlanError, PROOF_NEEDED, UNVALIDATED_NOT_ALLOWED};
+use super::{plan, Gates, PlanError, PROOF_NEEDED};
 use crate::ceiling::NO_IMAGE;
 use crate::testing::{fake_current_map, fake_key_value, fake_map};
 
@@ -42,7 +42,6 @@ fn state() -> OverrideState {
 const OPEN: Gates = Gates {
     proof_passed: true,
     proof_unread: None,
-    unvalidated_allowed: true,
     adapter: super::AdapterFigures {
         rating_mw: None,
         own_limit_mw: None,
@@ -222,7 +221,7 @@ fn each_blocker_alone_says_what_to_do_about_it() {
     let found = run(&unconfirmed, &OverrideRequest::proof(), OPEN).unwrap();
     assert_eq!(ids(&found), [PlanBlockerId::UnconfirmedField], "the proof has it as well");
 
-    // The two gates, each closed alone.
+    // The gate, closed.
     let closed = Gates { proof_passed: false, ..OPEN };
     let found = run(&state(), &power, closed).unwrap();
     assert_eq!(ids(&found), [PlanBlockerId::ProofNeeded]);
@@ -232,14 +231,6 @@ fn each_blocker_alone_says_what_to_do_about_it() {
         "no proof has passed on this GPU model, firmware version and driver yet; the first \
          override raises nothing"
     );
-    let closed = Gates { unvalidated_allowed: false, ..OPEN };
-    let found = run(&state(), &power, closed).unwrap();
-    assert_eq!(ids(&found), [PlanBlockerId::UnvalidatedNotAllowed]);
-    assert_eq!(
-        texts(&found, PlanBlockerId::UnvalidatedNotAllowed),
-        ["raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine"]
-    );
-    assert_eq!(texts(&found, PlanBlockerId::UnvalidatedNotAllowed), [UNVALIDATED_NOT_ALLOWED]);
 
     // A warning the request does not acknowledge.
     let found = run(&state(), &ceilings(Some(300_000), None, None), OPEN).unwrap();
@@ -264,9 +255,7 @@ fn every_blocker_together_comes_in_one_order() {
         ..ceilings(Some(300_000), Some(400_000), Some(30_000))
     };
     let found = run(&all, &request, Gates::default()).unwrap();
-    let gates = [ProofNeeded, UnvalidatedNotAllowed];
-    let mut expected = vec![ForeignValues, UnconfirmedField, UnconfirmedField];
-    expected.extend(gates);
+    let mut expected = vec![ForeignValues, UnconfirmedField, UnconfirmedField, ProofNeeded];
     expected.extend([UnacknowledgedWarning, UnacknowledgedWarning]);
     assert_eq!(ids(&found), expected);
     let unconfirmed = texts(&found, UnconfirmedField);
@@ -285,7 +274,7 @@ fn every_blocker_together_comes_in_one_order() {
     // Acknowledging the current warning by name clears both of its blockers.
     let request = OverrideRequest { acknowledged: OverrideWarningId::ALL.to_vec(), ..request };
     let found = run(&all, &request, Gates::default()).unwrap();
-    expected.truncate(5);
+    expected.truncate(4);
     assert_eq!(ids(&found), expected);
 }
 
@@ -372,14 +361,14 @@ fn without_a_map_nothing_is_worked_out_and_what_needs_no_map_is_still_said() {
     let found = plan(&none, &request, Gates::default(), |m, c| encoder.encode(m, c)).unwrap();
     assert!(encoder.asked.borrow().is_empty(), "the backend is not asked");
     assert!(found.values.is_empty() && found.warnings.is_empty());
-    assert_eq!(ids(&found), [NoMap, ProofNeeded, UnvalidatedNotAllowed]);
+    assert_eq!(ids(&found), [NoMap, ProofNeeded]);
     assert_eq!(texts(&found, NoMap), [NO_IMAGE]);
     // The reason the state gives, and the values in the key.
     let why = "the image does not reconcile with what the driver reports";
     none.no_map_reason = Some(why.into());
     none.key_values = vec![foreign_value("romOverride00", 1)];
     let found = run(&none, &request, Gates::default()).unwrap();
-    assert_eq!(ids(&found), [NoMap, ForeignValues, ProofNeeded, UnvalidatedNotAllowed]);
+    assert_eq!(ids(&found), [NoMap, ForeignValues, ProofNeeded]);
     assert_eq!(texts(&found, NoMap), [why]);
     let found = run(&none, &OverrideRequest::proof(), Gates::default()).unwrap();
     assert!(found.proof);

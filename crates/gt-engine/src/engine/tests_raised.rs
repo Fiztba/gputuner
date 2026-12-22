@@ -48,7 +48,7 @@ fn draft(name: &str, mw: u32, apply_at_start: bool) -> ProfileDraft {
         name: name.into(),
         gpu: Some(id()),
         values: power_limit(mw),
-        apply_at_start,
+        automatic: apply_at_start.into(),
     }
 }
 
@@ -207,7 +207,7 @@ fn a_profile_with_a_raised_value_needs_override_and_a_mark_without_it_is_not_app
     assert_eq!(error.wire_code(), "access_denied");
     let error = engine.put_profile(&draft("Raised at start", 190_000, true)).unwrap_err();
     assert!(matches!(&error, ProfileError::NeedsOverride(_)), "a new one neither: {error:?}");
-    assert!(engine.profiles().iter().all(|profile| !profile.apply_at_start));
+    assert!(engine.profiles().iter().all(|profile| !profile.automatic.any()));
     // Applied with `tune`: refused, and nothing written.
     let writes = machine.limit.writes();
     let error = engine.apply_profile(&id(), &raised.id, Tune).unwrap_err();
@@ -225,7 +225,7 @@ fn a_profile_with_a_raised_value_needs_override_and_a_mark_without_it_is_not_app
     // over at start, with the reason, and the boot guard's record is not
     // even written.
     let mut list = load_profiles(&machine.dir, &test_trust()).unwrap();
-    list.iter_mut().find(|profile| profile.id == raised.id).unwrap().apply_at_start = true;
+    list.iter_mut().find(|profile| profile.id == raised.id).unwrap().automatic = gt_core::Automatic::BOTH;
     save_profiles(&machine.dir, &test_trust(), &list).unwrap();
     machine.boot(FRIDAY, 200_000);
     let writes = machine.limit.writes();

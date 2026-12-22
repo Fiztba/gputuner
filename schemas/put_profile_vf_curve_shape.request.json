@@ -14,7 +14,10 @@
           }
         }
       },
-      "apply_at_start": false
+      "automatic": {
+        "mains": false,
+        "battery": false
+      }
     }
   }
 }

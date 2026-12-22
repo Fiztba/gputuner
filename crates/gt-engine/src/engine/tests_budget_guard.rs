@@ -491,7 +491,7 @@ fn a_proof_with_every_group_at_its_floor_sets_a_raised_limit_aside() {
     assert!(limit <= 175_000, "{limit}");
     assert!(!rig.engine.holds_raised_limit(&id()));
     let profile = rig.engine.profiles().into_iter().find(|profile| profile.id == raised).expect("stored");
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Suspect, false));
     assert!(profile.state_detail.expect("a reason").contains(SEEN));
     let incident = rig.engine.tuning_state(&id()).last_incident.expect("an incident");
     assert_eq!(incident.kind, IncidentKind::SetAside);

@@ -182,7 +182,7 @@ internal sealed class LaidOutDashboard
         Row(profile).OfType<Button>().Single(b => (string)b.Content == content);
 
     /// <summary>The "Apply when Windows starts" box in the row of the profile named <paramref name="profile"/>.</summary>
-    public CheckBox RowBox(string profile) => Row(profile).OfType<CheckBox>().Single();
+    public CheckBox RowBox(string profile) => Row(profile).OfType<CheckBox>().First();
 
     /// <summary>Measures and arranges everything at <paramref name="width"/>, as a window would.</summary>
     public void Layout(double? width = null)

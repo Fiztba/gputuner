@@ -100,7 +100,7 @@ fn a_curve_is_stored_in_a_profile_and_applied_at_its_first_speed() {
     let rig = FanRig::start("fans-profile", FakeFans::new(2));
     let mut client = rig.server.connect();
     let stored = client.ok::<m::PutProfile>(rig.example_params_profile()).profile;
-    assert!(stored.can_apply_at_start, "the guard watches every speed this app holds");
+    assert!(stored.can_apply_automatically, "the guard watches every speed this app holds");
     assert_eq!(stored.values.fans.map(|fans| fans.text()), Some("curve 40 C 30 %, 60 C 55 %, 80 C 100 %".to_owned()));
     let applied = client.ok::<m::Apply>(json!({ "gpu": rig.gpu, "profile": stored.id }));
     assert_eq!(applied.state.applied.and_then(|values| values.fans), stored.values.fans);

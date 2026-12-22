@@ -266,16 +266,16 @@ public sealed class ProfileActionTests
         var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile));
         Assert.Equal(
             "{\"profile\":{\"id\":\"" + id + "\",\"name\":\"Quiet\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":80000},\"apply_at_start\":true}}",
+            "\"values\":{\"gpu_temp_limit_mc\":80000},\"automatic\":{\"mains\":true,\"battery\":false}}}",
             sent["params"]!.ToJsonString());
         var section = await session.Section();
-        Assert.Equal("The profile Quiet is applied when Windows starts from now on.", section.Message);
+        Assert.Equal("The profile Quiet is applied when plugged in from now on.", section.Message);
         Assert.False(section.MessageIsError);
         Assert.Equal(
             [
                 // Still kept: the mark is no change of its values.
                 new RowShot("Quiet", Limit80, "Kept.", AtStart: true),
-                // At most one profile per GPU model is applied at start; the service took the other's mark.
+                // At most one profile per GPU model has the mark; the service took the other's.
                 new RowShot("Cooler", "GPU temperature limit 76 °C", "Kept."),
                 new RowShot("Evening", "GPU temperature limit 82 °C", "Not tried yet."),
             ],
@@ -285,14 +285,14 @@ public sealed class ProfileActionTests
         await session.SetAtStartAsync("Evening", true);
         section = await session.Section();
         Assert.Equal(
-            "The profile Evening is marked to be applied when Windows starts. That happens only " +
+            "The profile Evening is marked to be applied when plugged in. That happens only " +
             "once it is kept.",
             section.Message);
         Assert.Equal([false, false, true], section.Rows.Select(row => row.AtStart));
 
         await session.SetAtStartAsync("Evening", false);
         section = await session.Section();
-        Assert.Equal("The profile Evening is no longer applied when Windows starts.", section.Message);
+        Assert.Equal("The profile Evening is no longer applied when plugged in.", section.Message);
         Assert.Equal([false, false, false], section.Rows.Select(row => row.AtStart));
 
         // A box that already shows what is asked for sends nothing.
@@ -301,6 +301,62 @@ public sealed class ProfileActionTests
         // None of it applied anything or touched the GPU.
         Assert.Equal(0, session.Tuning.Count(Methods.Apply));
         Assert.Equal(2, session.Tuning.Count(Methods.GetControls));
+    }
+
+    [Fact]
+    public async Task EachPowerSourceHasItsSwitchAndItsProfile()
+    {
+        await using var session = await TuningSession.StartAsync(s =>
+        {
+            s.Tuning.AddProfile("Quiet", 80000, "kept");
+            s.Tuning.AddProfile("Fast", 84000, "kept", applyAtStart: true);
+        });
+        (bool, bool)[] Marks() => session.Card.Profiles.Select(row => (row.ApplyAtStart, row.ApplyOnBattery)).ToArray();
+        await session.Ui.Run(() =>
+        {
+            Assert.True(session.Card.HasBattery);
+            Assert.Equal([(false, false), (true, true)], Marks());
+            var quiet = session.Card.Profiles[0];
+            Assert.Equal(("Apply the profile Quiet when plugged in", "Apply the profile Quiet on battery"), (quiet.AtStartLabel, quiet.OnBatteryLabel));
+        });
+
+        // The battery's mark goes from the other one, and the other one keeps the mains'.
+        await session.SetOnBatteryAsync("Quiet", true);
+        await session.Ui.Run(() =>
+        {
+            Assert.Equal([(false, true), (true, false)], Marks());
+            Assert.Equal("The profile Quiet is applied on battery from now on.", session.Card.ProfileMessage);
+        });
+        var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile))["params"]!["profile"]!["automatic"]!;
+        Assert.Equal("{\"mains\":false,\"battery\":true}", sent.ToJsonString());
+        await session.SetOnBatteryAsync("Quiet", false);
+        await session.Ui.Run(() =>
+        {
+            Assert.Equal([(false, false), (true, false)], Marks());
+            Assert.Equal("The profile Quiet is no longer applied on battery.", session.Card.ProfileMessage);
+        });
+    }
+
+    [Fact]
+    public async Task APcWithoutABatteryHasOneSwitchThatMarksForBoth()
+    {
+        await using var session = await TuningSession.StartAsync(s => s.Tuning.AddProfile("Quiet", 80000, "kept"));
+        await session.WithoutBattery();
+        await session.Ui.Run(() =>
+        {
+            var quiet = session.Card.Profiles[0];
+            Assert.Equal((false, "Apply the profile Quiet when Windows starts"), (quiet.HasBattery, quiet.AtStartLabel));
+            Assert.Equal(("Start with Windows", "Starting with Windows"), (session.Card.FirstSwitchHeading, session.Card.AtStartHeading));
+            Assert.Equal(ViewModels.TuningViewModel.AtStartNote, session.Card.AtStartNoteText);
+        });
+        await session.SetAtStartAsync("Quiet", true);
+        var sent = Assert.Single(session.Tuning.Requests(Methods.PutProfile))["params"]!["profile"]!["automatic"]!;
+        Assert.Equal("{\"mains\":true,\"battery\":true}", sent.ToJsonString());
+        await session.Ui.Run(() =>
+        {
+            Assert.True(session.Card.Profiles[0].ApplyAtStart);
+            Assert.Equal("The profile Quiet is applied when Windows starts from now on.", session.Card.ProfileMessage);
+        });
     }
 
     [Fact]
@@ -315,7 +371,7 @@ public sealed class ProfileActionTests
             s.Tuning.Profile("Fast", profile =>
             {
                 profile["values"]!["mem_clock_offset_khz"] = 250000;
-                profile["can_apply_at_start"] = false;
+                profile["can_apply_automatically"] = false;
             });
         });
 

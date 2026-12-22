@@ -84,7 +84,6 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::ApplyOverride
         | Method::RemoveOverride
         | Method::KeepOverride
-        | Method::SetAllowUnvalidatedOverrides
         | Method::RemoveForeignOverride
         | Method::ReloadDriver
         | Method::SetCpuCap

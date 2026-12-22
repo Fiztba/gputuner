@@ -8,8 +8,8 @@
 //! The four tuning methods are answered in `tuning`, the profile methods in
 //! `profiles`, `get_power_policies` in `power`, and `get_override`,
 //! `plan_override`, `put_firmware_image`, `read_firmware_image`, `apply_override`,
-//! `remove_override`, `keep_override`, `remove_foreign_override` and
-//! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
+//! `remove_override`, `keep_override` and `remove_foreign_override` in
+//! `ceiling`, and `get_cpu_cap`,
 //! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
 //! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
 //! `set_budget_enabled` and `set_total_draw_limit` in `budget`, and
@@ -167,10 +167,6 @@ impl Session {
             // Reached only by a client found to hold `override`. Writes the
             // override journal and nothing else.
             Method::KeepOverride => self.override_write(method, params),
-            // Reached only by a client found to hold `override`. Writes the
-            // service's own settings file and nothing else, like
-            // `set_adapter_rating`.
-            Method::SetAllowUnvalidatedOverrides => self.set_allow_unvalidated(params),
             // Reached only by a client found to hold `override`. **Restarts
             // the GPU's display adapter**, through the watch's seam, once
             // the engine has recorded the reload and closed.
@@ -349,7 +345,6 @@ impl Session {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides
             | Method::RemoveForeignOverride
             | Method::ReloadDriver
             | Method::SetCpuCap

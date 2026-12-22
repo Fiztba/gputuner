@@ -84,7 +84,14 @@ public sealed class TestsPageTests
             Assert.Equal(("142 W", "83 °C", "96 °C"), (page.Power, page.CoreTemp, page.HotspotTemp));
         });
 
-        session.Tuning.Tested(FakeTuning.Pass(session.Now));
+        // It has had its ten minutes and is still getting warmer: when it ends is not known.
+        session.Tuning.TestRuns(660);
+        await session.PushTestEventAsync();
+        await session.Ui.Until(() => page.HasStabilityNote, "it goes on");
+        await session.Ui.Run(() =>
+            Assert.Equal((TestsViewModel.HeatSettling, "Up to 9 min left", 1200d, 660d), (page.StabilityNote, page.TimeLeft, page.Seconds, page.Lasted)));
+
+        session.Tuning.Tested(FakeTuning.Pass(session.Now, ending: FakeTuning.Ending()));
         await session.PushTestEventAsync();
         await session.Ui.Until(() => page.IsIdle, "it ended");
         ended.SetResult(string.Empty);
@@ -92,14 +99,20 @@ public sealed class TestsPageTests
         await session.Ui.Run(() =>
         {
             Assert.Equal((TestsViewModel.PassedWord, StateKind.Fine, "just now"), (page.Badge, page.BadgeKind, page.BadgeNote));
+            Assert.Equal((false, false), (page.HasStabilityNote, page.HasPassedRemark));
             // Nothing is left to do: Start steps back, no bar, and the figures are in Details.
             Assert.Equal((true, false, true, false, false), (page.CanStart, page.StartIsPrimary, page.StartIsStandard, page.HasBar, page.HasProblem));
             Assert.Equal(
-                ["Tested", "Ended", "Result", "Core voltage tested", "Memory tested", "Power", "Temperature", "Graphics driver"],
+                [
+                    "Tested", "Ended", "Result", "Core voltage tested", "Memory tested", "Power", "Temperature", "Power at the end",
+                    "Heat at the end", "Graphics driver",
+                ],
                 page.Figures.Select(row => row.Name));
             Assert.Equal("Every answer was right for 10 min.", page.Figures[2].Reason);
             Assert.Equal("720 to 940 mV", page.Figures[3].Reason);
             Assert.Equal("130 W on average, 150 W at most", page.Figures[5].Reason);
+            Assert.Equal("140 W at full load, held by the temperature limit", page.Figures[7].Reason);
+            Assert.Equal("Core 85 °C, hotspot 97 °C", page.Figures[8].Reason);
             // The list stays the same object while the result does.
             var figures = page.Figures;
             page.ObserveSample(FakeTuning.Gpu, Sample(20000, 50000, 60000));
@@ -286,9 +299,10 @@ public sealed class TestsPageTests
     }
 
     [Theory]
-    [InlineData("565.90", FakeTuning.Firmware, TestsViewModel.DriverChanged, TestsViewModel.ProfileTestAgain)]
-    [InlineData(FakeTuning.Driver, "95.06.25.00.00", TestsViewModel.FirmwareChanged, TestsViewModel.ProfileTestAgainFirmware)]
-    public async Task APassOfAnotherDriverOrFirmwareHasToBeMadeAgain(string driver, string firmware, string why, string note)
+    [InlineData("565.90", FakeTuning.Firmware, TestsViewModel.OlderDriver, "Tested on an older graphics driver")]
+    [InlineData("572.16", FakeTuning.Firmware, TestsViewModel.OtherDriver, "Tested on another graphics driver")]
+    [InlineData(FakeTuning.Driver, "95.06.25.00.09", TestsViewModel.OlderFirmware, "Tested on older GPU firmware")]
+    public async Task APassOfAnotherDriverOrFirmwareStaysAPassAndIsWarnedAbout(string driver, string firmware, string which, string note)
     {
         await using var session = await Start(s =>
         {
@@ -299,10 +313,53 @@ public sealed class TestsPageTests
         var page = Page(session);
         await session.Ui.Run(() =>
         {
-            Assert.Equal((TestsViewModel.TestAgainWord, StateKind.Attention, why), (page.Badge, page.BadgeKind, page.BadgeNote));
-            Assert.True(page.StartIsPrimary);
+            Assert.Equal((TestsViewModel.PassedWord, StateKind.Attention, which), (page.Badge, page.BadgeKind, page.BadgeNote));
+            // A new test is the user's choice: nothing asks for it.
+            Assert.Equal((false, true, false), (page.StartIsPrimary, page.CanStart, page.HasBar));
             Assert.Equal(note, session.Card.Profiles.Single().TestNote);
         });
+    }
+
+    [Theory]
+    [InlineData("566.14", "572.16", true)]
+    [InlineData("572.16", "566.14", false)]
+    [InlineData("999.99", "1000.01", true)]
+    [InlineData("95.06.25.00.4A", "95.06.25.00.9", false)]
+    [InlineData("95.06.25.00.09", "95.06.25.00.4a", true)]
+    [InlineData("95.06.25.00.4a", "95.06.25.00.4A", false)]
+    public void VersionsAreComparedPartByPart(string then, string now, bool older) =>
+        Assert.Equal(older, TestsViewModel.IsOlder(then, now));
+
+    [Fact]
+    public async Task WhatAPassAloneWouldNotSayStandsOnTheCard()
+    {
+        await using var session = await Start(s =>
+            s.Tuning.Tested(FakeTuning.Pass(s.Now, ending: FakeTuning.Ending(raisedMw: 225_000, settled: false, battery: true))));
+        var page = Page(session);
+        await session.Ui.Run(() =>
+        {
+            // Neither is a failure: the pass is as any other.
+            Assert.Equal((TestsViewModel.PassedWord, StateKind.Fine, false), (page.Badge, page.BadgeKind, page.HasBar));
+            Assert.Equal("Held at 140 W by the temperature limit, so 225 W was not tested.\n" + TestsViewModel.BatteryHelped, page.PassedRemark);
+            Assert.Equal(
+                ["140 W at full load, held by the temperature limit", "Core 85 °C, hotspot 97 °C; still getting warmer", "225 W, not reached", "It had to help the power adapter"],
+                page.Figures.Skip(7).Take(4).Select(row => row.Reason));
+        });
+
+        // Not while another test runs.
+        session.Tuning.TestRuns(5);
+        await session.PushTestEventAsync();
+        await session.Ui.Until(() => page.IsTesting && !page.HasPassedRemark, "it runs again");
+    }
+
+    [Fact]
+    public void ARaisedLimitThatWasReachedOrIsNotKnownToBeMissedIsNotRemarkedOn()
+    {
+        static TestEnding Of(long? drawn, long? raised, LimiterReason? by) => new(true, drawn, by, raised, null, null, null, false);
+        Assert.Equal(string.Empty, TestsViewModel.RemarkOf(Of(202_500, 225_000, null)));
+        Assert.Equal(string.Empty, TestsViewModel.RemarkOf(Of(null, 225_000, null)));
+        Assert.Equal(string.Empty, TestsViewModel.RemarkOf(Of(140_000, null, LimiterReason.Thermal)));
+        Assert.Equal("The GPU drew 202 W, so 225 W was not tested.", TestsViewModel.RemarkOf(Of(202_400, 225_000, LimiterReason.Power)));
     }
 
     [Fact]
@@ -310,14 +367,22 @@ public sealed class TestsPageTests
     {
         await using var session = await Start(s =>
         {
+            s.Elevated = true;
             s.Tuning.AddProfile("Fast", new JsonObject { ["mem_clock_offset_khz"] = 800000 }, "kept");
             s.Tuning.AddProfile("Tested", Curve(), "kept", applyAtStart: true, canApplyAtStart: true);
             s.Tuning.Tested(FakeTuning.Pass(s.Now), profile: "Tested");
             s.Tuning.AddProfile("Quiet", new JsonObject { ["power_limit_mw"] = 110000 }, "kept", applyAtStart: true, canApplyAtStart: true);
+            // Above the factory maximum: only a limit, but one that needs a pass too.
+            s.Tuning.AddProfile("Raised", new JsonObject { ["power_limit_mw"] = 190000 }, "kept", canApplyAtStart: true);
+            s.Tuning.AddProfile("Raised and tested", new JsonObject { ["power_limit_mw"] = 200000 }, "kept", canApplyAtStart: true);
+            s.Tuning.Tested(FakeTuning.Pass(s.Now), profile: "Raised and tested");
         });
         await session.Ui.Run(() => Assert.Equal(
-            [("Fast", TestsViewModel.ProfileNotTested), ("Tested", string.Empty), ("Quiet", string.Empty)],
-            session.Card.Profiles.Select(row => (row.Name, row.TestNote))));
+            [
+                ("Fast", TestsViewModel.AutomaticNotTested, false), ("Tested", string.Empty, true), ("Quiet", string.Empty, true),
+                ("Raised", TestsViewModel.AutomaticNotTested, false), ("Raised and tested", string.Empty, true),
+            ],
+            session.Card.Profiles.Select(row => (row.Name, row.TestNote, row.CanSetAtStart))));
     }
 
     [Fact]

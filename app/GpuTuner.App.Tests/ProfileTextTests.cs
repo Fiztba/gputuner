@@ -19,7 +19,7 @@ public sealed class ProfileTextTests
     private static Profile Profile(
         string name = "Quiet", string id = "p-3f9a1c0e5b7d2a41", ProfileState state = ProfileState.Kept,
         string? detail = null, long? limitMc = 80000, bool atStart = false, PciIds? model = null) =>
-        new(id, name, model ?? Model, new TuningValues { GpuTempLimitMc = limitMc }, atStart, true, state, detail,
+        new(id, name, model ?? Model, new TuningValues { GpuTempLimitMc = limitMc }, atStart ? Automatic.Both : Automatic.None, true, state, detail,
             1762790000, 1762790401, null);
 
     private static TuningValues Values(string json) => JsonSerializer.Deserialize<TuningValues>(json, JsonOptions.Wire)!;
@@ -38,6 +38,27 @@ public sealed class ProfileTextTests
         card.SetGpu(Gpu);
         return card.AppliedLine;
     }
+
+    [Theory]
+    [InlineData("start_up", "at start-up, from the profile Quiet", "From the profile Quiet at start-up")]
+    [InlineData("plugged_in", "when plugged in, from the profile Quiet", "From the profile Quiet, plugged in")]
+    [InlineData("on_battery", "on battery, from the profile Quiet", "From the profile Quiet, on battery")]
+    public void WhatTheServiceAppliedByItselfSaysWhen(string wire, string details, string page)
+    {
+        var source = JsonSerializer.Deserialize<TuningSource>($"\"{wire}\"", JsonOptions.Wire);
+        var profiles = ProfilesLoad.From([Profile()]);
+        var state = Applied(source, "p-3f9a1c0e5b7d2a41");
+        Assert.Equal($"Applied by this app {details}: GPU temperature limit 80 °C.", AppliedLine(state, profiles));
+        Assert.Equal(page, TuningViewModel.SourceLine(state, profiles, 0));
+    }
+
+    [Theory]
+    [InlineData("switch_refused", "a profile was not applied automatically.")]
+    [InlineData("start_apply_refused", "a profile was not applied automatically.")]
+    [InlineData("suspect_at_start", "the PC may have gone down under a profile applied automatically.")]
+    [InlineData("test_failed", "a test of what was applied failed.")]
+    public void AnIncidentOfAnAutomaticApplyHasItsWords(string wire, string words) => Assert.Equal(
+        words, TuningViewModel.IncidentWords(JsonSerializer.Deserialize<TuningIncidentKind>($"\"{wire}\"", JsonOptions.Wire)));
 
     [Fact]
     public void AProfilesStateIsSaidInPlainWordsWithTheServicesSentenceWhereItGaveOne()
@@ -317,6 +338,12 @@ public sealed class ProfileTextTests
             "Only kept profiles are applied when Windows starts, and one that changes a clock only " +
             "after it passed the stability test. A start that did not survive two minutes turns it off.",
             new TuningViewModel().AtStartNoteText);
+        var laptop = new TuningViewModel();
+        laptop.ObserveSystem(new SystemSample(0, true, true, false, false, null, 80, false));
+        // A reading that cannot tell changes nothing.
+        laptop.ObserveSystem(new SystemSample(0, null, null, null, null, null, null, null));
+        Assert.Equal((TuningViewModel.AutomaticNote, "Applying automatically"), (laptop.AtStartNoteText, laptop.AtStartHeading));
+        Assert.All(TuningViewModel.AutomaticNote.Split(". "), sentence => Assert.InRange(sentence.Length, 1, 110));
         Assert.Equal("No profile is stored for this GPU model yet.", TuningViewModel.NoProfiles);
         Assert.Equal("It is on trial until you press Keep.", TuningViewModel.OnTrialHint);
 

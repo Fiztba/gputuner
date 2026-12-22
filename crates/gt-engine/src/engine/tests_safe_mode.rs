@@ -93,7 +93,6 @@ fn partly_closed(machine: &mut Machine) -> String {
     machine.proof_on_trial();
     machine.engine().remove_override(&id(), WHO).unwrap();
     machine.boot(WEDNESDAY, 175_000);
-    machine.switch(true);
     machine.apply(&two_ceilings()).unwrap();
     boot_with(machine, THURSDAY, driver(200_000, 200_000));
     assert!(has(&machine.tick(120), "the check passed"));

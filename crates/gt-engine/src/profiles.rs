@@ -11,9 +11,11 @@
 //!   [`crate::Engine::keep`] makes the applied profile kept. Values that are
 //!   lost while it is on trial make it `failed`; values left applied with
 //!   nobody watching them, and a tripped boot guard, make it `suspect`.
-//! - One kept profile per GPU model, of values that cannot make the GPU
-//!   unstable, may be applied when the service starts, once per run of
-//!   Windows, behind the boot guard ([`crate::Engine::start_up_apply`]).
+//! - One kept profile per GPU model and supply (mains, battery), of values
+//!   that cannot make the GPU unstable or passed the stability test, may be
+//!   applied by itself: when the service starts, once per run of
+//!   Windows ([`crate::Engine::start_up_apply`]), and when the supply changes
+//!   ([`crate::Engine::follow_supply`]), behind the boot guard.
 //! - A profile that holds a limit above the factory maximum may be marked
 //!   so only once it is kept, and only by a client with the `override`
 //!   level; the mark records that level (`profiles.json` lists such marks),
@@ -28,6 +30,7 @@
 //! - `rules`: what a change to the list has to obey. Pure.
 //! - `ops`: storing, deleting and keeping a profile.
 //! - `start_up`: start-up apply, the boot guard and settling its record.
+//! - `switching`: the profile that follows what feeds the machine.
 //!
 //! The list lives in memory next to the tuning state of the same data
 //! folder, and one operation at a time touches either. A change a client
@@ -49,9 +52,11 @@ mod ops;
 mod rules;
 mod start_up;
 pub mod store;
+mod switching;
 
 pub(crate) use rules::DraftGpu;
 pub(crate) use start_up::StartUp;
+pub(crate) use switching::{Switching, SUPPLY_SETTLES_MS};
 pub use ops::MARK_LOST_WITH_VALUES;
 pub use rules::NOT_TESTED_AT_START;
 pub use start_up::{Settle, BOOT_GUARD_TRIPPED};
@@ -328,14 +333,14 @@ impl Profiles {
                 return Noted { found: false, saved };
             };
             let changed = profile.state != ProfileState::Suspect
-                || profile.apply_at_start
+                || profile.automatic.any()
                 || profile.state_detail.as_deref() != Some(why.as_str());
             if !changed {
                 return Noted { found: true, saved };
             }
             profile.state = ProfileState::Suspect;
             profile.state_detail = Some(why);
-            profile.apply_at_start = false;
+            profile.automatic = gt_core::Automatic::NONE;
             profile.updated_at_unix_s = unix_now();
             let next = list.clone();
             mem.marks.retain(|marked| marked != id);
@@ -349,10 +354,11 @@ impl Profiles {
         Noted { found: true, saved }
     }
 
-    /// Tells the profile `id` what a test of `values` came to, when it
-    /// still holds exactly those values. A result that says something
+    /// Tells every profile of the GPU model of `id` that holds exactly
+    /// `values`, that one among them, what a test of these came to: a result
+    /// is of the values, whatever they are called. A result that says something
     /// replaces the last one; a test that was not finished says nothing and
-    /// changes nothing. A failure makes the profile `failed`, kept or not,
+    /// changes nothing. A failure makes a profile `failed`, kept or not,
     /// and takes its "apply at start" mark away. As with [`Profiles::note`],
     /// memory is changed whatever happens to the file.
     pub(crate) fn tested(
@@ -366,29 +372,36 @@ impl Profiles {
             let mut mem = self.mem();
             let saved = mem.saved;
             let Ok(list) = &mut mem.list else { return Noted::default() };
-            let of = |profile: &&mut Profile| profile.id == id && profile.values == *values;
-            let Some(profile) = list.iter_mut().find(of) else {
-                return Noted { found: false, saved };
-            };
-            match result.outcome {
-                TestOutcome::NotFinished => return Noted { found: true, saved },
-                TestOutcome::Measured => profile.tests.comparison = Some(result.clone()),
-                // A wrong answer is one, whichever test found it.
-                TestOutcome::Passed | TestOutcome::Failed => {
-                    profile.tests.stability = Some(result.clone());
-                }
-            }
-            profile.updated_at_unix_s = result.at_unix_s;
+            let model = list.iter().find(|profile| profile.id == id).map(|profile| profile.gpu_model);
             let failed = result.outcome == TestOutcome::Failed;
-            if failed {
-                profile.record(ProfileEvent::TestFailed, None, result.at_unix_s);
-                profile.state_detail = Some(format!("a test of it failed: {}", result.detail));
-                profile.apply_at_start = false;
+            let mut told = Vec::new();
+            for profile in list.iter_mut() {
+                if Some(profile.gpu_model) != model || profile.values != *values {
+                    continue;
+                }
+                told.push(profile.id.clone());
+                match result.outcome {
+                    TestOutcome::NotFinished => continue,
+                    TestOutcome::Measured => profile.tests.comparison = Some(result.clone()),
+                    // A wrong answer is one, whichever test found it.
+                    TestOutcome::Passed | TestOutcome::Failed => {
+                        profile.tests.stability = Some(result.clone());
+                    }
+                }
+                profile.updated_at_unix_s = result.at_unix_s;
+                if failed {
+                    profile.record(ProfileEvent::TestFailed, None, result.at_unix_s);
+                    profile.state_detail = Some(format!("a test of it failed: {}", result.detail));
+                    profile.automatic = gt_core::Automatic::NONE;
+                }
+                profile.refresh_computed();
             }
-            profile.refresh_computed();
+            if told.is_empty() || result.outcome == TestOutcome::NotFinished {
+                return Noted { found: !told.is_empty(), saved };
+            }
             let next = list.clone();
             if failed {
-                mem.marks.retain(|marked| marked != id);
+                mem.marks.retain(|marked| !told.contains(marked));
             }
             (next, mem.marks.clone())
         };
@@ -451,5 +464,19 @@ impl Tuning {
     pub(crate) fn profile_of(&self, entry: &JournalEntry) -> Option<Profile> {
         let profile = self.profiles.get(entry.profile.as_deref()?)?;
         rules::carries(&entry.applied, entry.vf_shape_asked, &profile).then_some(profile)
+    }
+
+    /// The profile whose values are exactly what `entry` applied: the one
+    /// they came from, or, for values named by hand, the first stored one of
+    /// that GPU `model` that holds the same.
+    pub(crate) fn profile_like(&self, entry: &JournalEntry, model: Option<gt_core::PciIds>) -> Option<Profile> {
+        let whole = |profile: &Profile| profile.values.controls() == entry.applied.controls();
+        self.profile_of(entry).filter(whole).or_else(|| {
+            self.profiles.list().into_iter().find(|profile| {
+                Some(profile.gpu_model) == model
+                    && whole(profile)
+                    && rules::carries(&entry.applied, entry.vf_shape_asked, profile)
+            })
+        })
     }
 }

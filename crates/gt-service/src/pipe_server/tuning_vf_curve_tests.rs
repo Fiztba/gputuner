@@ -205,12 +205,12 @@ fn a_curve_is_stored_in_a_profile_and_never_marked_for_start() {
     let rig = CurveRig::start("vf-profile", FakeCurve::laptop_first(5));
     let mut client = rig.server.connect();
     let stored = client.ok::<m::PutProfile>(rig.example_params("put_profile_vf_curve.request.json")).profile;
-    assert!(!stored.can_apply_at_start, "a clock can make the GPU unstable");
+    assert!(!stored.can_apply_automatically, "a clock can make the GPU unstable");
     assert_eq!(stored.values.vf_curve.map(|curve| curve.text()), Some("a curve changed at 2 points".to_owned()));
     let mut marked = rig.example_params("put_profile_vf_curve.request.json");
     marked["profile"]["id"] = json!(stored.id);
     marked["profile"]["gpu"] = Value::Null;
-    marked["profile"]["apply_at_start"] = json!(true);
+    marked["profile"]["automatic"] = json!({ "mains": true, "battery": true });
     let refused = client.call(m::PutProfile::NAME, marked).outcome.unwrap_err();
     assert_eq!(refused.code, ErrorCode::InvalidParams, "{}", refused.message);
     let applied = client.ok::<m::Apply>(json!({ "gpu": rig.gpu, "profile": stored.id }));
@@ -226,7 +226,7 @@ fn a_profile_holds_a_shape_as_it_was_asked_and_makes_its_offsets_at_the_apply() 
     let mut client = rig.server.connect();
     let file = "put_profile_vf_curve_shape.request.json";
     let stored = client.ok::<m::PutProfile>(rig.example_params(file)).profile;
-    assert!(!stored.can_apply_at_start);
+    assert!(!stored.can_apply_automatically);
     let asked = VfShapeSetting { offset_khz: 45_000, limit_uv: Some(470_000) };
     assert_eq!(stored.values.vf_curve, Some(asked.into()), "the shape alone");
     let listed = client.ok::<m::ListProfiles>(json!({})).profiles;

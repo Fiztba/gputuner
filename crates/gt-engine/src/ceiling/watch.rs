@@ -130,6 +130,15 @@ impl Watched {
         mem.unrecorded.len() != before
     }
 
+    /// Whether anything about `gpu` is still to be checked or recorded that
+    /// asks the GPU: a first run, the two minutes after a reload, a check
+    /// after a reload.
+    pub(crate) fn waits_for(&self, gpu: &GpuId) -> bool {
+        let mem = self.mem();
+        let mut waiting = mem.first_runs.iter().chain(&mem.guards).chain(&mem.reload_checks);
+        waiting.any(|one| &one.gpu == gpu) || mem.unrecorded.iter().any(|(one, _)| one == gpu)
+    }
+
     /// Stops counting for `gpu`.
     pub(crate) fn forget(&self, gpu: &GpuId) {
         self.mem().first_runs.retain(|one| &one.gpu != gpu);

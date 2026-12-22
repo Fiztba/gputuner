@@ -246,10 +246,16 @@ public sealed partial class TuningViewModel
     /// </summary>
     private static string DescribeSource(TuningState state, ProfilesLoad? profiles)
     {
-        var atStart = state.Source == TuningSource.StartUp;
-        if (!atStart && state.Source != TuningSource.Profile && state.Profile is null) return string.Empty;
+        var itself = state.Source switch
+        {
+            TuningSource.StartUp => " at start-up,",
+            TuningSource.PluggedIn => " when plugged in,",
+            TuningSource.OnBattery => " on battery,",
+            _ => string.Empty,
+        };
+        if (itself.Length == 0 && state.Source != TuningSource.Profile && state.Profile is null) return string.Empty;
         var profile = profiles?.Find(state.Profile) is { } known ? ProfileNamed(known.Name) : "a profile";
-        return atStart ? " at start-up, from " + profile : " from " + profile;
+        return itself + " from " + profile;
     }
 
     /// <summary>

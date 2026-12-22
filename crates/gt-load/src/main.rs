@@ -104,6 +104,8 @@ fn named(trouble: &Trouble) -> &'static str {
 struct Told {
     /// How many lines said "go".
     go: AtomicU32,
+    /// Raised once a line said "enough".
+    enough: AtomicBool,
     /// Raised once it is closed.
     stop: AtomicBool,
 }
@@ -115,8 +117,12 @@ fn follow_input() -> Arc<Told> {
     std::thread::spawn(move || {
         // Any other line is passed over, and one that cannot be read ends it.
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-            if line.trim() == "go" {
-                to.go.fetch_add(1, Ordering::Release);
+            match line.trim() {
+                "go" => {
+                    to.go.fetch_add(1, Ordering::Release);
+                }
+                "enough" => to.enough.store(true, Ordering::Relaxed),
+                _ => {}
             }
         }
         to.stop.store(true, Ordering::Relaxed);
@@ -182,7 +188,7 @@ fn run(adapter: &Adapter, job: Job<'_>, most_memory: u64, told: &Told) -> u8 {
             "counts": counts(progress.totals),
         }));
     };
-    let run = Run::new(&mut gpu, &clock, &mut tell, &told.stop);
+    let run = Run::new(&mut gpu, &clock, &mut tell, &told.stop).until(&told.enough);
     let (outcome, totals, compared): (_, _, Option<Compared>) = match job {
         Job::Plan(plan) => {
             let (outcome, totals) = run.go(plan);

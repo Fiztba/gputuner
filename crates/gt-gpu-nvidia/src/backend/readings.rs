@@ -25,6 +25,9 @@ impl NvidiaBackend {
         let power = via(&dev, |d| d.power_usage_mw()).map(super::plausible_board_power_mw);
         s.power_mw = keep(e, C::PowerDraw, plausible(power, "board power"));
         sample_power(&libs, &dev, &mut s, e);
+        if s.power_mw.is_some_and(|mw| super::far_above_the_limit(mw, s.power_limit_mw)) {
+            s.power_mw = keep(e, C::PowerDraw, plausible(Ok(None), "board power"));
+        }
         s.temp_limit_mc = keep(e, C::ThermalLimit, via(&gpu, |g| g.thermal_policy_limit_mc()));
         let core = via(&gpu, |g| g.core_temperature_mc()).or_else(|_| {
             via(&dev, |d| d.temperature_c()).map(|c| c.min(1000) as i32 * 1000)

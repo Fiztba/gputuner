@@ -105,15 +105,4 @@ public sealed partial class ServiceClient
         return CallAsync<ReloadDriverParams, ReloadDriverResult>(
             Methods.ReloadDriver, new ReloadDriverParams(gpu), ct);
     }
-
-    /// <summary>
-    /// Switches the machine setting "allow unvalidated overrides" on or off and returns the
-    /// settings afterwards. It changes only the service's own settings file. Throws
-    /// <see cref="NotPermittedException"/> for a client without the <c>override</c> level and
-    /// <see cref="ServiceNotElevatedException"/> when the service cannot store settings.
-    /// </summary>
-    public Task<SetAllowUnvalidatedOverridesResult> SetAllowUnvalidatedOverridesAsync(
-        bool allow, CancellationToken ct = default) =>
-        CallAsync<SetAllowUnvalidatedOverridesParams, SetAllowUnvalidatedOverridesResult>(
-            Methods.SetAllowUnvalidatedOverrides, new SetAllowUnvalidatedOverridesParams(allow), ct);
 }

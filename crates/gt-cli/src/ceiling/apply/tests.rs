@@ -395,7 +395,7 @@ fn rights_an_older_service_and_other_failures_are_each_said() {
 #[test]
 fn with_several_gpus_each_has_to_be_told_which_one() {
     for (chosen, method, name) in writers() {
-        let mut fake = Fake::service();
+        let mut fake = Fake::two_to_tune();
         let error = run_override(&mut fake, &chosen, false).unwrap_err();
         assert!(matches!(error, CliError::WhichGpu(_)), "{error:?}");
         assert!(error.to_string().contains(&format!("'{name}' has to be told which one")));

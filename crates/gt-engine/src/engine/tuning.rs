@@ -324,13 +324,21 @@ impl Engine {
     /// profile it came from is `suspect` and loses its start mark; and the
     /// incident is `set_aside`, not `dropped`. Its new state is among the
     /// states returned.
+    ///
+    /// A power limit the driver let go of because the machine was unplugged
+    /// or plugged in, or runs on battery, is **written again** and is no
+    /// loss; one above the factory maximum waits for mains.
     pub fn check_applied_logged(&self) -> (Vec<TuningState>, Vec<String>) {
         // A closed engine reads nothing, and a read that would fail now is
         // not taken for values that dropped.
         if self.is_closed() {
             return (Vec::new(), Vec::new());
         }
-        self.tuning.check_applied(&self.tuning_home(), &self.tuning_targets())
+        let anew = |gpu: &GpuId| self.shares_power_anew(gpu);
+        // One that is left alone is looked at when it is awake again.
+        let mut targets = self.tuning_targets();
+        targets.retain(|target| self.gpu_state(target.id).may_be_asked());
+        self.tuning.check_applied(&self.tuning_home(), &targets, &anew)
     }
 
     /// Sorts out what a previous run of the service left in the journal,

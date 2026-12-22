@@ -3,7 +3,7 @@
   "ok": true,
   "result": {
     "id": 1762791000,
-    "seconds": 600,
+    "seconds": 1200,
     "pci": {
       "vendor_id": 4318,
       "device_id": 10336,
@@ -26,9 +26,10 @@
           }
         },
         "started_at_unix_s": 1762791000,
-        "seconds": 600,
+        "seconds": 1200,
         "lasted_s": 0,
         "left_s": 600,
+        "at_most": false,
         "phase": null,
         "checks": 0,
         "stopping": false

@@ -368,11 +368,11 @@ fn the_record_of_proofs_answers_for_its_gpu_model_firmware_and_driver_and_surviv
         let plan = rig.engine().plan_override(&id(), &ceiling).unwrap();
         plan.blockers.iter().map(|blocker| blocker.id).collect()
     };
-    // The proof passed: no longer `proof_needed`, and still not allowed.
-    assert_eq!(blockers(&rig), [PlanBlockerId::UnvalidatedNotAllowed]);
+    // The proof passed: nothing is in the way any more.
+    assert_eq!(blockers(&rig), []);
     // A new engine reads it from the data folder.
     rig.restart(WEDNESDAY);
-    assert_eq!(blockers(&rig), [PlanBlockerId::UnvalidatedNotAllowed]);
+    assert_eq!(blockers(&rig), []);
     let stored = proofs::load(&rig.dir, &super::tests::test_trust()).unwrap();
     let pci = rig.whole().identity.pci;
     let key = ProofKey::of(pci.as_ref(), Some("1.0"), Some("r1.0")).unwrap();
@@ -395,20 +395,23 @@ fn a_passed_proof_counts_only_for_the_firmware_image_it_proved() {
     let mut rig = After::new("after-proof-image");
     rig.checked_with(174_000);
     let ceiling = super::tests_ceiling_path::ceiling_request();
-    let first_blocker = |rig: &After| rig.engine().plan_override(&id(), &ceiling).unwrap().blockers[0].id;
+    let first_blocker = |rig: &After| {
+        let plan = rig.engine().plan_override(&id(), &ceiling).unwrap();
+        plan.blockers.first().map(|blocker| blocker.id)
+    };
     assert!(rig.state().proof.is_some_and(|proof| proof.passed));
-    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
+    assert_eq!(first_blocker(&rig), None);
     // Another image of the same firmware version, whose table may lie
     // elsewhere: the proof did not prove it.
     let other = image(5, 4096);
     rig.ceiling.set_map(&other, Ok(fake_map()));
     rig.engine().put_firmware_image(&id(), &other).unwrap();
     assert_eq!(rig.state().proof, None);
-    assert_eq!(first_blocker(&rig), PlanBlockerId::ProofNeeded);
+    assert_eq!(first_blocker(&rig), Some(PlanBlockerId::ProofNeeded));
     // The image it proved, given again: passed again.
     rig.engine().put_firmware_image(&id(), &image(3, 4096)).unwrap();
     assert!(rig.state().proof.is_some_and(|proof| proof.passed));
-    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
+    assert_eq!(first_blocker(&rig), None);
     // A record of an earlier build names no image. The image held now was
     // taken after that proof passed (it was just given again): the pass
     // is not known to be for it, and counts for nothing.
@@ -418,13 +421,13 @@ fn a_passed_proof_counts_only_for_the_firmware_image_it_proved() {
     all.proofs[0].record.at_unix_s -= 10;
     proofs::save(&rig.dir, &trust, &all).unwrap();
     assert_eq!(rig.state().proof, None);
-    assert_eq!(first_blocker(&rig), PlanBlockerId::ProofNeeded);
+    assert_eq!(first_blocker(&rig), Some(PlanBlockerId::ProofNeeded));
     // The same record, passed after the image held now was taken: the app
     // holds one image for a model, so that is the image it proved.
     all.proofs[0].record.at_unix_s += 3_600;
     proofs::save(&rig.dir, &trust, &all).unwrap();
     assert!(rig.state().proof.is_some_and(|proof| proof.passed));
-    assert_eq!(first_blocker(&rig), PlanBlockerId::UnvalidatedNotAllowed);
+    assert_eq!(first_blocker(&rig), None);
 }
 
 #[test]

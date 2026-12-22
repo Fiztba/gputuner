@@ -44,22 +44,25 @@ impl GpuState {
 }
 
 /// Work of the service's own on a GPU that must not be left, which keeps the
-/// GPU sampled and watched whether or not anything uses it. The first build
-/// is careful on purpose (owner, 2026-11-27): whatever this app has changed
-/// is looked after exactly as before, and only a GPU it has left untouched
-/// is let go to sleep.
+/// GPU sampled and watched whether or not anything uses it. Until 2026-12-22
+/// anything this app had changed on a GPU did so; since the trial of that
+/// day what is applied and settled does not ("Slice 2" of milestone 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeepsAwake {
-    /// A tuning of this app's is applied to the GPU.
+    /// A tuning of this app's on the GPU has to be watched: it runs the fans,
+    /// or what is applied is not known.
     Applied,
-    /// An override of this app's is in the GPU's driver key.
+    /// An override of this app's in the GPU's driver key is still being
+    /// checked, or something about it is owed.
     Override,
-    /// A start-up apply on the GPU is still being settled.
+    /// An automatic apply on the GPU is still being settled, or the profiles
+    /// have yet to follow a change of the power source.
     StartUpApply,
-    /// The adapter budget is switched on (it steers by every GPU's draw).
+    /// The adapter budget is switched on: from a service of 2026-12-22 or
+    /// earlier; the budget keeps nothing awake since.
     Budget,
-    /// A calibration is under way.
+    /// A calibration or a test is under way.
     Calibration,
 }
 

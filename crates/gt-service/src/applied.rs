@@ -6,7 +6,8 @@
 //!   every five seconds ([`Watch`]). Values that are gone (the driver was
 //!   reset, or another program changed them) are marked dropped by the
 //!   engine. The service logs each such incident once and applies nothing
-//!   again by itself.
+//!   again by itself, but for a power limit the driver lets go of when the
+//!   machine is unplugged or plugged in, or runs on battery.
 //! - **The start-up apply.** Two minutes after the service applied a
 //!   profile at start, the same thread asks the engine to record that the
 //!   apply survived, which the engine does only when the values are still
@@ -63,6 +64,11 @@
 //!   may end it; one that failed **puts back what is applied**, through the
 //!   gate for changes. A stop and a shutdown end it ([`validation`]).
 //!
+//! - **The profile for each power source.** On every wait the same thread
+//!   hands the engine the samples, and once the supply has changed for good
+//!   has the profiles follow it, which **writes to hardware**, through the
+//!   gate for changes ([`feed_supply`]).
+//!
 //! All of them ask the driver, and a driver call can hang. So they run on
 //! threads of their own, where they hold up neither the accept loop nor the
 //! stop beyond its limit.
@@ -84,12 +90,14 @@ mod brakes;
 mod calibration;
 mod closed;
 mod cpu_cap;
+mod supply;
 mod validation;
 
 pub use brakes::{feed_brakes, Samples};
 pub use calibration::feed_calibration;
 pub use cpu_cap::cap_look;
 use closed::settle_while_closed;
+pub use supply::feed_supply;
 pub use validation::feed_test;
 
 /// How often what is applied is read back while the service runs.
@@ -202,21 +210,28 @@ pub struct Survival {
     after: Duration,
     /// How long start-up applies have been seen unsettled, in waits.
     waited: Duration,
+    /// How many applies the service had made by itself when it last looked:
+    /// a new one has two minutes of its own.
+    made: u64,
 }
 
 impl Survival {
     /// A count that has seen nothing yet, for a start-up apply that has to
     /// last `after`.
     pub fn new(after: Duration) -> Self {
-        Self { after, waited: Duration::ZERO }
+        Self { after, waited: Duration::ZERO, made: 0 }
     }
 
     /// Notes one wait of `wait`, at the end of which `pending` start-up
-    /// applies were unsettled. True when the engine is to be asked now; the
+    /// applies were unsettled, of the `made` this run made so far (at its
+    /// start, and when the supply changed). True when the engine is to be asked now; the
     /// count then starts anew. With nothing unsettled (none was made, or it
     /// was settled, put back or replaced meanwhile) there is nothing to
     /// count. Pure.
-    pub fn due(&mut self, pending: usize, wait: Duration) -> bool {
+    pub fn due(&mut self, pending: usize, made: u64, wait: Duration) -> bool {
+        if made != self.made {
+            (self.made, self.waited) = (made, Duration::ZERO);
+        }
         if pending == 0 {
             self.waited = Duration::ZERO;
             return false;
@@ -337,6 +352,7 @@ impl Watch {
             samples: Samples::default(),
             calibrating: Samples::default(),
             testing: Samples::default(),
+            supply: Samples::default(),
             panicked: false,
         };
         while !self.stop.is_set() {
@@ -366,8 +382,14 @@ impl Watch {
             feed_brakes(&engine, &self.slot, turn.samples.of(&engine));
             feed_calibration(&engine, &self.slot, turn.calibrating.of(&engine));
             feed_test(&engine, &self.slot, turn.testing.of(&engine));
+            // After the test: one that ran on mains has ended by now.
+            feed_supply(&engine, &self.slot, turn.supply.of(&engine));
             // Every change of a GPU's state, one line each.
             crate::idle::log_idle_lines(&engine);
+            // What is on a GPU that was left alone is looked at now.
+            if engine.take_woke() {
+                turn.next = Instant::now();
+            }
         }
         if Instant::now() >= turn.next {
             // Counted from now should the look below panic, so that a look
@@ -401,7 +423,8 @@ impl Watch {
         // One look at memory. The engines of a run share what they know of
         // the start-up applies, so the one in use answers for all.
         let Some(engine) = self.slot.get() else { return };
-        if turn.survival.due(engine.start_up_applies_pending(), wait) && !self.stop.is_set() {
+        let (pending, made) = (engine.start_up_applies_pending(), engine.automatic_applies_made());
+        if turn.survival.due(pending, made, wait) && !self.stop.is_set() {
             settle_survived(&engine);
         }
         // The same holds for the first runs under an override.
@@ -422,6 +445,7 @@ struct Turn {
     samples: Samples,
     calibrating: Samples,
     testing: Samples,
+    supply: Samples,
     /// Whether the last turn panicked.
     panicked: bool,
 }
@@ -753,5 +777,7 @@ mod safeguard_tests;
 mod start_up_tests;
 #[cfg(test)]
 mod stop_gate_tests;
+#[cfg(test)]
+mod supply_tests;
 #[cfg(test)]
 mod tests;

@@ -72,6 +72,14 @@ impl Fake {
         fake
     }
 
+    /// The same with a second GPU that can be tuned as well, not one that
+    /// only Windows' counters are read of.
+    pub fn two_to_tune() -> Self {
+        let mut fake = Self::service();
+        fake.answer(Method::GetSystem, Answer::Result(two_to_tune()));
+        fake
+    }
+
     /// The same on a machine with one GPU, the first of the example's two.
     pub fn one_gpu() -> Self {
         let mut fake = Self::service();
@@ -434,10 +442,27 @@ fn the_reply_is_what_is_printed_and_a_later_write_is_not_called_the_first() {
     assert!(refused.to_string().contains("'gputuner tune' shows it"), "{refused}");
 }
 
+/// The example's `get_system` with a second GPU that can be tuned.
+pub(crate) fn two_to_tune() -> Value {
+    let mut system = example("get_system.response.json")["result"].clone();
+    system["gpus"][1]["backend"] = json!("intel");
+    system
+}
+
+#[test]
+fn a_change_goes_to_the_only_gpu_that_can_be_tuned() {
+    // The laptop's processor graphics, of which nothing can be set.
+    let mut fake = Fake::service();
+    text(&mut fake, limit(80), None);
+    assert_eq!(fake.calls[1], (Method::Apply, example("apply.request.json")["params"].clone()));
+    text(&mut fake, Action::Revert, None);
+    assert_eq!(fake.calls[3], (Method::Revert, example("revert.request.json")["params"].clone()));
+}
+
 #[test]
 fn with_two_gpus_a_change_needs_gpu_and_the_message_lists_the_ids() {
     for (action, command) in [(limit(80), "tune set"), (Action::Revert, "tune revert")] {
-        let mut fake = Fake::service();
+        let mut fake = Fake::two_to_tune();
         let refused = error(&mut fake, action, None);
         assert!(matches!(refused, CliError::WhichGpu(_)), "{refused:?}");
         assert_eq!(

@@ -39,24 +39,15 @@
 //! - `override keep [--gpu <id>]` asks the service to keep the override
 //!   that is on trial (`keep_override`; see [`keep`]). Needs the `override`
 //!   level.
-//! - `override allow-unvalidated <on|off>` asks the service to switch "allow
-//!   unvalidated overrides" for the machine (`set_allow_unvalidated_overrides`;
-//!   see [`switch`]). Needs the `override` level; takes no `--gpu`.
 //!
-//! `override` also shows whether "allow unvalidated overrides" is on, asked
-//! with `get_settings`; settings that cannot be read are said to be so, and
-//! the rest is shown all the same.
-//!
-//! `--json` prints `{"gpus": [ ... ], "settings": ..., "settings_error": ...}`
-//! for `override` (one `get_override` state per GPU, and the machine settings
-//! or why they could not be read) and `{"gpus": [ ... ]}` for `override
-//! image <file>`; `{"gpus": [ ... ], "read": ...}` for `override image`
+//! `--json` prints `{"gpus": [ ... ]}` for `override` (one `get_override`
+//! state per GPU) and for `override image <file>`; `{"gpus": [ ... ], "read": ...}` for `override image`
 //! without a file, the state and whether this request read the image; for
 //! `override plan`, and for `override apply` without `--yes`,
 //! the plan; for `override remove-foreign` without `--yes`, `{"gpu": ...,
 //! "foreign": [ ... ]}`, the values it would remove; for `override apply
-//! --yes`, `override remove`, `override remove-foreign --yes`, `override
-//! keep` and `override allow-unvalidated`, the service's result as it came;
+//! --yes`, `override remove`, `override remove-foreign --yes` and `override
+//! keep`, the service's result as it came;
 //! for `override reload` and `override remove --now` without `--yes`,
 //! `{"state": ..., "utilisation": ..., "utilisation_error": ...}`; for
 //! `override reload --yes` and `--now --yes`, `{"steps": [ ... ],
@@ -66,8 +57,8 @@
 //! This program writes nothing to hardware, the driver, the registry or the
 //! settings itself, but for `override remove --offline --yes`: otherwise
 //! only the service writes, when `override apply --yes`, `override remove`,
-//! `override remove-foreign --yes`, `override keep` or `override
-//! allow-unvalidated` asks it to, and only the service restarts the display
+//! `override remove-foreign --yes` or `override keep` asks it to, and only
+//! the service restarts the display
 //! adapter, when `override reload --yes` or `--now --yes` asks it to.
 //! Nothing here
 //! knows a firmware format: what
@@ -93,7 +84,6 @@ pub(crate) mod offline;
 pub(crate) mod plan;
 pub(crate) mod reload;
 pub(crate) mod remove;
-pub(crate) mod switch;
 pub(crate) mod text;
 
 pub use plan::PlanOptions;
@@ -165,9 +155,6 @@ pub enum Action {
     },
     /// Keep the override that is on trial.
     Keep,
-    /// Switch "allow unvalidated overrides" for this machine on (`true`) or
-    /// off.
-    AllowUnvalidated(bool),
 }
 
 /// An `override` command.
@@ -176,8 +163,7 @@ pub struct Override {
     /// What to do.
     pub action: Action,
     /// The GPU named with `--gpu`. Without it, showing covers every GPU, and
-    /// every other action goes to the machine's only GPU. Always `None` for
-    /// the machine switch, which is about no GPU.
+    /// every other action goes to the machine's only GPU.
     pub gpu: Option<String>,
 }
 
@@ -186,8 +172,8 @@ impl Override {
     /// of the service (an elevated administrator): `override image`,
     /// `override apply` (also without `--yes`: it is the same command, run
     /// from the terminal that would write it), `override remove`, `override
-    /// remove-foreign` (also without `--yes`, for the same reason), `override
-    /// keep` and `override allow-unvalidated`. `None` for a command that
+    /// remove-foreign` (also without `--yes`, for the same reason) and
+    /// `override keep`. `None` for a command that
     /// only reads, and for `override remove --offline`, which goes to no
     /// service and checks the terminal's rights itself.
     pub fn override_command(&self) -> Option<&'static str> {
@@ -198,7 +184,6 @@ impl Override {
             Action::Reload { .. } => Some(reload::RELOAD_COMMAND),
             Action::RemoveForeign { .. } => Some(foreign::FOREIGN_COMMAND),
             Action::Keep => Some(keep::KEEP_COMMAND),
-            Action::AllowUnvalidated(_) => Some(switch::SWITCH_COMMAND),
             Action::Show | Action::Plan(_) | Action::RemoveOffline { .. } => None,
         }
     }
@@ -221,8 +206,8 @@ impl Override {
     /// The command as the user types it, when it has no `--direct` form:
     /// `override image` without a file (only the service reads the image
     /// from the driver), `override apply`, `override remove`, `override
-    /// remove-foreign`, `override keep` and `override allow-unvalidated`,
-    /// which only the service carries out.
+    /// remove-foreign` and `override keep`, which only the service carries
+    /// out.
     pub fn service_only(&self) -> Option<&'static str> {
         match self.action {
             Action::ReadImage
@@ -232,8 +217,7 @@ impl Override {
             | Action::RemoveNow { .. }
             | Action::Reload { .. }
             | Action::RemoveForeign { .. }
-            | Action::Keep
-            | Action::AllowUnvalidated(_) => self.override_command(),
+            | Action::Keep => self.override_command(),
             _ => None,
         }
     }
@@ -284,41 +268,16 @@ pub fn parse(
         }
         ["keep"] => Action::Keep,
         ["keep", ..] => return Err(usage("too many arguments for 'override keep'")),
-        ["allow-unvalidated"] => {
-            return Err(usage(
-                "override allow-unvalidated needs on or off (for example: gputuner override \
-                 allow-unvalidated on)",
-            ))
-        }
-        ["allow-unvalidated", word] => Action::AllowUnvalidated(match *word {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(usage(format!(
-                    "'{other}' is not on or off (for example: gputuner override allow-unvalidated \
-                     on)"
-                )))
-            }
-        }),
-        ["allow-unvalidated", ..] => {
-            return Err(usage("too many arguments for 'override allow-unvalidated'"))
-        }
         ["image"] => Action::ReadImage,
         ["image", file] => Action::Image(PathBuf::from(file)),
         ["image", ..] => return Err(usage("too many arguments for 'override image'")),
         [other, ..] => {
             return Err(usage(format!(
                 "unknown override action '{other}' (use: image [<file>], plan, apply, remove, \
-                 remove-foreign, keep, reload, allow-unvalidated <on|off>)"
+                 remove-foreign, keep, reload)"
             )))
         }
     };
-    if let (Action::AllowUnvalidated(_), Some(_)) = (&action, gpu) {
-        return Err(usage(format!(
-            "--gpu does not apply to '{}': it is a setting of the whole machine",
-            switch::SWITCH_COMMAND
-        )));
-    }
     Ok(Override { action, gpu: gpu.map(str::to_owned) })
 }
 
@@ -388,8 +347,7 @@ pub(crate) fn state_of(reply: &Value, gpu: &str) -> Result<OverrideState, CliErr
 
 /// Runs an `override` command against `source` and returns the text to
 /// print. The GPUs are read first, so that a GPU id that is wrong or
-/// missing is refused before anything else is asked or sent; the machine
-/// switch is about no GPU and asks nothing first.
+/// missing is refused before anything else is asked or sent.
 pub fn run(source: &mut dyn Source, command: &Override, json: bool) -> Result<String, CliError> {
     run_in(source, command, json, &mut reload::wait::Service::new())
 }
@@ -402,9 +360,6 @@ pub(crate) fn run_in(
     json: bool,
     world: &mut dyn reload::wait::World,
 ) -> Result<String, CliError> {
-    if let Action::AllowUnvalidated(allow) = command.action {
-        return switch::run(source, allow, json);
-    }
     let system = source.call(Method::GetSystem, json!({}))?;
     let gpus = gpus_of(&system);
     let wanted = command.gpu.as_deref();
@@ -453,7 +408,6 @@ pub(crate) fn run_in(
             let gpu = the_one(gpus, wanted, keep::KEEP_COMMAND)?;
             keep::run(source, &gpu, json)
         }
-        Action::AllowUnvalidated(allow) => switch::run(source, *allow, json),
         // `main` runs it before any source is opened; it never gets here.
         Action::RemoveOffline { .. } => Err(CliError::Data(format!(
             "'{}' does not go through the service or the in-process engine",
@@ -462,9 +416,7 @@ pub(crate) fn run_in(
     }
 }
 
-/// `override`: the state of each of `gpus`, then whether "allow
-/// unvalidated overrides" is on for the machine. Only reads. Settings that
-/// cannot be read cost nothing else; with no GPU they are not asked for.
+/// `override`: the state of each of `gpus`. Only reads.
 fn show(source: &mut dyn Source, gpus: &[Gpu], json: bool) -> Result<String, CliError> {
     let mut states = Vec::new();
     let mut shown = Vec::new();
@@ -475,22 +427,10 @@ fn show(source: &mut dyn Source, gpus: &[Gpu], json: bool) -> Result<String, Cli
         states.push(reply["state"].clone());
         shown.push(Shown { label: gpu.label(), state });
     }
-    let settings = if gpus.is_empty() {
-        None
-    } else {
-        Some(source.call(Method::GetSettings, json!({})).map_err(|e| e.to_string()))
-    };
     if json {
-        let (settings, error) = match settings {
-            None => (Value::Null, Value::Null),
-            Some(Ok(reply)) => (reply["settings"].clone(), Value::Null),
-            Some(Err(why)) => (Value::Null, Value::String(why)),
-        };
-        let out = json!({ "gpus": states, "settings": settings, "settings_error": error });
-        return Ok(pretty(&out));
+        return Ok(pretty(&json!({ "gpus": states })));
     }
-    let allowed = settings.map(|read| read.and_then(|reply| switch::allowed_in(&reply)));
-    Ok(text::show(source.name(), allowed.as_ref(), &shown))
+    Ok(text::show(source.name(), &shown))
 }
 
 #[cfg(test)]

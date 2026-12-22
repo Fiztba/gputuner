@@ -51,7 +51,7 @@ internal sealed partial class FakeTuning
                 name, otherModel ? OtherModel : Model, new JsonObject { [Limit] = limitMc });
             profile["state"] = state;
             profile["state_detail"] = detail;
-            profile["apply_at_start"] = applyAtStart;
+            profile["automatic"] = Marks(applyAtStart, applyAtStart);
             return profile["id"]!.GetValue<string>();
         }
     }
@@ -69,8 +69,8 @@ internal sealed partial class FakeTuning
             var profile = NewProfileLocked(name, Model, values);
             profile["state"] = state;
             profile["state_detail"] = detail;
-            profile["apply_at_start"] = applyAtStart;
-            profile["can_apply_at_start"] = canApplyAtStart;
+            profile["automatic"] = Marks(applyAtStart, applyAtStart);
+            profile["can_apply_automatically"] = canApplyAtStart;
             return profile["id"]!.GetValue<string>();
         }
     }
@@ -129,6 +129,14 @@ internal sealed partial class FakeTuning
         }
     }
 
+    private static JsonObject Marks(bool mains, bool battery) => new() { ["mains"] = mains, ["battery"] = battery };
+
+    /// <summary>Marks the stored profile <paramref name="name"/> for each power source, as another client would.</summary>
+    public void MarkElsewhere(string name, bool mains, bool battery)
+    {
+        lock (_gate) _profiles.Single(p => p["name"]!.GetValue<string>() == name)["automatic"] = Marks(mains, battery);
+    }
+
     private JsonArray ListLocked() => new(_profiles.Select(p => p.DeepClone()).ToArray());
 
     private JsonObject NewProfileLocked(string name, JsonNode model, JsonNode values)
@@ -138,7 +146,7 @@ internal sealed partial class FakeTuning
         profile["name"] = name;
         profile["gpu_model"] = model.DeepClone();
         profile["values"] = values.DeepClone();
-        profile["can_apply_at_start"] = CanApplyAtStart(values);
+        profile["can_apply_automatically"] = CanApplyAtStart(values);
         _profiles.Add(profile);
         return profile;
     }
@@ -209,7 +217,9 @@ internal sealed partial class FakeTuning
         var id = draft["id"]?.GetValue<string>();
         var name = draft["name"]!.GetValue<string>().Trim();
         var values = draft["values"]!;
-        var atStart = draft["apply_at_start"]!.GetValue<bool>();
+        var marks = draft["automatic"]!;
+        bool Marked(string supply) => marks[supply]!.GetValue<bool>();
+        var atStart = Marked("mains") || Marked("battery");
         JsonObject? stored = null;
         JsonNode model;
         if (id is not null)
@@ -256,7 +266,7 @@ internal sealed partial class FakeTuning
 
         // Values that come back as they are stored keep the judgement that was staged for them.
         var sameValues = stored is not null && JsonNode.DeepEquals(stored["values"], values);
-        var allowedAtStart = sameValues ? stored!["can_apply_at_start"]!.GetValue<bool>() : CanApplyAtStart(values);
+        var allowedAtStart = sameValues ? stored!["can_apply_automatically"]!.GetValue<bool>() : CanApplyAtStart(values);
         if (atStart && !allowedAtStart)
         {
             return Refusal("invalid_params", "only values that cannot make the GPU unstable may be applied at start");
@@ -272,7 +282,7 @@ internal sealed partial class FakeTuning
             if (!sameValues)
             {
                 stored["values"] = values.DeepClone();
-                stored["can_apply_at_start"] = allowedAtStart;
+                stored["can_apply_automatically"] = allowedAtStart;
                 stored["state"] = "untested";
                 stored["state_detail"] = null;
             }
@@ -280,16 +290,13 @@ internal sealed partial class FakeTuning
             stored["name"] = name;
         }
 
-        if (atStart)
+        // At most one profile per GPU model has the mark for a power source.
+        foreach (var other in _profiles.Where(p => JsonNode.DeepEquals(p["gpu_model"], model)))
         {
-            // At most one profile per GPU model is applied at start.
-            foreach (var other in _profiles.Where(p => JsonNode.DeepEquals(p["gpu_model"], model)))
-            {
-                other["apply_at_start"] = false;
-            }
+            foreach (var supply in new[] { "mains", "battery" }.Where(Marked)) other["automatic"]![supply] = false;
         }
 
-        stored["apply_at_start"] = atStart;
+        stored["automatic"] = marks.DeepClone();
         return Ok(new JsonObject { ["profile"] = stored.DeepClone() });
     }
 

@@ -321,7 +321,7 @@ fn rights_an_older_service_and_other_failures_are_each_said() {
 
 #[test]
 fn with_several_gpus_it_has_to_be_told_which_one() {
-    let mut fake = Fake::service();
+    let mut fake = Fake::two_to_tune();
     let error = run_override(&mut fake, &keep_command(None), false).unwrap_err();
     assert!(matches!(error, CliError::WhichGpu(_)), "{error:?}");
     assert!(error.to_string().contains("'override keep' has to be told which one"));

@@ -359,3 +359,84 @@ fn a_shape_is_never_written_unmade() {
     assert_eq!(offsets_to_write(&made), Ok(every_point(45_000)));
     assert_eq!(offsets_to_write(&VfSetting::of_points(every_point(0))), Ok(every_point(0)));
 }
+
+/// Sets every offset of `fake` to 0, as the driver does with the set call of
+/// the memory clock offset.
+fn take_away(fake: &FakeTables) {
+    let mut held = fake.tables.borrow_mut();
+    let tables = held.as_mut().unwrap();
+    (1..127).for_each(|index| FakeTables::hold(tables, index, 0));
+}
+
+/// Writes `offset_khz` to every point and forgets that it was asked.
+fn holding(offset_khz: i32) -> FakeTables {
+    let fake = FakeTables::new(Driver::Takes);
+    write_vf_curve(&fake, &every_point(offset_khz), &laptop_range()).unwrap();
+    fake.sets.borrow_mut().clear();
+    fake
+}
+
+#[test]
+fn the_curve_is_written_again_when_the_memory_clock_offset_took_it_away() {
+    // At once, and a moment later: it is looked at until it is gone.
+    for looks_before in [0, 3] {
+        let fake = holding(-15_000);
+        let mut pauses = 0;
+        let pause = |_| {
+            pauses += 1;
+            if pauses == looks_before {
+                take_away(&fake);
+            }
+        };
+        let write = || {
+            if looks_before == 0 {
+                take_away(&fake);
+            }
+            Ok(())
+        };
+        keeping_the_curve(Some(&fake), laptop_range, pause, write).unwrap();
+        assert_eq!(VfOffsets::in_force(&fake.curve()), Some(every_point(-15_000)));
+        assert_eq!((fake.sets.borrow().len(), pauses), (1, looks_before));
+    }
+}
+
+#[test]
+fn a_curve_without_offsets_or_one_that_stays_is_not_written() {
+    // The curve the GPU came with: nothing to keep, and nothing waited.
+    let own = FakeTables::new(Driver::Takes);
+    keeping_the_curve(Some(&own), laptop_range, |_| panic!("no wait"), || Ok(())).unwrap();
+    // A driver that leaves the offsets: looked at for a second.
+    let stays = holding(15_000);
+    let mut waited = Duration::ZERO;
+    keeping_the_curve(Some(&stays), laptop_range, |time| waited += time, || Ok(())).unwrap();
+    assert_eq!(waited, Duration::from_secs(1));
+    assert!(own.sets.borrow().is_empty() && stays.sets.borrow().is_empty());
+    // No table to look at: only the write itself.
+    let mut written = false;
+    let write = || {
+        written = true;
+        Ok(())
+    };
+    keeping_the_curve(None::<&FakeTables>, laptop_range, |_| panic!("no wait"), write).unwrap();
+    assert!(written);
+}
+
+#[test]
+fn a_memory_clock_offset_that_fails_leaves_the_curve_and_a_curve_that_fails_is_said() {
+    let fake = holding(15_000);
+    let refused = keeping_the_curve(Some(&fake), laptop_range, |_| {}, || Err(GpuError::DeviceNotFound));
+    assert_eq!(refused, Err(GpuError::DeviceNotFound));
+    assert!(fake.sets.borrow().is_empty());
+
+    let mut fake = holding(15_000);
+    fake.driver = Driver::Refuses;
+    let write = || {
+        take_away(&fake);
+        Ok(())
+    };
+    let error = keeping_the_curve(Some(&fake), laptop_range, |_| {}, write).unwrap_err().to_string();
+    assert!(
+        error.contains("the driver took the offsets of the V/F curve away, and they could not be"),
+        "{error}"
+    );
+}

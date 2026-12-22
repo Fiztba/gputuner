@@ -424,7 +424,7 @@ fn a_profile_that_holds_both_power_values_is_stored_applied_and_kept_over_the_wi
     let values = json!({ "power_limit_mw": 100_000, "platform_envelope_mw": 200_000 });
     let draft = |values: &Value| {
         json!({ "profile": {
-            "name": "Quiet", "gpu": gpu, "values": values, "apply_at_start": false
+            "name": "Quiet", "gpu": gpu, "values": values, "automatic": { "mains": false, "battery": false }
         } })
     };
     // A value out of its range is refused like one of an apply.
@@ -435,7 +435,7 @@ fn a_profile_that_holds_both_power_values_is_stored_applied_and_kept_over_the_wi
 
     let stored = client.ok::<m::PutProfile>(draft(&values)).profile;
     assert_eq!(stored.values, power_mw(100_000, 200_000));
-    assert_eq!((stored.state, stored.can_apply_at_start), (ProfileState::Untested, true));
+    assert_eq!((stored.state, stored.can_apply_automatically), (ProfileState::Untested, true));
     assert!(rig.controls.writes().is_empty(), "storing a profile writes nothing to hardware");
     // The line of a stored profile names the profile, not a GPU.
     assert_eq!(

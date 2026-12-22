@@ -119,8 +119,6 @@ public sealed partial class MainViewModel
         TuningCard.ShowSession(data.Tuning, data.Profiles, models);
         // The capability lists give the reasons the card shows for what a GPU does not have.
         PowerLimitsCard.ShowSession(data.System.Gpus ?? []);
-        // The machine switch, under the Limits page's Details.
-        OverrideCard.ShowSession(data.Settings);
         // The budget page says where the machine gives no reading of the CPU package's draw.
         BudgetCard.ShowSession(data.System.SystemCapabilities);
 
@@ -151,6 +149,7 @@ public sealed partial class MainViewModel
         PowerCard.ShowSample(data.Snapshot.System);
         BudgetCard.ObserveSystem(data.Snapshot.System);
         TestsCard.ObserveSystem(data.Snapshot.System);
+        TuningCard.ObserveSystem(data.Snapshot.System);
         PowerCard.ApplySettings(data.Settings);
         PowerCard.SeedHistory(data.AssistHistory);
     }

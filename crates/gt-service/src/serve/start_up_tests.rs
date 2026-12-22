@@ -188,7 +188,7 @@ fn a_start_up_apply_that_did_not_end_in_order_trips_the_boot_guard_at_the_next_s
     let suspect = client.ok::<m::ListProfiles>(json!({})).profiles.remove(0);
     assert_eq!(suspect.state, ProfileState::Suspect);
     assert_eq!(suspect.state_detail.as_deref(), Some(BOOT_GUARD_TRIPPED));
-    assert!(suspect.apply_at_start, "the mark stays for when it is kept again");
+    assert!(!suspect.automatic.any(), "marked again by hand, once it is kept again");
     assert_eq!(folder.record(), None, "the record is cleared");
     let tripped = folder.line("start-up apply for");
     assert!(tripped.contains("the boot guard tripped"), "{tripped}");

@@ -114,6 +114,10 @@ impl Engine {
         let Ok((dir, trust)) = self.override_home() else { return Vec::new() };
         let mut lines = Vec::new();
         for found in &self.gpus {
+            // One that is left alone is held when it is awake again.
+            if !self.gpu_state(&found.identity.id).may_be_asked() {
+                continue;
+            }
             let _op = self.tuning.begin();
             let _one = journal::lock();
             lines.extend(self.hold_on(dir, trust, found));
@@ -306,6 +310,12 @@ impl Engine {
                 match self.hold_write(found, factory_mw) {
                     Ok(()) => {
                         watched.hold_cleared(gpu);
+                        // On battery, and after a change of the supply, the
+                        // driver lets go of it again and again: said once.
+                        let sharing = &self.tuning.sharing;
+                        if sharing.anew(gpu, self.tuning.awake_ms()) && !sharing.first(gpu, "hold") {
+                            return None;
+                        }
                         lines.push(format!(
                             "{}: the power limit read {read}, above the factory maximum of \
                              {factory}, while a power ceiling of GPUTuner's is in force and no \

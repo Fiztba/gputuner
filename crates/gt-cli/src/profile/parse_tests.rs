@@ -49,7 +49,7 @@ const CHANGES: [&[&str]; 5] = [
     &["profile", "apply", "Quiet"],
     &["profile", "keep"],
     &["profile", "delete", "Quiet"],
-    &["profile", "at-start", "Quiet", "on"],
+    &["profile", "automatic", "Quiet", "both"],
 ];
 
 #[test]
@@ -70,10 +70,15 @@ fn the_profile_commands_parse() {
     assert_eq!(profiled(CHANGES[2]), of(Action::Keep, None));
     assert_eq!(profiled(&["profile", "keep", "--gpu", "g1"]), of(Action::Keep, Some("g1")));
     assert_eq!(profiled(CHANGES[3]), of(Action::Delete("Quiet".into()), None));
-    let on = Action::AtStart { name: "Quiet".into(), on: true };
-    assert_eq!(profiled(CHANGES[4]), of(on, None));
-    let off = Action::AtStart { name: "quiet".into(), on: false };
-    assert_eq!(profiled(&["profile", "at-start", "quiet", "off"]), of(off, None));
+    let marked = |marks| of(Action::Automatic { name: "Quiet".into(), marks }, None);
+    assert_eq!(profiled(CHANGES[4]), marked(gt_core::Automatic::BOTH));
+    assert_eq!(profiled(&["profile", "at-start", "Quiet", "on"]), marked(gt_core::Automatic::BOTH));
+    assert_eq!(profiled(&["profile", "at-start", "Quiet", "off"]), marked(gt_core::Automatic::NONE));
+    for (when, mains, battery) in
+        [("plugged-in", true, false), ("battery", false, true), ("both", true, true), ("off", false, false)]
+    {
+        assert_eq!(profiled(&["profile", "automatic", "Quiet", when]), marked(gt_core::Automatic { mains, battery }));
+    }
     match parsed(&["profile", "--json", "--direct"]) {
         Ok(Invocation::Client(args)) => assert!(args.json && args.direct),
         other => panic!("{other:?}"),
@@ -109,6 +114,9 @@ fn bad_profile_arguments_are_usage_errors() {
     said(&["profile", "at-start"], "profile at-start needs a profile's name");
     said(&["profile", "at-start", "Quiet"], "needs on or off after the name");
     said(&["profile", "at-start", "Quiet", "yes"], "'yes' is not on or off");
+    said(&["profile", "automatic"], "profile automatic needs a profile's name");
+    said(&["profile", "automatic", "Quiet"], "needs plugged-in, battery, both or off after the name");
+    said(&["profile", "automatic", "Quiet", "on"], "'on' is not plugged-in, battery, both or off");
     said(&["profile", "keep", "Quiet"], "too many arguments for 'profile keep'");
     said(&["profile", "apply", "Quiet", "now"], "too many arguments for 'profile apply'");
     said(&["profile", "rename", "Quiet"], "unknown profile action 'rename'");
@@ -128,6 +136,7 @@ fn the_usage_text_lists_the_profile_commands() {
         "with one or more of these values",
         "\n  profile apply <name>\n",
         "\n  profile keep ",
+        "\n  profile automatic <name> plugged-in|battery|both|off\n",
         "\n  profile at-start <name> on|off\n",
         "\n  profile delete <name>\n",
         "Every profile command but the list needs the service",

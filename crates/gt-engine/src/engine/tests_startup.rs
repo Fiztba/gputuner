@@ -26,10 +26,10 @@ const WEDNESDAY: u64 = 134_074_080_000_000_789;
 pub(super) fn kept_and_marked(name: &str) -> (PathBuf, FakeLimit, Profile) {
     let first = rig(name);
     let quiet = first.kept("Quiet", 80_000);
-    let marked = ProfileDraft { apply_at_start: true, ..change_of(&quiet) };
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..change_of(&quiet) };
     let quiet = first.engine.put_profile(&marked).unwrap();
     first.engine.revert(&id()).unwrap();
-    assert_eq!((quiet.state, quiet.apply_at_start), (Kept, true));
+    assert_eq!((quiet.state, quiet.automatic.any()), (Kept, true));
     let Rig { dir, limit, engine } = first;
     drop(engine);
     (dir, limit, quiet)
@@ -185,7 +185,7 @@ fn a_record_still_in_progress_from_another_run_of_windows_trips_the_boot_guard()
     assert_eq!(tuesday.limit.current(), Some(87_000));
     let suspect = tuesday.profile(&quiet.id);
     assert_eq!((suspect.state, suspect.state_detail.as_deref()), (Suspect, Some(BOOT_GUARD_TRIPPED)));
-    assert!(suspect.apply_at_start, "the mark stays for when it is kept again");
+    assert!(!suspect.automatic.any(), "marked again by hand, once it is kept again");
     assert_eq!(tuesday.stored_profiles(), [suspect]);
     assert_eq!(tuesday.record(), None);
     let state = tuesday.state();
@@ -194,19 +194,20 @@ fn a_record_still_in_progress_from_another_run_of_windows_trips_the_boot_guard()
     assert_eq!(incident.kind, IncidentKind::SuspectAtStart);
     assert!(incident.detail.contains("the machine may have gone down under it"), "{}", incident.detail);
     assert_eq!(tuning_events(&events), [state]);
-    // Tripped once: asking again in the same start finds a suspect profile.
+    // Tripped once: asking again in the same start finds no marked profile.
     let again = tuesday.start();
-    assert!(again.contains("is not applied: it is suspect"), "{again}");
+    assert_eq!(again, "start-up apply: no profile is marked to be applied at start");
     let (dir, limit) = tuesday.stop();
 
-    // The next start does not apply a suspect profile either.
+    // Nor does the next start apply it.
     let wednesday = service_run(&dir, &limit, Some(WEDNESDAY));
-    let line = wednesday.start();
-    assert!(line.contains("it is suspect, and only a kept profile"), "{line}");
+    assert_eq!(wednesday.start(), "start-up apply: no profile is marked to be applied at start");
     assert_eq!(wednesday.record(), None);
-    // The user applies it and keeps it again by hand...
+    // The user applies it, keeps it and marks it again by hand...
     wednesday.apply_profile(&quiet.id);
-    wednesday.engine.keep(&id()).unwrap();
+    let (kept, _) = wednesday.engine.keep(&id()).unwrap();
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..change_of(&kept) };
+    wednesday.engine.put_profile(&marked).unwrap();
     let (dir, limit) = wednesday.stop();
     // ...and from the start after that it is applied again.
     let later = service_run(&dir, &limit, Some(WEDNESDAY + 1));

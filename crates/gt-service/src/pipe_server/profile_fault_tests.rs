@@ -121,10 +121,10 @@ fn a_draft_that_breaks_a_rule_and_a_keep_with_nothing_to_keep_are_refused_with_t
 
     // Mistakes in the request.
     let no_gpu = json!({ "profile": {
-        "name": "Nowhere", "values": { "gpu_temp_limit_mc": 80_000 }, "apply_at_start": false
+        "name": "Nowhere", "values": { "gpu_temp_limit_mc": 80_000 }, "automatic": { "mains": false, "battery": false }
     } });
     let no_values = json!({ "profile": {
-        "name": "Empty", "gpu": gpu, "values": {}, "apply_at_start": false
+        "name": "Empty", "gpu": gpu, "values": {}, "automatic": { "mains": false, "battery": false }
     } });
     let both =
         json!({ "gpu": gpu, "profile": quiet.id, "values": { "gpu_temp_limit_mc": 80_000 } });

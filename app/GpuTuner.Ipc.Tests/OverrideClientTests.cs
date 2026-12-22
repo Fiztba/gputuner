@@ -74,8 +74,7 @@ public sealed class OverrideClientTests
         Assert.Equal(
             [
                 PlanBlockerId.ForeignValues, PlanBlockerId.UnconfirmedField, PlanBlockerId.ProofNeeded,
-                PlanBlockerId.UnvalidatedNotAllowed, PlanBlockerId.UnacknowledgedWarning,
-                PlanBlockerId.UnacknowledgedWarning,
+                PlanBlockerId.UnacknowledgedWarning, PlanBlockerId.UnacknowledgedWarning,
             ],
             plan.Blockers!.Select(b => b.Id));
     }
@@ -135,14 +134,6 @@ public sealed class OverrideClientTests
         Assert.Equal(["romOverride00", "romOverride01"], named.Names!);
         Assert.True(named.LoadNeeded);
         Assert.Null(named.AfterLoad);
-
-        var allow = client.SetAllowUnvalidatedOverridesAsync(true);
-        await AnswerAsync(
-            server, "set_allow_unvalidated_overrides.request.json",
-            Example("set_allow_unvalidated_overrides.response.json"));
-        var settings = (await allow.WaitAsync(Patience)).Settings!;
-        Assert.True(settings.AllowUnvalidatedOverrides);
-        Assert.Equal(330000, settings.AdapterRatingMw);
     }
 
     [Fact]
@@ -180,9 +171,6 @@ public sealed class OverrideClientTests
         Assert.Equal(
             Methods.KeepOverride,
             (await Assert.ThrowsAsync<NotPermittedException>(() => keep.WaitAsync(Patience))).Method);
-        var allow = client.SetAllowUnvalidatedOverridesAsync(true);
-        await AnswerAsync(server, "set_allow_unvalidated_overrides.request.json", denied.DeepClone());
-        await Assert.ThrowsAsync<NotPermittedException>(() => allow.WaitAsync(Patience));
     }
 
     [Fact]
@@ -199,7 +187,6 @@ public sealed class OverrideClientTests
             ("keep_override.request.json", () => client.KeepOverrideAsync(Gpu)),
             ("remove_override.request.json", () => client.RemoveOverrideAsync(Gpu)),
             ("remove_foreign_override.request.json", () => client.RemoveForeignOverrideAsync(Gpu)),
-            ("set_allow_unvalidated_overrides.request.json", () => client.SetAllowUnvalidatedOverridesAsync(true)),
         };
         foreach (var (requestExample, start) in calls)
         {

@@ -65,6 +65,14 @@ impl Process {
         });
         Ok(Self { input: child.stdin.take(), child, lines, told: None })
     }
+
+    /// Writes `line` to it. A load that has just ended reads nothing any
+    /// more; its end is heard next.
+    fn tell(&mut self, line: &[u8]) {
+        if let Some(input) = &mut self.input {
+            let _ = input.write_all(line).and_then(|()| input.flush());
+        }
+    }
 }
 
 impl Load for Process {
@@ -84,10 +92,11 @@ impl Load for Process {
     }
 
     fn go(&mut self) {
-        // A load that has just ended reads nothing any more; its end is heard next.
-        if let Some(input) = &mut self.input {
-            let _ = input.write_all(b"go\n").and_then(|()| input.flush());
-        }
+        self.tell(b"go\n");
+    }
+
+    fn finish(&mut self) {
+        self.tell(b"enough\n");
     }
 
     fn stop(&mut self) {
@@ -206,6 +215,14 @@ mod tests {
         assert_eq!(next(&mut process), Said::Line("it read go".into()));
         assert_eq!(next(&mut process), Said::Ended(Some(0)));
         process.go();
+    }
+
+    #[test]
+    fn it_reads_a_line_that_says_enough() {
+        let mut process = process("set /p word=&call echo it read %^word%");
+        process.finish();
+        assert_eq!(next(&mut process), Said::Line("it read enough".into()));
+        assert_eq!(next(&mut process), Said::Ended(Some(0)));
     }
 
     #[test]

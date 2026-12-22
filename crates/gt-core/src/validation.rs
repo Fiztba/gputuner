@@ -10,9 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::control::TuningValues;
 use crate::identity::GpuId;
+use crate::limiter::LimiterReason;
 
 /// How long the stability test has to run to count (owner, 2026-12-21).
 pub const STABILITY_SECONDS: u32 = 600;
+
+/// The longest it runs: it goes on after [`STABILITY_SECONDS`] while the GPU
+/// is still getting warmer, so that its end is as hot as the GPU gets.
+pub const STABILITY_MOST_SECONDS: u32 = 1200;
 
 /// The longest a comparison lasts, in seconds: a warm-up of at most five
 /// minutes, eight pieces, and some for the changes in between.
@@ -35,10 +40,10 @@ pub enum TestKind {
 }
 
 impl TestKind {
-    /// How long it runs, in seconds; at most, for one that ends by itself.
+    /// How long it runs at most, in seconds.
     pub const fn seconds(self) -> u32 {
         match self {
-            TestKind::Stability => STABILITY_SECONDS,
+            TestKind::Stability => STABILITY_MOST_SECONDS,
             TestKind::Comparison => COMPARISON_SECONDS,
         }
     }
@@ -249,6 +254,46 @@ pub struct TestFigures {
     pub core_temp_peak_mc: Option<i32>,
     /// The highest hotspot temperature.
     pub hotspot_temp_peak_mc: Option<i32>,
+    /// How the GPU ran at the end of a stability test that was passed; left
+    /// out for any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<TestEnding>,
+}
+
+/// How the GPU ran over the last two minutes of a stability test, by the
+/// service's own readings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestEnding {
+    /// Whether its temperatures had stopped rising; `None` when none could be
+    /// read.
+    pub settled: Option<bool>,
+    /// The average power under the full load, in milliwatts.
+    pub full_power_mw: Option<u32>,
+    /// What limited the GPU for most of the full load: the temperature or
+    /// the power; `None` when it was neither, or is not known.
+    pub limited_by: Option<LimiterReason>,
+    /// The power limit under test, in milliwatts, when it lies above the
+    /// GPU's factory maximum.
+    pub raised_power_limit_mw: Option<u32>,
+    /// The average core temperature, in thousandths of a degree Celsius.
+    pub core_temp_mc: Option<i32>,
+    /// The average hotspot temperature.
+    pub hotspot_temp_mc: Option<i32>,
+    /// The average memory temperature.
+    pub memory_temp_mc: Option<i32>,
+    /// Whether the battery had to help: it gave power, on mains, for more
+    /// than a tenth of the whole test.
+    pub battery_helped: bool,
+}
+
+impl TestEnding {
+    /// Whether the full load drew what the raised power limit allows, to a
+    /// tenth; `None` when there is no such limit, or the power is not known.
+    /// A pass says nothing of power that was never drawn. Pure.
+    pub fn reached_the_raised_limit(&self) -> Option<bool> {
+        let (limit, drawn) = (self.raised_power_limit_mw?, self.full_power_mw?);
+        Some(u64::from(drawn) * 10 >= u64::from(limit) * 9)
+    }
 }
 
 /// What one test came to.
@@ -332,10 +377,15 @@ pub struct TestRun {
     pub seconds: u32,
     /// How long it has run.
     pub lasted_s: u32,
-    /// How long it still takes, in seconds; at most, during the warm-up of a
-    /// comparison, which ends when the GPU's speed holds still.
+    /// How long it still takes, in seconds; with `at_most`, at most.
     #[serde(default)]
     pub left_s: u32,
+    /// Whether it may end sooner than `left_s` says: during the warm-up of a
+    /// comparison, which is over when the GPU's speed holds still, and in a
+    /// stability test that has had its [`STABILITY_SECONDS`] and goes on
+    /// until the heat has settled.
+    #[serde(default)]
+    pub at_most: bool,
     /// What the load does now, in its own word; `None` before its first
     /// report.
     pub phase: Option<String>,
@@ -469,6 +519,17 @@ mod tests {
         let back: ProfileTests =
             serde_json::from_str(&serde_json::to_string(&some).unwrap()).unwrap();
         assert_eq!(back, some);
+    }
+
+    #[test]
+    fn a_raised_limit_is_reached_within_a_tenth() {
+        let of = |limit, drawn| {
+            TestEnding { raised_power_limit_mw: limit, full_power_mw: drawn, ..Default::default() }
+                .reached_the_raised_limit()
+        };
+        assert_eq!(of(Some(225_000), Some(202_500)), Some(true));
+        assert_eq!(of(Some(225_000), Some(202_499)), Some(false));
+        assert_eq!((of(None, Some(150_000)), of(Some(225_000), None)), (None, None));
     }
 
     #[test]

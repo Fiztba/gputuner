@@ -272,15 +272,6 @@ public sealed record KeepOverrideParams(string Gpu);
 /// <summary>The answer to <c>keep_override</c>: the state afterwards.</summary>
 public sealed record KeepOverrideResult(OverrideState? State);
 
-/// <summary>
-/// Parameters of <c>set_allow_unvalidated_overrides</c>: the machine switch that lets a power
-/// ceiling be raised although no validation of it exists yet.
-/// </summary>
-public sealed record SetAllowUnvalidatedOverridesParams(bool Allow);
-
-/// <summary>The answer to <c>set_allow_unvalidated_overrides</c>: the settings afterwards.</summary>
-public sealed record SetAllowUnvalidatedOverridesResult(MachineSettings? Settings);
-
 /// <summary>Parameters of <c>remove_override</c>.</summary>
 public sealed record RemoveOverrideParams(string Gpu);
 

@@ -32,9 +32,23 @@ pub enum TuningSource {
     Manual,
     /// A client asked for a profile to be applied.
     Profile,
-    /// The service applied a profile marked "apply at start" when it
-    /// started.
+    /// The service applied a profile marked for the supply of that moment
+    /// when it started.
     StartUp,
+    /// The machine was plugged in, and the service applied the profile
+    /// marked for that.
+    PluggedIn,
+    /// The machine was unplugged, and the service applied the profile
+    /// marked for the battery.
+    OnBattery,
+}
+
+impl TuningSource {
+    /// Whether the service applied it by itself: such an apply is watched by
+    /// the boot guard for its first two minutes.
+    pub const fn is_automatic(self) -> bool {
+        matches!(self, TuningSource::StartUp | TuningSource::PluggedIn | TuningSource::OnBattery)
+    }
 }
 
 /// What kind of thing happened to applied values, or to an attempt to apply
@@ -76,6 +90,9 @@ pub enum IncidentKind {
     /// boot session could not be told, or the apply was refused before
     /// anything was written. The detail says why.
     StartApplyRefused,
+    /// The supply changed, and the profile marked for the new one was not
+    /// applied.
+    SwitchRefused,
     /// At start, the boot guard found that the last start-up apply did not
     /// end in an orderly way: the machine may have gone down under it.
     /// Nothing was applied and the profile was marked `suspect`.

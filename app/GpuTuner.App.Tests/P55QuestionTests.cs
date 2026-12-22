@@ -50,7 +50,6 @@ public sealed partial class P55QuestionTests
         yield return ("e-reload-removal", OverrideViewModel.ReloadQuestion(WithStatus(OverrideStatus.RemovalPending), Busy), 0);
         yield return ("f-foreign", OverrideViewModel.ForeignQuestion(
             [new KeyValue("romOverride00", "00", null, false, null), new KeyValue("romOverride01", "00", null, false, null)]), 0);
-        yield return ("g-switch", OverrideViewModel.AllowQuestion, 0);
         yield return ("h-replace", OverrideViewModel.ReplaceQuestion(
             new FirmwareImageInfo(new string('a', 64), 2097152, true, 1762790400), "firmware-image-for-this-laptop-gpu-newer.rom", 2097152), 0);
         yield return ("i-measure", BudgetViewModel.MeasureQuestion, 0);
@@ -79,7 +78,7 @@ public sealed partial class P55QuestionTests
                 x.RaiseAnswer = false;
                 if (soft) x.Fake.PlanWarnings.Add(("adapter_rating", SoftLimit));
             },
-            proofPassed: later, allow: later, ui: WpfHost.Ui);
+            proofPassed: later, ui: WpfHost.Ui);
         await RaiseSequenceTests.Shown(s);
         await RaiseSequenceTests.Move(s, ControlId.PowerLimit, 250000);
         await RaiseSequenceTests.Apply(s);
@@ -90,7 +89,7 @@ public sealed partial class P55QuestionTests
     [GeneratedRegex(@"\b[0-9A-Fa-f]{16,}\b|\b\d+ bytes?\b|\bSHA-256\b")]
     private static partial Regex HashOrBytes();
 
-    private static readonly string[] Caution = ["b-above-one", "b-above-two", "c-raise", "d-remove", "d-remove-what-is-left", "e-reload-written", "e-reload-removal", "g-switch"];
+    private static readonly string[] Caution = ["b-above-one", "b-above-two", "c-raise", "d-remove", "d-remove-what-is-left", "e-reload-written", "e-reload-removal"];
 
     private static void AssertTheRules(string name, Question question, int perLimit)
     {
@@ -164,7 +163,6 @@ public sealed partial class P55QuestionTests
         Question[] questions =
         [
             TuningViewModel.DeleteQuestion("Cooler", atStart: false),
-            OverrideViewModel.AllowQuestion,
             OverrideViewModel.RemoveQuestion(null),
             Notice,
         ];

@@ -26,7 +26,7 @@ fn draft(name: &str, mc: i32) -> ProfileDraft {
         name: name.into(),
         gpu: Some(GpuId::new("g0")),
         values: limit(mc),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     }
 }
 
@@ -54,7 +54,7 @@ fn as_draft(profile: &Profile) -> ProfileDraft {
         name: profile.name.clone(),
         gpu: None,
         values: profile.values,
-        apply_at_start: profile.apply_at_start,
+        automatic: profile.automatic,
     }
 }
 
@@ -77,7 +77,7 @@ fn a_new_profile_gets_an_id_the_gpus_model_and_starts_untested() {
     assert_eq!((profile.state, profile.state_detail.clone()), (ProfileState::Untested, None));
     assert_eq!((profile.created_at_unix_s, profile.updated_at_unix_s), (50, 50));
     assert_eq!(profile.last_applied_at_unix_s, None);
-    assert!(profile.can_apply_at_start && !profile.apply_at_start);
+    assert!(profile.can_apply_automatically && !profile.automatic.any());
     assert_eq!(list, [stored.profile.clone()]);
 }
 
@@ -161,7 +161,7 @@ fn values_are_checked_only_when_they_are_new() {
     put(&mut list, &draft("Quiet", 80_000), Some(&g0), look, ids(), 1).unwrap();
     assert_eq!(seen.take(), Some((model(1), limit(80_000))));
     // A new name or a new mark asks nothing of the hardware.
-    let renamed = ProfileDraft { name: "Evening".into(), apply_at_start: true, ..as_draft(&list[0]) };
+    let renamed = ProfileDraft { name: "Evening".into(), automatic: gt_core::Automatic::BOTH, ..as_draft(&list[0]) };
     put(&mut list, &renamed, None, refuse, ids(), 2).unwrap();
     // Changed values are checked again, and a refusal changes nothing.
     let before = list.clone();
@@ -234,49 +234,49 @@ fn there_are_at_most_64_profiles() {
 #[test]
 fn at_most_one_profile_per_gpu_model_is_applied_at_start() {
     let mut list = Vec::new();
-    let at_start = |name: &str| ProfileDraft { apply_at_start: true, ..draft(name, 80_000) };
+    let at_start = |name: &str| ProfileDraft { automatic: gt_core::Automatic::BOTH, ..draft(name, 80_000) };
     let first = put_ok(&mut list, &at_start("First"), 1).unwrap().profile;
-    assert!(first.apply_at_start && first.can_apply_at_start);
+    assert!(first.automatic.any() && first.can_apply_automatically);
     // Another model's mark is its own.
     let other = put(&mut list, &at_start("Other"), Some(&gpu("g1", 2)), |_, _| Ok(()), ids(), 2);
-    assert!(other.unwrap().profile.apply_at_start);
+    assert!(other.unwrap().profile.automatic.any());
     // Marking a second profile of the model clears the mark on the first.
     let second = put_ok(&mut list, &at_start("Second"), 3).unwrap();
-    assert!(second.changed && second.profile.apply_at_start);
-    let marks: Vec<(&str, bool)> = list.iter().map(|p| (p.name.as_str(), p.apply_at_start)).collect();
+    assert!(second.changed && second.profile.automatic.any());
+    let marks: Vec<(&str, bool)> = list.iter().map(|p| (p.name.as_str(), p.automatic.any())).collect();
     assert_eq!(marks, [("First", false), ("Other", true), ("Second", true)]);
     assert_eq!(list[0].updated_at_unix_s, 3, "the profile that lost the mark changed too");
     assert_eq!(list[0].state, first.state, "and nothing else about it did");
     // Taking the mark off changes that profile alone.
-    let unmarked = ProfileDraft { apply_at_start: false, ..as_draft(&list[2]) };
-    assert!(!put_ok(&mut list, &unmarked, 4).unwrap().profile.apply_at_start);
-    assert!(list.iter().filter(|p| p.gpu_model == model(1)).all(|p| !p.apply_at_start));
-    assert!(list[1].apply_at_start);
+    let unmarked = ProfileDraft { automatic: gt_core::Automatic::NONE, ..as_draft(&list[2]) };
+    assert!(!put_ok(&mut list, &unmarked, 4).unwrap().profile.automatic.any());
+    assert!(list.iter().filter(|p| p.gpu_model == model(1)).all(|p| !p.automatic.any()));
+    assert!(list[1].automatic.any());
 }
 
 #[test]
 fn the_profile_applied_at_start_is_marked_kept_and_safe() {
     let mut list = Vec::new();
-    let marked = ProfileDraft { apply_at_start: true, ..draft("Quiet", 80_000) };
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..draft("Quiet", 80_000) };
     put_ok(&mut list, &marked, 1).unwrap();
     put_ok(&mut list, &draft("Cool", 78_000), 1).unwrap();
     // Marked, and not kept yet: nothing is applied at start.
     for state in [ProfileState::Untested, ProfileState::OnTrial, ProfileState::Failed, ProfileState::Suspect] {
         list[0].state = state;
-        assert_eq!(applied_at_start(&list, &model(1)), None, "{state}");
+        assert_eq!(marked_for(&list, &model(1), Supply::Mains), None, "{state}");
     }
     list[0].state = ProfileState::Kept;
-    assert_eq!(applied_at_start(&list, &model(1)).map(|p| p.name.as_str()), Some("Quiet"));
-    assert_eq!(applied_at_start(&list, &model(2)), None, "not for another GPU model");
+    assert_eq!(marked_for(&list, &model(1), Supply::Mains).map(|p| p.name.as_str()), Some("Quiet"));
+    assert_eq!(marked_for(&list, &model(2), Supply::Mains), None, "not for another GPU model");
     // Kept and not marked is not applied at start either.
     list[1].state = ProfileState::Kept;
-    list[0].apply_at_start = false;
-    assert_eq!(applied_at_start(&list, &model(1)), None);
+    list[0].automatic = gt_core::Automatic::NONE;
+    assert_eq!(marked_for(&list, &model(1), Supply::Mains), None);
     // A mark on values that are not of the safe kind is never honoured,
     // even if a file carried one: here, a profile that names nothing.
-    list[0].apply_at_start = true;
+    list[0].automatic = gt_core::Automatic::BOTH;
     list[0].values = TuningValues::default();
-    assert_eq!(applied_at_start(&list, &model(1)), None);
+    assert_eq!(marked_for(&list, &model(1), Supply::Mains), None);
 }
 
 #[test]

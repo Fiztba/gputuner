@@ -21,12 +21,14 @@ use crate::budget::{self, BudgetChange, BudgetError, CalibrationLoad, Figures};
 use crate::sampler::SampleEvent;
 
 /// The draw the budget counts for a GPU's sample: its reading, and 0 W for
-/// a GPU that Windows has switched off ("The idle GPU"), whose sample has
-/// no readings and which draws nothing. Pure.
+/// a GPU that is left alone ("The idle GPU"), whose sample has no readings:
+/// one that Windows has switched off draws nothing, and one that rests has
+/// nothing to do and is about to be. The guard goes by the battery; this
+/// number is for the total it shows. Pure.
 pub(super) fn counted_draw_mw(sample: &TelemetrySample) -> Option<u32> {
     match sample.state {
-        GpuState::PoweredDown => Some(0),
-        _ => sample.power_mw,
+        GpuState::PoweredDown | GpuState::Resting => Some(0),
+        GpuState::Awake => sample.power_mw,
     }
 }
 

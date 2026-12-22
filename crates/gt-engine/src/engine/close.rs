@@ -292,6 +292,26 @@ impl Engine {
         self.closing.close_within(limit)
     }
 
+    /// The GPUs whose backend read them before and has read nothing for ten
+    /// seconds, though it may ask them: its vendor library has to be opened
+    /// anew, as after a reset of the graphics driver. From memory. None once
+    /// the hardware is closed.
+    pub fn lost_touch(&self) -> Vec<GpuId> {
+        if self.is_closed() {
+            return Vec::new();
+        }
+        self.sampler.lost_touch()
+    }
+
+    /// Closes the hardware ([`Engine::close_hardware`]) so that a discovery
+    /// can open it anew, though no adapter goes away. `None`, and nothing is
+    /// done, while an operation is under way: unlike a restart of the
+    /// adapter this can wait.
+    pub fn close_to_open_anew(&self, limit: Duration) -> Option<CloseReport> {
+        let _op = self.tuning.try_begin()?;
+        Some(self.close_hardware(limit))
+    }
+
     /// What a shutdown of Windows settles in the tuning journal while the
     /// engine has closed its hardware: to be called by the service's stop
     /// **at a shutdown of Windows only**, while this engine is closed

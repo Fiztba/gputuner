@@ -258,7 +258,7 @@ public sealed class ProfileFailureTests
     [InlineData("gpu_model")]
     [InlineData("values")]
     [InlineData("state")]
-    [InlineData("can_apply_at_start")]
+    [InlineData("can_apply_automatically")]
     [InlineData("twice")]
     public async Task AListThisVersionCannotReadIsNotShownInPart(string broken)
     {

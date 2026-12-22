@@ -319,6 +319,8 @@ public sealed partial class TuningViewModel
         var from = state.Source switch
         {
             TuningSource.StartUp => "From " + name + " at start-up",
+            TuningSource.PluggedIn => "From " + name + ", plugged in",
+            TuningSource.OnBattery => "From " + name + ", on battery",
             TuningSource.Profile => "From " + name,
             _ when state.Profile is not null => "From " + name,
             _ => "Set by hand",
@@ -339,6 +341,9 @@ public sealed partial class TuningViewModel
         TuningIncidentKind.ApplyFailed => "an apply failed and was put back.",
         TuningIncidentKind.PutBackFailed => "values could not be put back.",
         TuningIncidentKind.SetAside => "the safeguard set a raised limit aside.",
+        TuningIncidentKind.TestFailed => "a test of what was applied failed.",
+        TuningIncidentKind.SuspectAtStart => "the PC may have gone down under a profile applied automatically.",
+        TuningIncidentKind.StartApplyRefused or TuningIncidentKind.SwitchRefused => "a profile was not applied automatically.",
         _ => "the service recorded an incident.",
     };
 

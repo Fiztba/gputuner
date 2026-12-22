@@ -31,8 +31,8 @@ fn profile(number: u64, name: &str) -> Profile {
             revision_id: Some(0xa1),
         },
         values: TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() },
-        apply_at_start: true,
-        can_apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
+        can_apply_automatically: true,
         state: ProfileState::Kept,
         state_detail: None,
         created_at_unix_s: 10,
@@ -64,7 +64,7 @@ fn profiles_go_to_disk_and_come_back_the_same() {
     let mut failed = profile(2, "Cooler");
     failed.state = ProfileState::Failed;
     failed.state_detail = Some("it was dropped".into());
-    failed.apply_at_start = false;
+    failed.automatic = gt_core::Automatic::NONE;
     let list = vec![profile(1, "Quiet"), failed];
     save_profiles(&dir, &trust(), &list).unwrap();
     assert_eq!(names(&dir), [PROFILES_FILE], "the temporary file is gone");
@@ -91,12 +91,12 @@ fn what_may_be_applied_at_start_is_worked_out_and_never_taken_from_the_file() {
     let mut unsafe_marked = profile(1, "Nothing");
     unsafe_marked.values = TuningValues::default();
     let mut understated = profile(2, "Quiet");
-    understated.can_apply_at_start = false;
-    understated.apply_at_start = false;
+    understated.can_apply_automatically = false;
+    understated.automatic = gt_core::Automatic::NONE;
     save_profiles(&dir, &trust(), &[unsafe_marked, understated]).unwrap();
     let loaded = load_profiles(&dir, &trust()).unwrap();
-    assert!(!loaded[0].can_apply_at_start && !loaded[0].apply_at_start);
-    assert!(loaded[1].can_apply_at_start && !loaded[1].apply_at_start);
+    assert!(!loaded[0].can_apply_automatically && !loaded[0].automatic.any());
+    assert!(loaded[1].can_apply_automatically && !loaded[1].automatic.any());
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -181,7 +181,7 @@ fn the_marks_made_with_override_are_kept_only_for_marked_profiles() {
     let dir = temp_dir("override-marks");
     ensure_dir(&dir, &trust()).unwrap();
     let (marked, mut unmarked) = (profile(1, "Raised"), profile(2, "Quiet"));
-    unmarked.apply_at_start = false;
+    unmarked.automatic = gt_core::Automatic::NONE;
     let gone = profile_id_from(3);
     let marks = [marked.id.clone(), unmarked.id.clone(), gone, marked.id.clone()];
     save_stored(&dir, &trust(), &[marked.clone(), unmarked.clone()], &marks).unwrap();

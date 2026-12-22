@@ -19,6 +19,7 @@ struct Scripted {
     said: VecDeque<Said>,
     stopped: Rc<Cell<u32>>,
     went: Rc<Cell<u32>>,
+    finished: Rc<Cell<u32>>,
 }
 
 impl Load for Scripted {
@@ -31,6 +32,9 @@ impl Load for Scripted {
     fn go(&mut self) {
         self.went.set(self.went.get() + 1);
     }
+    fn finish(&mut self) {
+        self.finished.set(self.finished.get() + 1);
+    }
 }
 
 /// A world with one scripted load; Ctrl+C comes after `patience` looks.
@@ -38,6 +42,7 @@ struct TestWorld {
     load: Option<Result<Vec<Said>, String>>,
     stopped: Rc<Cell<u32>>,
     went: Rc<Cell<u32>>,
+    finished: Rc<Cell<u32>>,
     asked: Rc<RefCell<Vec<String>>>,
     notes: Vec<String>,
     patience: Cell<u32>,
@@ -49,6 +54,7 @@ impl TestWorld {
             load: Some(Ok(said)),
             stopped: Rc::default(),
             went: Rc::default(),
+            finished: Rc::default(),
             asked: Rc::default(),
             notes: Vec::new(),
             patience: Cell::new(u32::MAX),
@@ -72,7 +78,8 @@ impl World for TestWorld {
         self.asked.borrow_mut().extend(args.iter().cloned());
         let said = self.load.take().expect("one load is started")?;
         let (stopped, went) = (Rc::clone(&self.stopped), Rc::clone(&self.went));
-        Ok(Box::new(Scripted { said: said.into(), stopped, went }))
+        let finished = Rc::clone(&self.finished);
+        Ok(Box::new(Scripted { said: said.into(), stopped, went, finished }))
     }
 }
 
@@ -90,6 +97,8 @@ fn service() -> Fake {
         let result = example(&format!("{}.response.json", method.name()))["result"].clone();
         fake.answer(method, Answer::Result(result));
     }
+    // The example is that of a load that has run long enough.
+    fake.answer(Method::ReportTest, Answer::Result(json!({ "stop": false, "enough": false })));
     fake
 }
 
@@ -201,6 +210,39 @@ fn a_test_that_passes_is_announced_reported_and_ended() {
     // The start, and once a minute: not a line a second.
     assert_eq!(world.notes.len(), 2, "{:?}", world.notes);
     assert_eq!(world.notes[1], "1 min of 10 min, no errors");
+}
+
+#[test]
+fn a_load_that_has_run_long_enough_is_told_once_and_ends_as_clean() {
+    let mut fake = service_that_says("passed");
+    let enough = example("report_test.response.json")["result"].clone();
+    assert_eq!(enough, json!({ "stop": false, "enough": true }));
+    fake.answer(Method::ReportTest, Answer::Result(enough));
+    let mut world = TestWorld::new(vec![
+        progress(600, 4000),
+        progress(660, 4100),
+        end("clean", Value::Null),
+        Said::Ended(Some(0)),
+    ]);
+    run_in(&mut fake, &stability(), false, &mut world).unwrap();
+    assert_eq!((world.finished.get(), world.stopped.get()), (1, 0));
+    assert_eq!(world.notes[1..], ["10 min of 10 min, no errors", "11 min, no errors, until the heat has settled"]);
+    assert_eq!(told(&fake, Method::EndTest)[0]["end"], "clean");
+}
+
+#[test]
+fn a_pass_says_how_the_gpu_ran_at_the_end_and_what_it_does_not_show() {
+    let state = example("get_test.response.json")["result"]["state"].clone();
+    let mut state: TestState = serde_json::from_value(state).unwrap();
+    let shown = text::show("service", &state, &[], NOW);
+    assert!(shown.contains("full load at the end: 140 W at 84 C, held by the temperature limit"), "{shown}");
+    assert!(shown.contains("the raised power limit of 225 W was not reached"), "{shown}");
+    assert!(!shown.contains("battery") && !shown.contains("still getting warmer"), "{shown}");
+    let ending = state.results[0].result.figures.ending.as_mut().unwrap();
+    (ending.battery_helped, ending.settled, ending.raised_power_limit_mw) = (true, Some(false), None);
+    let shown = text::show("service", &state, &[], NOW);
+    assert!(shown.contains("the battery had to help") && shown.contains("still getting warmer"), "{shown}");
+    assert!(!shown.contains("was not reached"), "{shown}");
 }
 
 #[test]

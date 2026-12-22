@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gt_core::idle::{gpu_state, GpuFacts, KeepsAwake};
@@ -107,6 +108,9 @@ pub(crate) struct Gate {
     gpus: Mutex<Vec<GpuIdentity>>,
     passes: Mutex<Passes>,
     lines: Mutex<VecDeque<String>>,
+    /// Whether a GPU that was left alone is awake again since it was last
+    /// asked.
+    woke: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -148,6 +152,12 @@ impl Gate {
         let passes = lock(&self.passes);
         let alone = passes.tracks.iter().filter(|track| track.now.state != GpuState::Awake);
         alone.map(|track| track.gpu.clone()).collect()
+    }
+
+    /// Whether a GPU that was left alone came to be awake again since the
+    /// last call: what is on it has not been looked at since.
+    pub(crate) fn take_woke(&self) -> bool {
+        self.woke.swap(false, Ordering::SeqCst)
     }
 
     /// The lines for the log since the last call, oldest first.
@@ -214,7 +224,8 @@ impl Gate {
             // may read a file.
             if state != GpuState::Awake {
                 let watched = watch.as_ref().map(|watch| {
-                    catch_unwind(AssertUnwindSafe(|| watch.watched(id))).map_err(|_| ())
+                    catch_unwind(AssertUnwindSafe(|| watch.watched(id, says.device_on)))
+                        .map_err(|_| ())
                 });
                 match watched {
                     Some(Err(())) => (state, kept) = (GpuState::Awake, None),
@@ -228,6 +239,12 @@ impl Gate {
             let verdict = Verdict { state, kept_awake_by: kept };
             if verdict != track.now {
                 track.changes = track.changes.saturating_add(1);
+            }
+            if state == GpuState::Awake && track.now.state != GpuState::Awake {
+                self.woke.store(true, Ordering::SeqCst);
+                if let Some(watch) = &watch {
+                    let _ = catch_unwind(AssertUnwindSafe(|| watch.woke(id)));
+                }
             }
             track.now = verdict;
             lines.extend(track.line_due(clock_ms));

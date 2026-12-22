@@ -3,7 +3,7 @@
 //! Either way the journal says what the hardware holds, and the profile the
 //! values came from, or the one they replaced, is told what happened to it.
 
-use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningSource, TuningValues};
+use gt_core::{Applied, ControlId, IncidentKind, ProfileEvent, TuningValues};
 
 use super::recover::describe;
 use super::revert::settled_out;
@@ -74,7 +74,7 @@ impl Tuning {
         by: Option<&str>,
     ) {
         let Some(previous) = previous else { return };
-        if previous.source == TuningSource::StartUp {
+        if previous.source.is_automatic() {
             self.start_up_released(home, &previous.gpu);
         }
         if let Some(id) = previous.profile.as_deref().filter(|id| Some(*id) != by) {
@@ -95,6 +95,10 @@ impl Tuning {
     ) -> Applied {
         entry.phase = Phase::Applied;
         let (profile, at) = (entry.profile.clone(), entry.applied_at_unix_s);
+        self.fan_loops.seen(target.id);
+        if let Some(id) = profile.as_deref().filter(|_| !entry.source.is_automatic()) {
+            self.switching.applied_by_hand(id);
+        }
         // The hardware holds the values whatever happens to this write; the
         // entry on disk already says what they are and what was there.
         self.record(home, |journal| journal.set_entry(entry));

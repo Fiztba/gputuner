@@ -117,3 +117,14 @@ fn an_existing_payload_file_is_not_overwritten() {
     assert!(pack(&dir, &out, &cabinet(), 1500).is_err());
     assert_eq!(std::fs::read(&out).unwrap(), b"older");
 }
+
+#[test]
+fn a_window_without_any_of_its_libraries_is_refused() {
+    // What a publish that skipped them leaves (2026-12-22): it would have
+    // made a setup whose window does not start.
+    let temp = Temp::new("pack-bare-window");
+    let dir = build_folder(&temp, true);
+    WINDOW_LIBRARY_NAMES.iter().for_each(|name| std::fs::remove_file(dir.join(name)).unwrap());
+    let refused = build_files(&dir).unwrap_err();
+    assert!(refused.contains("the window without its libraries"), "{refused}");
+}

@@ -27,7 +27,7 @@ fn save_sends_the_power_values_in_milliwatts_beside_the_values_kept() {
         json!({ "profile": {
             "id": null, "name": "Evening", "gpu": NVIDIA,
             "values": { "power_limit_mw": 120_500, "platform_envelope_mw": 250_000 },
-            "apply_at_start": false,
+            "automatic": { "mains": false, "battery": false },
         } })
     );
     // The profile with that name keeps the values it holds and that were
@@ -39,7 +39,7 @@ fn save_sends_the_power_values_in_milliwatts_beside_the_values_kept() {
         json!({ "profile": {
             "id": QUIET, "name": "Quiet", "gpu": NVIDIA,
             "values": { "gpu_temp_limit_mc": 80_000, "power_limit_mw": 95_000 },
-            "apply_at_start": true,
+            "automatic": { "mains": true, "battery": true },
         } })
     );
 }

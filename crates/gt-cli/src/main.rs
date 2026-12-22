@@ -12,8 +12,7 @@
 //! reload the graphics driver, `override remove-foreign --yes`
 //! asks it to save and delete the values in that key that another tool
 //! wrote, `override keep` asks it to keep
-//! the override on trial, and `override allow-unvalidated` asks it to
-//! switch "allow unvalidated overrides" in its settings file, and `cpu-cap
+//! the override on trial, and `cpu-cap
 //! set` and `cpu-cap clear` ask it to set or put back the cap on the
 //! processor's frequency in Windows' active power plan, and `budget
 //! calibrate --yes`, `budget cancel` and `budget reserve` ask it to run or
@@ -459,7 +458,6 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             }
             let only = match chosen.action {
                 ceiling::Action::Keep => "keeps a power-ceiling override",
-                ceiling::Action::AllowUnvalidated(_) => "stores the machine settings",
                 ceiling::Action::RemoveForeign { .. } => {
                     "saves and removes override values another tool wrote"
                 }
@@ -499,7 +497,7 @@ fn check_rights(
 /// that only the service can carry out (`adapter set`, `adapter clear`,
 /// `tune set`, `tune revert`, the `profile` commands but the list,
 /// `override image`, `override apply`, `override remove`, `override
-/// remove-foreign`, `override keep`, `override allow-unvalidated`, `cpu-cap
+/// remove-foreign`, `override keep`, `cpu-cap
 /// set`, `cpu-cap clear`, `budget calibrate --yes`, `budget cancel`,
 /// `budget reserve`, `budget on`, `budget off`, `budget limit`, `test
 /// stability --yes`, `test compare --yes`, `test cancel`) never falls back:

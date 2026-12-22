@@ -113,7 +113,12 @@ fn refused(asked: &str, outcome: &str, error: &ProfileError) -> (String, Failure
 /// What a stored profile holds, for the log line of a `put_profile`: its
 /// values, its state, and whether it is applied when the service starts.
 fn holds_text(profile: &Profile) -> String {
-    let at_start = if profile.apply_at_start { ", applied when the service starts" } else { "" };
+    let at_start = match (profile.automatic.mains, profile.automatic.battery) {
+        (true, true) => ", applied by itself",
+        (true, false) => ", applied by itself on mains",
+        (false, true) => ", applied by itself on battery",
+        (false, false) => "",
+    };
     format!("{}, {}{at_start}", values_text(&profile.values), state_words(profile.state))
 }
 

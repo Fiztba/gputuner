@@ -5,8 +5,8 @@
 use gt_core::identity::PciIds;
 use gt_core::validation::ProfileTests;
 use gt_core::{
-    same_profile_name, validate_profile_name, GpuId, Profile, ProfileDraft, ProfileEvent,
-    ProfileState, TuningValues, VfSetting, VfShapeSetting, MAX_PROFILES,
+    same_profile_name, validate_profile_name, Automatic, GpuId, Profile, ProfileDraft,
+    ProfileEvent, ProfileState, Supply, TuningValues, VfSetting, VfShapeSetting, MAX_PROFILES,
 };
 
 use super::ProfileError;
@@ -47,7 +47,7 @@ const NOT_KEPT_AT_START: &str = "this profile cannot be applied when the service
 /// Why such a profile is not marked any more after its values changed: its
 /// `state_detail` until its state next changes.
 const MARK_LOST_WITH_TEST: &str = "its values changed, so it is untested again and is \
-    no longer applied when the service starts: a profile that changes a clock or the V/F curve \
+    no longer applied automatically: a profile that changes a clock or the V/F curve \
     has to pass the stability test with those values first";
 
 fn invalid(text: impl Into<String>) -> ProfileError {
@@ -121,22 +121,22 @@ pub(crate) fn put(
         return Err(invalid("a profile has to set at least one value"));
     }
     let values_changed = existing.is_some_and(|index| list[index].values != draft.values);
-    let mut wanted = draft.apply_at_start;
+    let mut wanted = draft.automatic;
     let mut mark_lost = false;
-    if wanted && !draft.values.safe_for_start_up() {
+    if wanted.any() && !draft.values.safe_for_start_up() {
         match existing.map(|index| &list[index]) {
             Some(was) if !values_changed => {
                 if !was.tests.stability_passed() {
                     return Err(invalid(NOT_TESTED_AT_START));
                 }
-                if was.state != ProfileState::Kept && !was.apply_at_start {
+                if was.state != ProfileState::Kept && !wanted.within(was.automatic) {
                     return Err(invalid(NOT_KEPT_AT_START));
                 }
             }
             // It was marked, and the change of its values takes the mark:
             // the values are stored all the same.
-            Some(was) if was.apply_at_start => {
-                wanted = false;
+            Some(was) if was.automatic.any() => {
+                wanted = Automatic::NONE;
                 mark_lost = true;
             }
             _ => return Err(invalid(NOT_TESTED_AT_START)),
@@ -158,8 +158,8 @@ pub(crate) fn put(
                 name: name.to_owned(),
                 gpu_model: model,
                 values: draft.values,
-                apply_at_start: wanted,
-                can_apply_at_start: false,
+                automatic: wanted,
+                can_apply_automatically: false,
                 state: ProfileState::Untested,
                 state_detail: None,
                 created_at_unix_s: now_unix_s,
@@ -185,22 +185,22 @@ pub(crate) fn put(
         profile.tests = ProfileTests::default();
         changed = true;
     }
-    if profile.apply_at_start != wanted {
-        profile.apply_at_start = wanted;
+    if profile.automatic != wanted {
+        profile.automatic = wanted;
         changed = true;
     }
     profile.refresh_computed();
     if changed {
         profile.updated_at_unix_s = now_unix_s;
     }
-    if list[index].apply_at_start {
-        // At most one profile per GPU model is applied at start.
-        for (at, other) in list.iter_mut().enumerate() {
-            if at != index && other.gpu_model == model && other.apply_at_start {
-                other.apply_at_start = false;
-                other.updated_at_unix_s = now_unix_s;
-                changed = true;
-            }
+    // At most one profile per GPU model has the mark for a supply.
+    let marks = list[index].automatic;
+    for (at, other) in list.iter_mut().enumerate() {
+        let left = other.automatic.without(marks);
+        if at != index && other.gpu_model == model && left != other.automatic {
+            other.automatic = left;
+            other.updated_at_unix_s = now_unix_s;
+            changed = true;
         }
     }
     Ok(Put { profile: list[index].clone(), changed, values_changed })
@@ -213,15 +213,18 @@ pub(crate) fn remove(list: &mut Vec<Profile>, id: &str) -> Result<Profile, Profi
     Ok(list.remove(index))
 }
 
-/// The profile of `model` that is applied when the service starts: marked
-/// "apply at start", `kept`, and holding only values that cannot make the
-/// GPU unstable or values that passed the stability test. Whether that test
-/// was made on the driver and firmware of now is the caller's to look at.
+/// The profile of `model` that is applied by itself on `supply`: marked for
+/// it, `kept`, and holding only values that cannot make the GPU unstable or
+/// values that passed the stability test, on whatever driver and firmware.
 /// `None` when the model has no such profile.
-pub(crate) fn applied_at_start<'a>(list: &'a [Profile], model: &PciIds) -> Option<&'a Profile> {
+pub(crate) fn marked_for<'a>(
+    list: &'a [Profile],
+    model: &PciIds,
+    supply: Supply,
+) -> Option<&'a Profile> {
     list.iter().find(|profile| {
         &profile.gpu_model == model
-            && profile.apply_at_start
+            && profile.automatic.on(supply)
             && profile.state == ProfileState::Kept
             && (!profile.needs_its_test() || profile.tests.stability_passed())
     })

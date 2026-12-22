@@ -42,6 +42,7 @@ use crate::idle::Gate;
 mod cpu_power;
 mod source;
 mod speeds;
+mod touch;
 mod voltage;
 
 pub use cpu_power::{CpuMeter, NO_CPU_METER, REOPEN_AFTER_FAILURES, REOPEN_PACE};
@@ -49,6 +50,7 @@ use cpu_power::CpuPower;
 pub use source::{PlatformSystemSource, SystemSource, NO_BUSY_METER};
 pub use speeds::{SpeedMeter, Wanted, NO_SPEED_METER};
 use speeds::Speeds;
+use touch::Touch;
 pub use voltage::{VoltageMeter, NO_VOLTAGE_METER};
 use voltage::Voltage;
 
@@ -172,6 +174,8 @@ struct Progress {
 struct Slot {
     source: GpuSource,
     history: Mutex<RingBuffer<TelemetrySample>>,
+    /// Whether its backend still reads it.
+    touch: Mutex<Touch>,
 }
 
 /// The clock samples are stamped from: milliseconds since the Unix epoch.
@@ -290,6 +294,9 @@ impl Shared {
         for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
             // A sample with no readings has nothing that could be stale.
             sample.late = late && sample.state.may_be_asked();
+            if sample.state.may_be_asked() {
+                lock(&slot.touch).saw(&sample, self.counted_ms);
+            }
             lock(&slot.history).push(sample.clone());
             self.publish(&SampleEvent::Gpu { gpu: slot.source.id.clone(), sample });
         }
@@ -426,7 +433,7 @@ impl Sampler {
             .into_iter()
             .filter_map(|source| {
                 let history = Mutex::new(RingBuffer::with_capacity(capacity)?);
-                Some(Slot { source, history })
+                Some(Slot { source, history, touch: Mutex::default() })
             })
             .collect();
         let progress = Progress {
@@ -526,6 +533,13 @@ impl Sampler {
             .collect();
         out.reverse();
         out
+    }
+
+    /// The GPUs that were read before and of which nothing was read for ten
+    /// seconds, those left alone apart ([`touch`]).
+    pub fn lost_touch(&self) -> Vec<GpuId> {
+        let lost = self.shared.slots.iter().filter(|slot| lock(&slot.touch).is_lost());
+        lost.map(|slot| slot.source.id.clone()).collect()
     }
 
     /// Whether the meter of the CPU package's draw is open now: `Err` with
@@ -655,16 +669,18 @@ impl Drop for Sampler {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl SamplerConfig {
     /// A short interval for tests, outside the user-facing range.
+    #[cfg(test)]
     pub(crate) fn fast(interval_ms: u64) -> Self {
         Self { interval_ms, counted_ms: interval_ms }
     }
 
     /// The same, with every pass counted as `counted_ms` of the time a GPU
-    /// has been unused, so that a test of ten seconds takes ten passes.
-    pub(crate) fn counting(self, counted_ms: u64) -> Self {
+    /// has been unused or not read, so that a test of ten seconds takes ten
+    /// passes.
+    pub fn counting(self, counted_ms: u64) -> Self {
         Self { counted_ms, ..self }
     }
 }

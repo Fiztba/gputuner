@@ -61,9 +61,12 @@ Commands:
   profile apply <name>
                      apply a profile; it is on trial until it is kept
   profile keep       keep the profile that is applied, after using it
+  profile automatic <name> plugged-in|battery|both|off
+                     apply the profile by itself: at the start of Windows and ten seconds after
+                     the machine is plugged in or unplugged (only once it is kept)
   profile at-start <name> on|off
-                     apply the profile when Windows starts (only once it is kept), or not
-                     Above factory maximum: only once kept, and marked from an elevated terminal
+                     the same as both and off
+                     Above factory maximum: only once kept and tested, from an elevated terminal
   profile delete <name>
                      delete a profile
                      Every profile command but the list needs the service. A name is matched
@@ -74,8 +77,7 @@ Commands:
                      the driver's power policies; --gpu <id> shows one GPU
   override           the power-ceiling override of every GPU: what this app has done, the
                      firmware image, the factory values it gives, and the values in the
-                     GPU's driver key, and whether \"allow unvalidated overrides\" is on for
-                     this machine; --gpu <id> shows one GPU. It only reads
+                     GPU's driver key; --gpu <id> shows one GPU. It only reads
   override image     ask the service to read the GPU's firmware image from the driver itself,
                      keep it and build the map of factory values from it (needs the service
                      and an elevated administrator terminal; with several GPUs, --gpu <id>).
@@ -148,12 +150,6 @@ Commands:
   override keep      keep raised ceilings that are on trial, once the machine has run well
                      with them; the proof cannot be kept (needs the service and an elevated
                      administrator terminal; with several GPUs, --gpu <id>)
-  override allow-unvalidated <on|off>
-                     switch \"allow unvalidated overrides\" for this machine. While it is on, a
-                     power ceiling may be raised here although no validation of it exists
-                     yet; it stays on until it is switched off. Switching it off leaves an
-                     override already written alone (needs the service and an elevated
-                     administrator terminal)
   cpu-cap            the cap on the processor's frequency on mains, which lowers what the CPU
                      draws (not a limit in watts): whether GPUTuner has one applied, what the
                      active power plan holds, and the range a request may name
@@ -182,9 +178,10 @@ Commands:
                      forget the stored reserve (needs the service)
   test               a test under way, and the newest results
   test stability [--gpu <id>] [--yes]
-                     keep the GPU at full load for 10 minutes and check its answers, with what is
-                     applied now; a tune that fails is put back. Without --yes it only says what
-                     it does. Ctrl+C stops it (needs the service)
+                     keep the GPU at full load for 10 minutes, and on until the heat has settled
+                     (20 at most), and check its answers, with what is applied now; a tune that
+                     fails is put back. Without --yes it only says what it does. Ctrl+C stops it
+                     (needs the service)
   test compare [--gpu <id>] [--yes]
                      measure how much faster what is applied now makes the GPU: warm it up
                      (1 to 5 minutes), then switch it off and on in turn and measure each

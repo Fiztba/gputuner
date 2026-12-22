@@ -604,7 +604,11 @@ mod tests_retake;
 #[cfg(test)]
 mod tests_retake_rules;
 #[cfg(test)]
+mod tests_sharing;
+#[cfg(test)]
 mod tests_startup;
+#[cfg(test)]
+mod tests_switching;
 #[cfg(test)]
 mod tests_startup_same_run;
 #[cfg(test)]

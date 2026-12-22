@@ -74,9 +74,30 @@ internal sealed partial class FakeTuning
         return result;
     }
 
-    /// <summary>A pass, ended at <paramref name="atUnixS"/>.</summary>
-    public static JsonObject Pass(long atUnixS, string driver = Driver, string firmware = Firmware) =>
-        Result("passed", "every answer was right for 10 min", atUnixS, driver, firmware);
+    /// <summary>A pass, ended at <paramref name="atUnixS"/>, with how its end was when that is known.</summary>
+    public static JsonObject Pass(long atUnixS, string driver = Driver, string firmware = Firmware, JsonObject? ending = null)
+    {
+        var result = Result("passed", "every answer was right for 10 min", atUnixS, driver, firmware);
+        if (ending is not null) result["figures"]!["ending"] = ending;
+        return result;
+    }
+
+    /// <summary>
+    /// The last two minutes of a stability test, by default of the development laptop's
+    /// (2026-12-21): 140 W, held by the temperature.
+    /// </summary>
+    public static JsonObject Ending(
+        long powerMw = 139_800, string? by = "thermal", long? raisedMw = null, bool? settled = true, bool battery = false) => new()
+    {
+        ["settled"] = settled,
+        ["full_power_mw"] = powerMw,
+        ["limited_by"] = by,
+        ["raised_power_limit_mw"] = raisedMw,
+        ["core_temp_mc"] = 84_500,
+        ["hotspot_temp_mc"] = 97_300,
+        ["memory_temp_mc"] = null,
+        ["battery_helped"] = battery,
+    };
 
     /// <summary>
     /// Records <paramref name="result"/>, as the service does when a test ends: of the first GPU's
@@ -98,7 +119,7 @@ internal sealed partial class FakeTuning
                     var tests = stored["tests"] as JsonObject ?? [];
                     tests[outcome == "measured" ? "comparison" : "stability"] = result.DeepClone();
                     stored["tests"] = tests.DeepClone();
-                    if (outcome != "measured") stored["can_apply_at_start"] = outcome == "passed";
+                    if (outcome != "measured") stored["can_apply_automatically"] = outcome == "passed";
                 }
             }
 
@@ -114,12 +135,16 @@ internal sealed partial class FakeTuning
     }
 
     /// <summary>A test under way for <paramref name="lastedS"/> seconds, on the first GPU or on <paramref name="gpu"/>.</summary>
-    /// <remarks>A comparison runs its warm-up, or its piece <paramref name="piece"/>.</remarks>
+    /// <remarks>
+    /// A comparison runs its warm-up, or its piece <paramref name="piece"/>. A stability test goes on
+    /// after ten minutes, for at most ten more.
+    /// </remarks>
     public void TestRuns(long lastedS, string gpu = Gpu, bool stopping = false, string kind = "stability", int? piece = null)
     {
         lock (_gate)
         {
-            var seconds = kind == "stability" ? 600 : 460;
+            var seconds = kind == "stability" ? 1200 : 460;
+            var due = kind == "stability" && lastedS < 600 ? 600 : seconds;
             _tests!["run"] = new JsonObject
             {
                 ["id"] = 7,
@@ -130,7 +155,8 @@ internal sealed partial class FakeTuning
                 ["started_at_unix_s"] = 1762790401,
                 ["seconds"] = seconds,
                 ["lasted_s"] = lastedS,
-                ["left_s"] = piece is { } at ? (9 - at) * 18 : seconds - lastedS,
+                ["left_s"] = piece is { } at ? (9 - at) * 18 : due - lastedS,
+                ["at_most"] = piece is null && due == seconds,
                 ["phase"] = "heavy",
                 ["checks"] = 1550000000,
                 ["stopping"] = stopping,

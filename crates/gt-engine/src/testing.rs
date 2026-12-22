@@ -234,6 +234,10 @@ pub struct Fake {
     /// the sampler runs; `None` is a backend whose samples carry none, as
     /// one that cannot read them.
     pub limiter: Option<FakeLimiter>,
+    /// Whether its samples carry a power and a utilisation now, which a test
+    /// changes while the sampler runs; `None` is a backend whose samples
+    /// carry neither.
+    pub reads: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// What `close_within` answers, and a record of every call; `None` is a
     /// backend with nothing to close, as the trait's default.
     pub close: Option<FakeClose>,
@@ -359,6 +363,9 @@ impl GpuBackend for Fake {
         }
         let mut sample = TelemetrySample::empty(timestamp_ms);
         sample.limiter = self.limiter.as_ref().and_then(FakeLimiter::now);
+        if self.reads.as_ref().is_some_and(|reads| reads.load(std::sync::atomic::Ordering::SeqCst)) {
+            (sample.power_mw, sample.gpu_util_percent) = (Some(20_000), Some(3));
+        }
         if let Some(fans) = &self.fans {
             (sample.core_temp_mc, sample.temp_limit_mc) = fans.temps();
             sample.fans = fans.sample_fans();

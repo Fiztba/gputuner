@@ -26,14 +26,13 @@ public sealed class RaiseSequenceTests
     /// 12.434 A), no ceiling raised, and an override with a map and nothing in the key.
     /// </summary>
     internal static Task<OverrideSession> StartAsync(
-        Action<OverrideSession>? more = null, bool elevated = true, bool proofPassed = false, bool allow = false,
+        Action<OverrideSession>? more = null, bool elevated = true, bool proofPassed = false,
         JsonObject? state = null, UiThread? ui = null, TimeSpan? callTimeout = null) =>
         OverrideSession.StartAsync(s =>
         {
             s.Elevated = elevated;
             s.Fake.Auto = true;
             s.Fake.State(state ?? FakeOverride.Clean(proofPassed));
-            s.Fake.Allow = allow;
             s.TuningFake = Laptop();
             more?.Invoke(s);
         }, callTimeout: callTimeout, ui: ui);
@@ -111,7 +110,7 @@ public sealed class RaiseSequenceTests
     /// <summary>The override methods that change something, in the order they were asked.</summary>
     internal static List<string> Changes(OverrideSession s) => s.Fake.Asked()
         .Where(m => m is Methods.ApplyOverride or Methods.RemoveOverride or Methods.ReloadDriver or Methods.KeepOverride
-            or Methods.SetAllowUnvalidatedOverrides or Methods.ReadFirmwareImage or Methods.PutFirmwareImage
+            or Methods.ReadFirmwareImage or Methods.PutFirmwareImage
             or Methods.RemoveForeignOverride)
         .ToList();
 
@@ -257,10 +256,10 @@ public sealed class RaiseSequenceTests
         // Where Apply begins the raise's sequence, the raise's question is the only one.
         Assert.Empty(s.AboveQuestions);
 
-        // The switch, the proof (two reloads and the removal), the raise (the third), in that order.
+        // The proof (two reloads and the removal), the raise (the third), in that order.
         Assert.Equal(
             [
-                Methods.SetAllowUnvalidatedOverrides, Methods.ApplyOverride, Methods.ReloadDriver, Methods.RemoveOverride,
+                Methods.ApplyOverride, Methods.ReloadDriver, Methods.RemoveOverride,
                 Methods.ReloadDriver, Methods.ApplyOverride, Methods.ReloadDriver,
             ],
             Changes(s));
@@ -292,7 +291,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task AfterTheRaiseALimitAboveFactoryButWithinTheRaisedMaximumIsNotAskedAgain()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true);
+        await using var s = await StartAsync(proofPassed: true);
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
         await Apply(s);
@@ -310,7 +309,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task ALaterRaiseAsksWithoutTheProofAndReloadsOnce()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true);
+        await using var s = await StartAsync(proofPassed: true);
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
 
@@ -327,7 +326,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task WithNoImageTheImageIsReadFirst()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true, state: Withproof(FakeOverride.NoImage(FakeOverride.Gpu, possible: true)));
+        await using var s = await StartAsync(proofPassed: true, state: Withproof(FakeOverride.NoImage(FakeOverride.Gpu, possible: true)));
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
 
@@ -347,7 +346,7 @@ public sealed class RaiseSequenceTests
     public async Task SoftLimitsAreAskedAboutInAFewWordsWithTheServicesSentenceInTheDetailsAndAcknowledged()
     {
         const string text = "a power ceiling of 262.0 W is 1.5 times the factory maximum of 175.0 W";
-        await using var s = await StartAsync(proofPassed: true, allow: true, more: x => x.Fake.PlanWarnings.Add(("far_above_factory", text)));
+        await using var s = await StartAsync(proofPassed: true, more: x => x.Fake.PlanWarnings.Add(("far_above_factory", text)));
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
 
@@ -382,7 +381,7 @@ public sealed class RaiseSequenceTests
 
     public static TheoryData<string> Failures() =>
     [
-        Methods.ReadFirmwareImage, Methods.PlanOverride, Methods.SetAllowUnvalidatedOverrides, "proof apply", "proof reload",
+        Methods.ReadFirmwareImage, Methods.PlanOverride, "proof apply", "proof reload",
         Methods.RemoveOverride, "raise apply", "raise reload",
     ];
 
@@ -430,7 +429,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task AReloadWindowsCannotDoNowStopsTheSequenceAndNothingIsTriedAgain()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true, more: x => x.Fake.ReloadAnswer = "windows_restart_needed");
+        await using var s = await StartAsync(proofPassed: true, more: x => x.Fake.ReloadAnswer = "windows_restart_needed");
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
 
@@ -443,7 +442,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task AnAnswerThatNeverComesIsSaidAsNotKnown()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true, more: x => x.Fake.HangUpOnce.Add(Methods.ApplyOverride));
+        await using var s = await StartAsync(proofPassed: true, more: x => x.Fake.HangUpOnce.Add(Methods.ApplyOverride));
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
 
@@ -461,7 +460,7 @@ public sealed class RaiseSequenceTests
     public async Task ASecondApplyWhileTheSequenceRunsDoesNothing()
     {
         var release = new TaskCompletionSource();
-        await using var s = await StartAsync(proofPassed: true, allow: true, more: x => x.Fake.Respond = async request =>
+        await using var s = await StartAsync(proofPassed: true, more: x => x.Fake.Respond = async request =>
         {
             if (request["method"]!.GetValue<string>() == Methods.PlanOverride) await release.Task;
             return null;
@@ -510,7 +509,7 @@ public sealed class RaiseSequenceTests
     [Fact]
     public async Task TheRaiseOnTrialIsKeptFromTheTrialBarOnceTheWaitIsOver()
     {
-        await using var s = await StartAsync(proofPassed: true, allow: true, more: x => x.Fake.KeepWaitS = 120);
+        await using var s = await StartAsync(proofPassed: true, more: x => x.Fake.KeepWaitS = 120);
         await Shown(s);
         await Move(s, ControlId.PowerLimit, 250000);
         await Apply(s);

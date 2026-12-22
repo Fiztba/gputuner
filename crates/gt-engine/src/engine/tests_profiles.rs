@@ -25,7 +25,7 @@ pub(super) fn draft(name: &str, mc: i32) -> ProfileDraft {
         name: name.into(),
         gpu: Some(id()),
         values: limit_mc(mc),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     }
 }
 
@@ -36,7 +36,7 @@ pub(super) fn change_of(profile: &Profile) -> ProfileDraft {
         name: profile.name.clone(),
         gpu: None,
         values: profile.values,
-        apply_at_start: profile.apply_at_start,
+        automatic: profile.automatic,
     }
 }
 
@@ -97,7 +97,7 @@ fn a_profile_is_stored_listed_changed_and_deleted_and_every_change_is_announced(
     assert_eq!(Some(quiet.gpu_model), identity("g0", 0x10de, "1.0").pci, "the model of the GPU named");
     assert_eq!(quiet.values, limit_mc(80_000));
     assert_eq!((quiet.state, quiet.state_detail.clone()), (ProfileState::Untested, None));
-    assert!(!quiet.apply_at_start && quiet.can_apply_at_start);
+    assert!(!quiet.automatic.any() && quiet.can_apply_automatically);
     assert!(quiet.created_at_unix_s >= started && quiet.created_at_unix_s <= unix_now());
     assert_eq!(quiet.updated_at_unix_s, quiet.created_at_unix_s);
     assert_eq!(quiet.last_applied_at_unix_s, None);
@@ -245,11 +245,11 @@ fn names_the_limit_and_the_start_mark_obey_the_rules_through_the_engine() {
     // "Apply at start" moves from one profile of the model to the next,
     // and the listeners see both change in one list.
     let events = rig.engine.subscribe_events();
-    let marked = ProfileDraft { apply_at_start: true, ..change_of(&quiet) };
-    assert!(rig.engine.put_profile(&marked).unwrap().apply_at_start);
-    let cool = rig.engine.put_profile(&ProfileDraft { apply_at_start: true, ..draft("Cool", 78_000) });
-    assert!(cool.unwrap().apply_at_start);
-    let marks: Vec<bool> = rig.engine.profiles().iter().map(|p| p.apply_at_start).collect();
+    let marked = ProfileDraft { automatic: gt_core::Automatic::BOTH, ..change_of(&quiet) };
+    assert!(rig.engine.put_profile(&marked).unwrap().automatic.any());
+    let cool = rig.engine.put_profile(&ProfileDraft { automatic: gt_core::Automatic::BOTH, ..draft("Cool", 78_000) });
+    assert!(cool.unwrap().automatic.any());
+    let marks: Vec<bool> = rig.engine.profiles().iter().map(|p| p.automatic.any()).collect();
     assert_eq!(marks, [false, true]);
     let lists = profile_events(&events);
     assert_eq!(lists.len(), 2);

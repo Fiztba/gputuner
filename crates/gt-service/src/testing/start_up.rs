@@ -30,7 +30,7 @@ pub fn draft(name: &str, gpu: &str, mc: i32) -> ProfileDraft {
         name: name.to_owned(),
         gpu: Some(GpuId::new(gpu)),
         values: limit_mc(mc),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     }
 }
 
@@ -41,7 +41,7 @@ fn marked(profile: &Profile, apply_at_start: bool) -> ProfileDraft {
         name: profile.name.clone(),
         gpu: None,
         values: profile.values,
-        apply_at_start,
+        automatic: apply_at_start.into(),
     }
 }
 
@@ -58,7 +58,7 @@ pub fn kept_and_marked(dir: &Path, gpu: &str, limit: &FakeLimit) -> Profile {
     engine.keep(&id).unwrap();
     let quiet = engine.put_profile(&marked(&quiet, true)).unwrap();
     engine.revert(&id).unwrap();
-    assert_eq!((quiet.state, quiet.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((quiet.state, quiet.automatic.any()), (ProfileState::Kept, true));
     assert!(engine.shutdown_within(Duration::from_secs(5)));
     drop(engine);
     quiet

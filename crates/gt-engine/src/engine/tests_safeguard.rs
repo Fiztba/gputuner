@@ -44,7 +44,7 @@ fn incident(machine: &Machine) -> TuningIncident {
 /// next start of Windows nothing is applied at start.
 fn set_aside(machine: &mut Machine, raised: &Profile, seen: &str) {
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
     let why = after.state_detail.expect("a reason");
     assert!(why.starts_with(SET_ASIDE_PROFILE) && why.contains(seen), "{why}");
     let incident = incident(machine);
@@ -181,7 +181,7 @@ fn the_boot_guard_sets_aside_a_raised_start_up_apply_found_unsettled_at_a_later_
     assert_eq!(machine.limit.writes(), writes);
     assert_eq!(machine.start_record(), None, "the record is cleared");
     let after = machine.profile(&raised.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Suspect, false));
     assert_eq!(incident(&machine).kind, IncidentKind::SetAside);
 }
 
@@ -275,7 +275,7 @@ fn nothing_of_this_touches_an_apply_at_or_below_the_factory_maximum() {
     assert_eq!(incident(&machine).kind, IncidentKind::Dropped);
     assert_eq!(machine.limit.current(), Some(160_000), "nothing was written");
     let after = machine.profile(&within.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Kept, true));
     // Applied at start with `tune`, and left at the start after a crash as
     // milestone 2 leaves it: lost, the profile kept and marked.
     machine.service_start(FRIDAY, 200_000);
@@ -288,5 +288,5 @@ fn nothing_of_this_touches_an_apply_at_or_below_the_factory_maximum() {
     assert!(!has(&lines, "safeguard"), "{lines:?}");
     assert_eq!(incident(&machine).kind, IncidentKind::Lost);
     let after = machine.profile(&within.id);
-    assert_eq!((after.state, after.apply_at_start), (ProfileState::Kept, true));
+    assert_eq!((after.state, after.automatic.any()), (ProfileState::Kept, true));
 }

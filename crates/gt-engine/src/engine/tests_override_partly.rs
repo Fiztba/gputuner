@@ -56,7 +56,6 @@ fn two_on_trial(tag: &str) -> Machine {
     machine.proof_on_trial();
     machine.engine().remove_override(&id(), WHO).unwrap();
     machine.boot(WEDNESDAY, 175_000);
-    machine.switch(true);
     let state = machine.apply(&two_ceilings()).unwrap();
     let names: Vec<String> = state.own.unwrap().values.iter().map(|v| v.name.clone()).collect();
     assert_eq!(names, ["romOverride00", "romOverride01"]);

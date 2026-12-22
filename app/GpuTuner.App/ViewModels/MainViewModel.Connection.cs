@@ -307,6 +307,7 @@ public sealed partial class MainViewModel
         PowerCard.ApplyEvent(sample);
         BudgetCard.ObserveSystem(sample);
         TestsCard.ObserveSystem(sample);
+        TuningCard.ObserveSystem(sample);
     }
 
     /// <summary>A pushed GPU sample, for the GPU it names.</summary>

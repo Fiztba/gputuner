@@ -225,11 +225,6 @@ internal sealed partial class FakeOverride
                 blockers.Add(new JsonObject { ["id"] = "proof_needed", ["text"] = "no proof has passed on this GPU model, firmware version and driver yet" });
             }
 
-            if (!_allow)
-            {
-                blockers.Add(new JsonObject { ["id"] = "unvalidated_not_allowed", ["text"] = "raising a ceiling needs \"allow unvalidated overrides\" switched on for this machine" });
-            }
-
             foreach (var (id, text) in PlanWarnings)
             {
                 var ok = acknowledged.Contains(id);

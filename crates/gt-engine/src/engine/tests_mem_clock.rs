@@ -189,14 +189,14 @@ fn a_profile_holds_it_on_trial_kept_and_dropped_and_is_not_applied_at_start_unte
     let rig = mem_rig("mem-profile");
     let fast = rig.save("Fast", mem(150_000));
     assert_eq!(fast.values, mem(150_000));
-    assert_eq!((fast.state, fast.can_apply_at_start), (ProfileState::Untested, false));
+    assert_eq!((fast.state, fast.can_apply_automatically), (ProfileState::Untested, false));
     // Checked the way an apply checks it.
     let draft = |values: TuningValues, apply_at_start: bool| ProfileDraft {
         id: None,
         name: "Other".into(),
         gpu: Some(id()),
         values,
-        apply_at_start,
+        automatic: apply_at_start.into(),
     };
     let error = rig.engine.put_profile(&draft(mem(150_500), false)).unwrap_err();
     assert!(matches!(error, ProfileError::OutOfRange(_)), "{error:?}");
@@ -221,7 +221,7 @@ fn a_profile_holds_it_on_trial_kept_and_dropped_and_is_not_applied_at_start_unte
         name: kept.name.clone(),
         gpu: None,
         values: kept.values.clone(),
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     let error = rig.engine.put_profile(&marked).unwrap_err();
     assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");

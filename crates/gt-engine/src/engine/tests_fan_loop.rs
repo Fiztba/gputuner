@@ -357,7 +357,7 @@ fn a_kept_profile_with_a_fan_setting_is_applied_at_start_and_its_loop_runs() {
         name: kept.name.clone(),
         gpu: None,
         values: kept.values,
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     first.engine.put_profile(&marked).unwrap();
     first.engine.revert(&id()).unwrap();

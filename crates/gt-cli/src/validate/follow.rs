@@ -40,6 +40,8 @@ pub(crate) trait Load {
     fn stop(&mut self);
     /// Tells it that the settings its next piece measures are in force.
     fn go(&mut self);
+    /// Tells it that it has run long enough: it ends as if its time were up.
+    fn finish(&mut self);
 }
 
 /// What the command needs from the world. Tests give their own.
@@ -177,7 +179,9 @@ pub(crate) fn test(
     let seconds = begun["seconds"].as_u64().and_then(|s| u32::try_from(s).ok()).ok_or_else(unreadable)?;
     world.note(&match kind {
         TestKind::Stability => format!(
-            "the test runs for {}. The GPU draws full power meanwhile. Ctrl+C stops it",
+            "the test runs for {}, and on until the heat has settled, at most {}. The GPU draws \
+             full power meanwhile. Ctrl+C stops it",
+            lasted_words(kind.least_seconds()),
             lasted_words(seconds)
         ),
         TestKind::Comparison => "the GPU warms up at full power until its speed holds still, at \
@@ -231,6 +235,7 @@ fn listen(
     heard: &mut Heard,
 ) -> Result<Ended, CliError> {
     let mut stopping = false;
+    let mut finishing = false;
     let mut said_s = 0;
     let mut failed = None;
     loop {
@@ -283,8 +288,12 @@ fn listen(
                     let done = lasted_words(u32::try_from(said_s).unwrap_or(u32::MAX));
                     match kind {
                         TestKind::Stability => {
-                            let whole = lasted_words(kind.seconds());
-                            world.note(&format!("{done} of {whole}, no errors"));
+                            let least = kind.least_seconds();
+                            world.note(&if said_s <= u64::from(least) {
+                                format!("{done} of {}, no errors", lasted_words(least))
+                            } else {
+                                format!("{done}, no errors, until the heat has settled")
+                            });
                         }
                         TestKind::Comparison if line["phase"] == "warm-up" => {
                             world.note(&format!("{done}, still warming up"));
@@ -301,16 +310,22 @@ fn listen(
                     "checks": heard.checks,
                     "memory_bytes": heard.memory_bytes,
                 });
-                let stop = match source.call(Method::ReportTest, report) {
-                    Ok(reply) => reply["stop"].as_bool().unwrap_or(false),
+                let (stop, enough) = match source.call(Method::ReportTest, report) {
+                    Ok(reply) => {
+                        let says = |what: &str| reply[what].as_bool().unwrap_or(false);
+                        (says("stop"), says("enough"))
+                    }
                     Err(error) => {
                         failed = Some(error);
-                        true
+                        (true, false)
                     }
                 };
                 if stop && !stopping {
                     load.stop();
                     stopping = true;
+                } else if enough && !stopping && !finishing {
+                    load.finish();
+                    finishing = true;
                 }
             }
             _ => {}

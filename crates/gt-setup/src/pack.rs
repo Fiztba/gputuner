@@ -2,9 +2,10 @@
 //! the developer's machine. The folder must hold nothing but the programs
 //! and the window's libraries: the service, the command line and the remove
 //! program every build holds, the window it may hold, and with the window
-//! all five of its
-//! libraries or none. Anything else in the folder, a sub-folder included,
-//! is refused, so that what is packed is exactly what was put there.
+//! all five of its libraries, without which it does not start (its publish
+//! leaves them out when nothing changed since the last one). Anything else
+//! in the folder, a sub-folder included, is refused, so that what is packed
+//! is exactly what was put there.
 //!
 //! It does not need to resist a hostile folder: it runs on the developer's
 //! machine, with the developer's rights.
@@ -30,8 +31,8 @@ pub struct Packed {
 /// The files of the build in `folder`, by their payload names, in a fixed
 /// order: the programs, then the libraries. Refuses a name that is not a
 /// program or a library of the window, a build without the four programs
-/// every build holds, libraries without a window and a partial set of
-/// libraries.
+/// every build holds, libraries without a window, and a window without all
+/// of them.
 pub fn build_files(folder: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {
     let listing = std::fs::read_dir(folder)
         .map_err(|e| format!("The folder {} could not be listed: {e}.", folder.display()))?;
@@ -57,6 +58,14 @@ pub fn build_files(folder: &Path) -> Result<Vec<(&'static str, PathBuf)>, String
     }
     let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
     judge_names(&names).map_err(|why| format!("The folder {} is refused: {why}", folder.display()))?;
+    let library = |name: &str| gt_platform::WINDOW_LIBRARY_NAMES.contains(&name);
+    if names.contains(&gt_platform::WINDOW_EXE_NAME) && !names.iter().any(|name| library(name)) {
+        return Err(format!(
+            "The folder {} is refused: it holds the window without its libraries. Publish the \
+             window afresh (delete app/GpuTuner.App/bin and obj first) and copy them too.",
+            folder.display()
+        ));
+    }
     // The programs in their constant order, then the libraries.
     let order = |name: &str| {
         crate::payload::PROGRAM_NAMES

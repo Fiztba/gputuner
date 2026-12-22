@@ -2647,10 +2647,9 @@ check, keep and removal as before, in one sequence instead of on a page of its o
 3. *"Put back" returns the limits only,* at once and without a reload. The raised
    maximums stay, held at factory by the service as before, until "Remove the raise..."
    under Details takes them out, which reloads the driver.
-4. *The question is the consent.* Confirming the first raise switches "allow unvalidated
-   overrides" on for the machine. The switch stays under Details, where it can be
-   switched off. The sequence switches it only when the plan names it as standing in
-   the way.
+4. *The question is the consent.* (Until slice E of milestone 3, 2026-12-22, confirming
+   the first raise also switched "allow unvalidated overrides" on for the machine. That
+   switch is gone.)
 
 *The sequence,* begun by Apply when a moved slider stands above the maximum in force and
 the window holds the `override` level:
@@ -3494,7 +3493,7 @@ millisecond after the one before it. A counter that has no instance for the adap
 as `null`, never as zero.
 
 Enforced since "The idle GPU" (below) was built: the sampler asks that rule before every
-poll of a GPU. What is still owed is the measurement on a laptop in hybrid graphics
+poll of a GPU. The measurement on a laptop ("Slice 2" in milestone 4) came on 2026-12-22; until then it was owed in hybrid graphics
 mode. (Until 2026-12-02 this paragraph still said "not yet enforced".)
 
 ### The idle GPU
@@ -3502,7 +3501,8 @@ mode. (Until 2026-12-02 this paragraph still said "not yet enforced".)
 **Designed 2026-11-27; the owner answered both choices the same day, each as recommended:
 an open window is no reason to keep reading an unused GPU (choice 1 a), and the first
 build is the careful one (choice 2 a). Built the same day against fakes; see "As built"
-at the end of this section. Nothing of it has been seen on a laptop in hybrid mode.**
+at the end of this section. Seen on a laptop in hybrid mode on 2026-12-22, and its rule for a GPU with something of
+this app's on it replaced the same day: "Slice 2, the GPU's sleep" in milestone 4.**
 On a laptop with hybrid graphics the
 screen is driven by the processor's own graphics, and Windows switches the discrete GPU
 off while nothing uses it. That is where such a laptop's battery life comes from. As
@@ -5877,6 +5877,9 @@ service starts, once per boot session at most, and only if all of this holds:
   apply may have brought the machine down: nothing is applied, the profile becomes
   `suspect`, and the user has to apply and keep it again by hand.
 
+(Since 2026-12-22 there is a mark for mains and one for the battery, and a profile the guard tripped
+on loses its marks: "Milestone 4: a profile for each power source".)
+
 At most one profile per GPU model is marked "apply at start", and the mark is refused on
 a profile whose values are not all of the safe kind. A stop request or a Windows shutdown
 that arrives inside the two minutes settles the record as "stopped", so an ordinary
@@ -7201,11 +7204,14 @@ when it is `kept` and its newest stability test is passed. The boot guard and th
 minutes hold for it as for any other. After a change of the driver or the firmware the
 result no longer counts (the owner, 2026-12-21): the profile is not applied at start, the
 service says why, and a new test brings it back. The values can still be applied by hand.
+**(Changed by the owner later that day and built: it is applied at start and the app warns. "Slice
+E, the heat and the raised limits", 5.)**
 
 **The raised ceiling.** Once the soak exists, "allow unvalidated overrides" goes and the
 rule under "Bounds" takes its place: a ceiling more than 10 % of the factory maximum above
 the highest one at which the soak passed asks for an acknowledgement. The owner is asked
-again before that slice, since it changes what the override does today.
+again before that slice, since it changes what the override does today. **(Asked on 2026-12-21, and
+built otherwise: there is no soak and no such rule. "Slice E, the heat and the raised limits".)**
 
 **Frame times** of games are not part of these tests: the load measures itself. They come
 with the overlay, whose fallback needs them.
@@ -7221,7 +7227,8 @@ with the overlay, whose fallback needs them.
   command line (`gputuner test`).
 - C: the window's page, as renderings first.
 - D: the comparison, and the picture among the kinds of work.
-- E: the soak, and the raised ceiling's rule.
+- E: the soak, and the raised ceiling's rule. (Designed anew on 2026-12-21: "Slice E, the heat
+  and the raised limits" below.)
 
 *Slice B as built (2026-12-21), against fakes; its first real runs are below.* 3,199
 Rust tests in the ordinary and in the optimised build, 359 of the window's client and 931 of
@@ -7244,7 +7251,8 @@ the window.
   they are stored and the mark goes, with the reason in `state_detail`; until now such a
   profile could not be marked at all.
 - *At start* the driver's and the firmware's versions have to be those of the test. Where one
-  is not known, then or now, the test does not count. The refusal is an incident.
+  is not known, then or now, the test does not count. The refusal is an incident. (Until slice E:
+  the profile is applied, and the log says so.)
 - *Command line:* `gputuner test`, `test stability [--gpu <id>] [--yes]` (without `--yes` it
   says what it does and sends nothing) and `test cancel`. `gputuner profile` has a line for the
   result. Only a pass ends with 0.
@@ -7301,7 +7309,8 @@ window's. Renderings: `local/shots/p67/`.
   a test that something ended. It stands until the next test, until something is applied, or for a
   day. Details keep the result.
 - *A pass on another driver or firmware* reads "Test again" with the reason, by the service's
-  rule: a version that is not known does not count.
+  rule: a version that is not known does not count. (Until slice E: it reads "Passed", in the look
+  that asks for attention.)
 - *The result shown* is the profile's own when the profile is all that is applied, else the stored
   one of exactly these values.
 - *Profiles:* one line in the row of a profile that changes clocks and is not started with
@@ -7496,8 +7505,151 @@ both builds, 363 of the client and 999 of the window.
 
 *Packed (2026-12-21 22:59 local): `local/setup-p71/GPUTuner-Setup.exe`*, 58,404,308 bytes, SHA-256
 `f4fe00e1845cd076ebee9113063376b92c453aad0d8be2adb526ac2f7260da68`, ten files, its image verified by
-the ten tests of `gt-setup`. The load is that of `setup-p70`, byte for byte. Not yet installed: a
-comparison started from the window has not been run.
+the ten tests of `gt-setup`. The load is that of `setup-p70`, byte for byte. Installed by the owner at
+23:03 ("It worked"). At 23:08 a stability test of +30 MHz applied by hand was running in it; the newest
+comparison was still that of 21:30, so a comparison started from the window has not been seen yet.
+
+*The first failure on hardware (2026-12-21, 23:15), found by that test.* After 8 min 37 s Windows reset
+the graphics driver (`nvlddmkm`, events 14 and 153: "Reset TDR", "Restarting TDR"), the only time since
+the 20th. The service said so in its words: "what was applied was lost after 8 min 37 s: the V/F curve
+reads other offsets at 126 points [...] the driver was reset or another program changed it", and
+nothing is applied since. The same +30 MHz had passed ten minutes three hours before, so ten minutes do
+not catch everything, as was said under "Not established". Two faults of this app showed, both corrected
+in slice E's build:
+
+- *The profile "Test +30" still said that it had passed.* The values had been applied by hand, so the
+  failure was nobody's. **A result is of the values:** every profile of the GPU's model that holds
+  exactly the values under test gets it, however they were applied. A failure takes the start mark of
+  each.
+- *The running service no longer read the GPU's power, use and limiter.* NVML answered every such query
+  with "unknown error" (999), still so an hour later; a program started then read all of it. No display
+  adapter goes away in such a reset, so the watch over them saw nothing. The next test would have had
+  nothing to judge itself by. **When nothing was read of a GPU for ten seconds that was read before**
+  (power, use and limiter all gone, a GPU left alone apart), the service closes the engine, unless an
+  operation is under way, and runs discovery at once, which opens the vendor's libraries anew: the way
+  it goes when an adapter comes back. Not again within five minutes, and never for a GPU that did not
+  give these readings before. Whether the libraries answer again within the same process after such a
+  reset was not established then; they do (01:03 on the 22nd, below).
+
+*Slice E, the heat and the raised limits: designed on 2026-12-21, its choices answered by the owner the
+same day; agreed ("Yes, build it") and built by 2026-12-22, against fakes. As built, below the design.*
+
+**What was measured first** (`local/analysis/soak/`, from the service's samples of the two stability
+tests and the comparison of that day; development laptop without its liquid cooler). The plan was a
+third test of 15 minutes at a steady full load. What it would add, by those runs:
+
+| | Core | Hotspot | Power |
+|---|---|---|---|
+| Stability test, minutes 7 and 8 | 84.6 to 84.8 °C | 97.0 to 97.6 °C | 127 W |
+| Stability test, minutes 9 and 10 | 84.3 to 84.6 °C | 97.3 to 97.6 °C | 125 to 128 W |
+| Steady full load, once settled | 86.1 °C | 97.1 °C | 139 W |
+
+- *The stability test is hot already.* Two minutes against the two before differ by less than 1 °C from
+  minute 8 on in both runs, and the last three minutes run within 2 °C of a steady full load, the
+  hotspot as hot as there. A test of its own would repeat them.
+- *Ten minutes are not enough everywhere.* A large air cooler or a water loop takes longer to warm up
+  than a laptop. There the test would end before the GPU is hot.
+- *A pass says something of the power that was drawn, not of the ceiling that was set.* At a ceiling
+  of 250 W this laptop, held by its temperature at 140 W, would pass and have shown nothing of 250 W.
+  And the window always writes the same ceiling, 1.5 times the factory maximum, whatever value is
+  asked for. So "10 % above the highest ceiling that passed" would be asked at every first raise and
+  mean nothing.
+
+**The design, as recommended.**
+
+1. *No third test: the stability test goes on until the heat has settled.* Ten minutes at least, as
+   now. It ends when the core, the hotspot and the memory, each over the last two minutes, are less
+   than 1 °C above the two minutes before; at most after 20 minutes. On the development laptop that is
+   10 minutes. A GPU that still got warmer after 20 has passed all the same, and Details say so.
+2. *It says what the end was like:* in Details the power, the temperatures and what limited the GPU
+   over the last two minutes. Two things stand on the card, in one line each, since a pass alone would
+   say too much: that the battery had to help, and that a raised power limit was not reached ("Held at
+   140 W by the temperature limit"). Neither is a failure: every answer was right.
+   (The plan had the battery's help as a failure. The drain guard and the power budget act on it now.)
+3. *"Allow unvalidated overrides" goes,* in the service, the command line and the window's Details. The
+   question before a raise is the consent, as it is in the window today; the command line keeps its
+   acknowledgements by name.
+4. *A profile above a factory maximum starts with Windows only once it has passed the stability test,*
+   as one that changes clocks. Today it only has to be kept and marked by an administrator, which it
+   still has to be. The boot guard and the safeguard stay as they are.
+5. *A new driver or firmware does not take a pass away; the app warns.* The owner, asked about raised
+   limits (2026-12-21): "I think needing to revalidate upon a driver update should be optional. It's fine
+   to warn the user when this hasn't been done though." This changes what was decided earlier that day
+   ("At start", above), for profiles that change clocks as well. The profile is applied at start as
+   before the update, under the boot guard, and the service logs that its pass is of another driver. The
+   Stability card says "Passed" in the look that asks for attention, with "On an older graphics driver"
+   (or "firmware"), and the profile's row says the same. Nothing is asked and nothing is switched off;
+   a new test takes the warning away. That there is no setting for it is the lead's reading of
+   "optional".
+6. *Results from before count on.* The load changes, not what a pass says.
+
+**The owner's choices.** The heat: "Part of stability (Recommended)", over a test of its own. Raised
+limits: none of the three offered (the passed test, the plan's question at 10 %, neither), but the word
+under 5. It is read as the passed test, once, without the tie to the driver. Live, the slice needs one
+stability test, and none at a raised limit unless the owner asks for one.
+
+**As built (2026-12-22), against fakes.** 3,242 Rust tests in the ordinary and in the optimised build,
+361 of the window's client and 1,006 of the window. Renderings: `local/shots/p72/`.
+
+- *How the test goes on.* The service averages the core, the hotspot and the memory over two minutes,
+  two cycles of the load (`validation/heat.rs`), and answers `report_test` with `enough` once ten
+  minutes are over and none of them lies 1 °C or more above the two minutes before; a GPU without a
+  temperature is done after ten minutes. The client passes that on to its load (`enough` on its
+  standard input), which ends as if its time were up. The load's own plan is 20 minutes long.
+- *What the window shows of it:* the time left counts ten minutes down, then says "Up to 9 min left",
+  with "Waiting for the heat to settle" under the card's name. `at_most` in the state says which.
+- *The end* is `figures.ending`, for a pass only: whether the heat had settled, the power under the full
+  load and what held it there for most of the time (the temperature or the power), the power limit when
+  it lies above the factory maximum, the three temperatures, and whether the battery gave power, on
+  mains, in more than a tenth of the test.
+- *On the card,* in a line each: "Held at 140 W by the temperature limit, so 225 W was not tested." where
+  the full load drew less than nine tenths of the raised limit, and "The battery had to help the power
+  adapter."
+- *The switch is gone:* the setting, `set_allow_unvalidated_overrides`, `gputuner override
+  allow-unvalidated`, the plan's blocker `unvalidated_not_allowed` and the box under Details. A settings
+  file that still holds it is read. The proof is all that a first raise still needs.
+- *A raised limit's start mark* is refused without a pass, and one from before the rule waits for it. The
+  profile's row says "Start with Windows needs a passed stability test", and only to somebody who has
+  the rights to mark it.
+- *Another driver or firmware:* "On an older graphics driver", or "On another" when the pass is of a
+  newer one; the row of a profile that is started with Windows says "Tested on an older graphics
+  driver". Start is no longer the page's primary button then.
+
+*Packed (2026-12-22 00:11 local): `local/setup-p72/GPUTuner-Setup.exe`*, 58,399,188 bytes, SHA-256
+`cf868288a03c596ad9b3c5b97d0e040c9a36f2bf8dbf3d54a8b21006b63cc481`, ten files, its image verified by
+the ten tests of `gt-setup`. Installed by the owner on 2026-12-22 at 00:30, the window open again a
+second later. With the new process the service reads the GPU's power, use and limiter again and the V/F
+curve can be written: the fault after the reset lay in the old process alone. Neither correction after
+the first failure has run on hardware yet.
+
+*Slice E's stability test on hardware (2026-12-22, 00:37 to 00:47; the owner: "Yes, start it")*, at the
+GPU's own settings, on mains, without the liquid cooler. **It passed and ended after ten minutes**, the
+heat having settled: worked out again from the service's 600 samples (`local/analysis/soak/p72/`), the
+last two minutes lay 0.24 °C (core) and 0.21 °C (hotspot) above the two before. By the same rule it had
+settled from minute 7 on, though at minute 8 it was 0.98 °C, close to the bound. The end as it was
+stored agrees with the samples: 138 W under the full load, held there by the temperature in all of its
+readings, 85.9 °C and 98.5 °C at the hotspot, no help of the battery. 128 W on average and 151 W at
+most, 92 and 108 °C at most, 710 to 940 mV. The driver was not reset. Not seen: a test that goes on past
+ten minutes, a raised limit that is not reached, a pass on an older driver.
+
+*A second driver reset under a test (2026-12-22, 01:03; the owner: "Yes, test it"), and both corrections
+seen on hardware* (`local/analysis/soak/p72-tune/`). The profile "Test +30" was applied and tested from
+00:55. At 01:03:45 Windows reset the driver again, the same five events as at 23:15; the load said "device
+reset, 0x887A0007" and the service "the GPU stopped answering after 8 min 31 s [...] What was applied was
+put back". By then +30 MHz had passed once and failed twice, and the GPU's own settings had passed both
+times: the tune is not stable on this laptop.
+
+- *The profile is `failed`*, no longer "passed", and cannot be marked to start with Windows.
+- *The readings came back by themselves.* Two seconds after the reset power, use and limiter were gone,
+  as the evening before. At 01:03:56, nine seconds after it, the new engine's first sample had all three.
+  **NVML does answer again within the same process once it was closed and opened,** which was open until
+  now. The process of the service was the same before and after. Nothing is applied, the raised ceilings
+  are in force, and the V/F curve can be written.
+- *What it costs:* the history of the readings begins anew with the new engine, as after an adapter's
+  return, so the samples before the reset were gone when they were to be looked at.
+- *Beside it* a script of another project ran on the laptop from 00:53. The load checked as many answers
+  a second as in the +30 MHz run that passed (7.01 against 7.02 million) and had as much memory, so it
+  took no share of the GPU that shows; whether it touched the GPU just then is not known.
 
 *Decided by the owner (2026-12-21), each as recommended:* the test runs unseen, with its
 progress in the window; it has to run 10 minutes without an error to count; and a tested
@@ -7583,6 +7735,294 @@ by the ten tests of `gt-setup`. The Rust programs are built by Rust 1.100.1; the
 that of `setup-p64`. The window and its libraries are the files of `setup-p64`. The load is not
 in it. The new command line and the installed one were asked for the same six reports of the
 real machine, one of them read directly from the driver: no line differed. Not installed yet.
+
+## Milestone 4: a profile for each power source
+
+**Designed on 2026-12-22 (the owner: "Yes, design it"); slice 1 agreed ("Yes, build it") and built the
+same day, against fakes. As built, below the design.** Drawing: `local/shots/p73-draft/profiles.png`.
+
+**What it is for.** A tune that is right at the desk is the wrong one on battery. Today a profile
+starts with Windows or does not, whatever feeds the machine, and stays until somebody changes it.
+
+**What was looked at first,** on the development laptop:
+
+- *How often the source changes.* Windows' own record (Kernel-Power, event 105) has 16 unpluggings
+  between 2026-11-23 and 2026-12-15. Three were over within ten seconds (1, 1 and 5 s): a plug that is
+  touched, not a machine that goes on battery.
+- *What an applied tune costs there.* By "The idle GPU" anything of this app's on a GPU keeps it
+  awake. The laptop runs in hybrid mode now; its unused discrete GPU, kept awake for the raised
+  ceiling alone, draws 4 to 6 W and Windows holds its device on (D0). On battery that is the largest
+  thing this app does, whichever profile is applied.
+
+**The design, as recommended.**
+
+1. *Two marks in place of one.* "Start with Windows" becomes "Apply automatically", with a switch for
+   "Plugged in" and one for "On battery". At most one profile of a GPU's model has each; one profile may
+   have both. A machine without a battery keeps its one switch, "Start with Windows". A mark of today
+   counts as both, so nothing changes until the user changes it.
+2. *When.* At the start of the service, once in a run of Windows as today, for the source of that
+   moment; and when the source has changed and stayed so for **ten seconds**. A source that cannot be
+   told changes nothing, and counts as mains at a start.
+3. *What.* The profile marked for the new source takes the place of what is applied. Where none is
+   marked, a profile that was applied automatically is put back, so that the GPU runs on its own
+   settings. (As built: a profile that is marked for the other source alone, however it was applied.)
+   *A tune applied by hand* makes way for a marked profile like any other, and stays where
+   none is marked for the new source (the owner's choice, below).
+4. *Which profiles.* As for today's mark: kept, and past the stability test where it changes clocks or
+   raises a limit; a raised limit is marked by an administrator and applied only while the ceiling is in
+   force. The test runs on mains only and counts for both.
+5. *The boot guard covers each automatic apply:* its record is written before and settled two minutes
+   after. A machine that goes down inside them finds nothing applied at the next start, the profile
+   `suspect` and its marks gone. A profile whose values were dropped (a driver reset) is not applied
+   automatically again in that run of Windows, only by hand.
+6. *It waits* while a test, a calibration, a reload of the driver or another change is under way (a
+   stability test ends by itself on battery), and while the GPU is left alone: a GPU that sleeps is not
+   woken for settings it does not use. When the source has changed back meanwhile, nothing is done.
+7. *What is said.* Success: one line in the log, and on Overview where the profile came from, "plugged
+   in" or "on battery". An apply that was refused is an incident, as at a start.
+8. *On the wire* a profile holds `automatic` with `mains` and `battery` in place of `apply_at_start`;
+   the command line gets `gputuner profile automatic <name> plugged-in|battery|both|off`, and `at-start
+   on|off` stays as `both` and `off`.
+
+*Not part of it:* the CPU's limits and the adapter budget. They belong to no profile, and both act on
+mains only already.
+
+**Slices.** (1) The marks, the switching and the page, against fakes; live, the plug pulled and put back
+by the owner. (2) The GPU's sleep on battery, below, as the owner chooses.
+
+**The GPU's sleep.** The careful rule of 2026-11-27 was choice 2 (a) of "The idle GPU": whatever this app
+has on a GPU keeps it awake. With it, only "nothing marked for battery" lets the GPU sleep, and not even
+that where a ceiling is raised. The other way: on battery a GPU that nothing uses rests although
+something of this app's is on it, and the watch and the hold look at it in the pass in which it wakes.
+It rests on what the driver does with a limit, an offset and a raised ceiling across the GPU's sleep,
+which is not known and can be tried now that the laptop runs in hybrid mode.
+
+**The owner's choices (2026-12-22), each as recommended.** A tune applied by hand: "Power source
+decides", over a switching that pauses while it is on. The GPU's sleep: "Yes, after a trial", over
+keeping it awake; so slice 2 begins with a trial on the development laptop, and is built if the settings
+survive the sleep.
+
+**Slice 1 as built (2026-12-22), against fakes.** 3,255 Rust tests in the ordinary and in the optimised
+build, 361 of the window's client and 1,016 of the window. Renderings: `local/shots/p73/`.
+
+- *The marks* are `Profile.automatic`, `{ mains, battery }`, in the file, on the wire and in a draft.
+  `apply_at_start` is still read, as both. `can_apply_at_start` is now `can_apply_automatically`. In the code
+  what feeds the machine is the *supply* (`gt_core::Supply`).
+- *The switching* is `profiles/switching.rs`. The service's sampler reads the supply once a second; the ten
+  seconds are counted on the clock that stands still while the machine sleeps, and a reading that cannot
+  tell counts for neither. The watch's thread hands the samples on (`applied/supply.rs`), and the change
+  passes through the gate for changes to hardware.
+- *What is applied is put back first, then the profile is applied,* in one operation. An apply on top of
+  another keeps the controls the new profile does not name, which is right when somebody asks for it and
+  wrong here: the profile is to be all there is.
+- *A marked profile that cannot be applied* (not in force: a ceiling; lost before) is an incident,
+  `switch_refused`; a profile meant for the other source alone goes all the same.
+- *The same guarded apply* serves the start and the switching (`apply_watched`). Each apply has two minutes
+  of its own: until now the count went on when one took another's place.
+- *A tripped boot guard takes the marks* of its profile, also at a start. Until now they stayed and counted
+  again once it was kept again. The user marks it again.
+- *Lost under way:* a profile whose values were gone while they were watched is not applied by itself again
+  in that run of the service, until it is applied by hand. A sleep of the machine and a restart of the
+  adapter in between do not count: they take every setting with them.
+- *Where it came from:* `plugged_in` and `on_battery` beside `start_up`.
+- *Command line:* `gputuner profile automatic <name> plugged-in|battery|both|off`; `at-start on|off` is the
+  same as `both` and `off`. The listing says "applied automatically: plugged in".
+- *The window* shows two switches where Windows reports a battery, else one, which sets both marks.
+- *Not tried on hardware:* all of it. A change while the GPU sleeps waits until something uses it, which
+  with a profile for the battery is what slice 2 is about.
+
+*Packed (2026-12-22 02:06 local): `local/setup-p73/GPUTuner-Setup.exe`*, 58,430,932 bytes, SHA-256
+`66cf064a4f34530dcbf5f6941dd00cda95d7e9f503fe3a35403e1cffeeb17fe5`, ten files, its image verified by
+the ten tests of `gt-setup`. Installed by the owner on 2026-12-22 at 10:02.
+
+**The first unplug (2026-12-22, 10:04 to 10:12 local).** Two profiles for the trial, each kept and marked:
+a power limit of 120 W for mains, applied beforehand, and one of 100 W for the battery. The owner unplugged
+the laptop for seven and a half minutes. `local/analysis/switching/p73/watch-first-unplug.txt`.
+
+- *The switching did what it was built to do:* twelve seconds after the unplug the battery's profile was
+  applied, "on battery".
+- *It did not last.* The 120 W were gone within five seconds of the unplug, before the switch, and the
+  100 W within three seconds of being applied. Each time the `total_board_power` policy held no limit of
+  its own any more, which the control shows as the raised maximum, 262 W. The service said "dropped: the
+  driver was reset or another program changed it", which was not so.
+- *Back on mains* the rule for a profile lost under way then refused the 120 W (`switch_refused`), although
+  nothing had gone wrong with it.
+
+**What the driver does when the power source changes (measured 2026-12-22, two more unplugs, the owner
+agreeing to each test beforehand).** Lowered values only, put back afterwards: core -15 MHz, memory -50 MHz,
+85 C, 185 A, 12 A, and power limits of 100 W and 30 W on battery. Read ten times a second by `supply_watch`,
+an example of `gt-gpu-nvidia` that only reads (`probe2.txt`, `probe3.txt`, `trial2.txt` and `trial3.txt` in
+`local/analysis/switching/p73/`).
+
+- *The temperature limit, both current limits, the memory clock offset and the V/F curve stay* through an
+  unplug and a plug-in. So does the platform power budget: the controller's packet did not change at all.
+- *The power limit goes each time,* within a tenth of a second of the moment Windows reports the change.
+  The policy then holds none.
+- *On battery it goes now and again:* three to five times in the first twenty seconds, then with seconds to
+  minutes between. The limit in force there was the driver's own, 25 to 49 W. In between a limit holds: with 30 W
+  written the driver enforced 30 W. (The guess written here first, that nothing can stay on battery, was
+  wrong.)
+- *Under load on battery* (a program of the owner's used the GPU) the driver gave power and its software
+  thermal slowdown as the reasons, and no hardware brake.
+
+**Found on the way: the memory clock offset takes the V/F curve away.** NVML's set call for it leaves every
+point of the curve at 0, within a second, also when it writes the value that is there. The other way round
+nothing happens. An apply writes the curve before the memory clock, so every tune with both lost its core
+part, and five seconds later the watch dropped it. No test had seen it, because the first live write of the
+memory clock was this one, and each control is read back right after its own write.
+
+**The two rules, as built (p74).**
+
+- *The memory clock offset's write keeps the curve* (`backend/vf.rs`, `keeping_the_curve`). Where the curve
+  holds an offset, the backend looks at it every 20 ms after the set call, for a second at most, and
+  writes the same offsets again once they are gone. A curve that cannot be written again fails the write, and
+  the apply is put back as for any failure.
+- *A power limit the driver let go of is written again* (`tuning/sharing.rs`): when it reads higher than it
+  was applied, nothing else reads otherwise, and the machine runs on battery or the source changed within the
+  last 30 seconds. It is written at the watch's look, every five seconds; nothing in the journal changes, and
+  the log says it once for each change of the source. Anything else is a loss, as before.
+- *The source is asked for five times a second* in the watch, so that a plug that is only touched is
+  seen. A loss with no such reason is looked at for one second longer, since the driver is a little ahead
+  of Windows.
+- *A limit above the factory maximum* is left while the machine runs on battery and written again on mains,
+  the controller's target first. Until now an unplug would have set it aside, its profile `suspect` and its
+  marks gone. **One case still does:** the GPU drew more than the factory maximum within the ten seconds before
+  the machine went on battery. Then the raise may have made the adapter cut out, as the CPU and the GPU
+  together did on 2026-11-25.
+- *The two minutes of an automatic apply* do not fail on a limit that is let go of at that moment.
+- *The hold* of a raised ceiling writes as before and logs it once for each change of the source.
+
+*Packed (2026-12-22 12:06 local): `local/setup-p74/GPUTuner-Setup.exe`*, 58,447,528 bytes, SHA-256
+`d68f22dbbc03859c79bfffb1621251f1496afd57e4f9e6d73059b7035584ff11`, ten files, its image verified by the ten
+tests of `gt-setup`. 3,269 Rust tests in the ordinary and in the optimised build; the window is byte for
+byte that of p73. Installed by the owner the same day at 12:11. A first package made at 12:02 had
+the window without its libraries, because a publish with nothing new to publish leaves them out; it was
+deleted, and `gputuner-pack` now refuses such a folder.
+
+**Both rules seen on the development laptop (2026-12-22; `local/analysis/switching/p74/`).**
+
+- *Core -15 MHz and memory -50 MHz hold together,* written in one apply and one after the other, eight
+  seconds each. The write of the memory clock takes some 70 ms longer for it: the driver takes the curve
+  away at once.
+- *The switching, with a real plug.* Unplugged at 12:34:43.9 (as the driver acted): the 120 W for mains were
+  let go of and written again 1.6 s later; at 12:34:55.6 the battery's 100 W took their place and held for
+  the eight minutes on battery. Plugged in at 12:42:47.8: the 100 W were let go of and written again
+  3.2 s later, and at 12:42:58.1 the 120 W were back, "plugged in". No incident. Both profiles were deleted
+  and the limit put back afterwards.
+- *Not seen:* a limit above the factory maximum through an unplug, and the case of the adapter that cuts out.
+
+**Slice 2, the GPU's sleep on battery: the trial build (2026-12-22; the owner: "Yes, start it").**
+
+*Found before it:* **the development laptop has no Intel graphics driver.** Windows runs the processor's
+graphics, and so the screen, on its own fallback, "Microsoft Basic Display Adapter". The device appeared on 2026-12-05 at 11:40, when the owner changed the laptop to hybrid mode;
+Windows Update offers the driver ("Intel Corporation - Display - 31.0.101.5445") and has not installed it.
+So the NVIDIA GPU is the only one with a driver of its own, and the desktop, the taskbar and the Start menu
+held 252 MB on it: a trial of its sleep would very probably show nothing. The driver comes first; the owner installs it.
+
+Installed on 2026-12-22 with Intel's own installer (32.0.101.7095), after a third failure of Windows Update; p75
+was installed the same day. *Then, still before the trial:* the NVIDIA driver's global 3D settings on the
+laptop are "High-performance NVIDIA processor" and "Prefer maximum performance" (read with
+`local/analysis/idle-gpu/nv_profile.py`). So the Start menu, the search and other programs open the NVIDIA GPU, and with
+them open it stood at 2040 MHz and 38 W without work. They are the owner's to change.
+
+*The rule on battery.* Of what keeps a GPU awake ("The idle GPU"), on battery only this does: a start-up or
+switched apply inside its two minutes; a change of the source that the profiles have yet to follow, unless
+the GPU is off already; an override that has not passed its check, or with something owed; a fan setting of this
+app's; a calibration; anything that cannot be read. What is applied and settled does not, nor a checked
+override, nor the adapter budget, which does nothing on battery. On mains nothing changes.
+
+*While it is left alone* the watch of what is applied and the hold pass over it. In the pass in which it is
+in use again the watch looks at once.
+
+*What the trial is to show,* on battery, the app's window closed and nothing using the NVIDIA GPU:
+
+1. that Windows switches the device off with the service running, its libraries open, and how soon;
+2. what a power limit, the temperature limit, both current limits, the core and memory offsets and the
+   raised ceiling read after a sleep. A setting that is gone is then found by the watch as "dropped": that is
+   the trial's answer. If the driver loses any, the watch has to write it again, or the rule falls;
+3. what the battery gains.
+
+*As built, against fakes:* `idle.rs` (`EngineWatch`), `Gate::take_woke`. The clients' words for a GPU kept awake
+are as before and are gone through after the trial.
+
+*Packed (2026-12-22 13:03 local): `local/setup-p75/GPUTuner-Setup.exe`*, 58,452,136 bytes, SHA-256
+`207b0be69d9cd3af5e808d245330ec9a2416ba8b3db55fbd854b948145152635`, ten files, its image verified by the ten
+tests of `gt-setup`. 3,272 Rust tests in both builds; the window is byte for byte that of p73. Not yet
+installed.
+
+**The trial (2026-12-22, 14:55 to 14:58 local, on battery; `local/analysis/switching/p75/`).** The owner had set the
+NVIDIA settings to auto-select and optimal power and restarted: no program held the NVIDIA GPU any more.
+
+- *Windows switches the GPU off with the service running and its libraries open:* for good 15 seconds after the
+  unplug (the wait for the profiles is 12 of them), and a second after a request that had woken it. A request
+  to a GPU that is off takes 1.6 to 2.6 seconds.
+- *Settings survive the sleep.* After 60 seconds off: 85 C, 185 A, 12 A, core -15 MHz and memory -50 MHz as applied, and
+  the raised ceilings (262 W, 283 A, 18.7 A). **The power limit alone was gone.** Whether the sleep or the battery
+  took it cannot be told; on battery the watch writes it again once the GPU is in use (`tuning/sharing.rs`).
+- *What the battery gains was not measured:* the laptop drew 42 to 97 W in all, which its processor decides.
+
+**On mains the careful rule does harm.** With the raised ceiling in the key the service asks the GPU every second. In
+hybrid mode as it is now the GPU goes off between two questions, and each wakes it: 66 C and full memory clock
+with nothing using it. The library then answers nonsense for the draw, 1.2 W or 593.506 W, in most samples.
+So the rule for battery is wanted on mains as well, except for the adapter budget, a test and a calibration.
+
+**The owner's choice (2026-12-22): "Yes, both"**, over keeping the rest to battery.
+
+**Slice 2 as built (p76).**
+
+- *One rule, whatever feeds the machine* (`idle.rs`, `EngineWatch`). An unused GPU without a display rests although
+  settings or raised ceilings of this app's are on it. It is kept awake by: an automatic apply inside its two
+  minutes; a change of the power source the profiles have yet to follow, unless the GPU is off already; an
+  override before its check, or with something owed; a fan setting of this app's; a test or a calibration; what
+  cannot be read. This replaces choice 2 (a) of "The idle GPU".
+- *The adapter budget was one more reason in p76, and is none since p77.* On the owner's laptop, where it is on, p76 went on
+  waking the GPU every second. Its guard goes by the battery alone; the GPU's draw is only part of the total it
+  shows, and a GPU that is left alone counts as 0 W there.
+- *When it is in use again* the watch and the hold look at once. A power limit found gone within 30 seconds of that
+  is written again, like one lost to the plug. Anything else gone is a loss: on the development laptop the driver
+  keeps the rest, and a driver that did not would be seen by it.
+- *With a raised ceiling and no limit applied* the driver holds no limit after a sleep until the hold has written it,
+  a second or so into the use.
+- *A draw above twice the limit in force* (and above 300 W) is no reading. NVML's 1.2 W of a GPU that is about to sleep
+  is left: it cannot be told from a true one. Both came from asking a GPU that slept, which no longer happens.
+- *`gputuner tune`, `override` and `profile`* mean the only GPU of which anything can be set, where there is one. With
+  two such GPUs `--gpu` is asked for as before.
+- *What was there before* an apply is never the raised maximum: the factory maximum is recorded in its place.
+- *The clients' words* for a GPU kept awake say what is still true, in one short line each.
+
+*Packed (2026-12-22 15:22 local): `local/setup-p76/GPUTuner-Setup.exe`*, 58,452,136 bytes, SHA-256
+`e4e5b9e31242fef086f5134cbb82c87871b275b421e0a7fce585966ec02ba2f3`, ten files, its image verified by the ten
+tests of `gt-setup`. 3,276 Rust tests in both builds, 361 of the window's client and 1,016 of the window. Not yet installed.
+
+*Packed (2026-12-22 16:04 local): `local/setup-p77/GPUTuner-Setup.exe`*, 58,449,064 bytes, SHA-256
+`373296b2a333948457dc54aa6e86a7d0d39e9140dd2c9d4d0f7dbf6a3f8f1fe2`, ten files, its image verified by the ten
+tests of `gt-setup`. 3,276 Rust tests in both builds; the window is byte for byte that of p76. Installed by the owner
+the same day.
+
+*Seen on the development laptop on mains (16:05 local; `local/analysis/switching/p77/asleep.py`):* with the raised ceilings in the
+key, the battery guard on and the app's window open, the NVIDIA GPU was off (D3) in all 120 looks of a minute.
+
+*Not known until it is tried:* whether a power limit survives the sleep on mains (it is written again either way), and
+the wake by a program, with the look that follows it.
+
+**The laptop crashed (2026-12-22, 15:26 local; bugcheck 0xF7, a driver's stack buffer overrun),** plugged in, with p75
+installed, nothing applied, and the service waking the NVIDIA GPU every second as above. The owner copied the dumps
+(`local/analysis/crash/compare.py` reads them):
+
+- *Where:* inside the NVIDIA driver (`nvlddmkm.sys`, called by Windows' graphics scheduler), in the System process, 39 minutes
+  after the start. In that time the service had woken the GPU well over a thousand times.
+- *On which core:* logical processor 8. Windows has logged corrected machine checks (internal parity and TLB errors) since
+  2026-10-26, every one on APIC ids 32 and 33, which are logical processors 8 and 9; two of the four older dumps crashed
+  on 9, in Windows' own code. There were ten other bugchecks since 2026-10-06, eight of them before this project's first build.
+
+So a faulty core and a driver under a load this app made came together; which of the two did it cannot be told from
+one dump. Microcode is no way out on this laptop: there is no newer BIOS, and the fix for this family of processors
+is said to work only from one. **What follows for the app: polling a GPU that Windows wants to switch off is not only a cost, it is a risk,**
+on any hybrid laptop with a raised ceiling or a tune and an older build. p76 ends it.
+
+*Open:* when a real loss closes an apply, what of it is still in place stays in the driver, is not watched, and
+cannot be put back from the app; a restart of Windows or a reload of the driver takes it away. It was so
+before, and the trials left the GPU that way until the values were set to the factory's by hand.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
@@ -8109,7 +8549,7 @@ On the development laptop the first of these begins above 262 W. What the old ap
 *Before validation exists* (owner, 2026-11-14) a ceiling is raised only on a machine where
 "allow unvalidated overrides" is switched on in the machine settings. Switching it on needs
 the `override` level, it is off by default, and it goes when milestone 3 lands. The proof
-needs no switch: it raises nothing.
+needs no switch: it raises nothing. **(Gone since slice E of milestone 3, 2026-12-22.)**
 
 *The proof.* On a GPU model, firmware version and driver branch on which this app has never
 written an override, the first one raises nothing. It moves the **maximum** of the
@@ -8476,7 +8916,8 @@ built with slice 2 of this section.
   writes nothing). With `override`: `put_firmware_image` (in pieces; builds the map),
   `read_firmware_image` (since 2026-12-03; the service reads the image from the driver),
   `apply_override`, `keep_override`, `remove_override`, `remove_foreign_override`,
-  `set_allow_unvalidated_overrides`, and an `apply` that names a value above the factory
+  `set_allow_unvalidated_overrides` (gone since 2026-12-22), and an `apply` that names a value
+  above the factory
   maximum. A request that passes a soft limit names it in `acknowledged`. With `configure`:
   `set_total_draw_limit`. New event: `override`, on every change of state. New error codes:
   `no_map`, `foreign_values`, `proof_needed`, `restart_needed`, `unacknowledged_warning`.
@@ -8911,7 +9352,7 @@ The second half is built (2026-11-18): the machine switch
 `keep_override` (`gputuner override keep`), a ceiling written from the state `none`, and
 the hold. With a proof passed and the switch on a ceiling can be written; the service
 holds the limit at the factory maximum, and no level can apply a limit above it yet: that
-is slice 6.
+is slice 6. (The switch, its method and its command are gone since 2026-12-22.)
 
 **The first ceiling (2026-11-18).** The owner agreed to it, switched "allow unvalidated
 overrides" on, wrote a ceiling of 180 W on the factory 175 W from an administrator
@@ -9655,7 +10096,7 @@ does not come back, and agrees first.
    its two data folders remain and are not touched. The firmware image in its `rom-cache` is
    the factory image and is worth keeping.
 2. *Before validation exists:* a ceiling may be raised only behind the machine's "allow
-   unvalidated overrides" switch.
+   unvalidated overrides" switch. (Validation exists; the switch is gone since 2026-12-22.)
 3. *The platform controller:* to be reached; it is a key feature. In a way that survives
    driver updates as far as possible. The old-app spec's byte patterns for it came from the
    other project and are not used. The vendor's own library may be examined to find the way.
@@ -9737,7 +10178,7 @@ negligible.
 map does not reconcile, or waits for a second run of Windows; whether the power limit
 through NVIDIA's management library (desktop cards) is built against fakes now or
 waits for such a card; when validation (milestone 3) replaces the "allow unvalidated
-overrides" switch; whether the budget ever lowers a GPU's limit (`cpu_first`, a fixed
+overrides" switch (it did on 2026-12-22); whether the budget ever lowers a GPU's limit (`cpu_first`, a fixed
 split, an idle GPU's limit) or stays with the CPU's cap; whether the platform's
 envelope is dropped as a lever of the budget.
 
@@ -9932,7 +10373,8 @@ Each milestone leaves something that can be run and judged.
    2026-12-02: the CPU is limited through the power plan's maximum frequency, which
    needs no privileged component, and the cap, the clamp and the drain guard are
    built. The CPU temperature limit stays out of reach. Switching profiles on AC
-   versus battery is not built.)
+   versus battery is built since 2026-12-22, against fakes: "Milestone 4: a profile for each power
+   source".)
 5. **Overlay.** Layouts, then drawing inside the game, then the window fallback.
 6. **Beyond factory limits.** The power-ceiling override and raised amperage limits
    (with the adapter-budget warning), the auto-tuner, and XBAR if testing shows a gain.

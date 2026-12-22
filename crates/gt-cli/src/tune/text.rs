@@ -353,6 +353,16 @@ fn requested(source: &Value) -> String {
              (start_up)"
                 .to_owned()
         }
+        Some("plugged_in") => {
+            "by the service when the machine was plugged in, from the profile marked for that \
+             (plugged_in)"
+                .to_owned()
+        }
+        Some("on_battery") => {
+            "by the service when the machine went on battery, from the profile marked for that \
+             (on_battery)"
+                .to_owned()
+        }
         Some(other) => other.replace('_', " "),
         None => NA.to_owned(),
     }

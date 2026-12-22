@@ -77,31 +77,31 @@ fn the_two_minutes_of_a_start_up_apply_are_counted_in_waits_while_one_is_unsettl
     let mut survival = Survival::new(START_UP_SURVIVAL);
     // With no start-up apply to settle, the engine is never asked.
     for _ in 0..waits * 3 {
-        assert!(!survival.due(0, wait));
+        assert!(!survival.due(0, 1, wait));
     }
     // With one, it is asked when two minutes of waits have passed, and not
     // one wait earlier.
     for done in 1..waits {
-        assert!(!survival.due(1, wait), "after {done} waits");
+        assert!(!survival.due(1, 1, wait), "after {done} waits");
     }
-    assert!(survival.due(1, wait));
+    assert!(survival.due(1, 1, wait));
     // Asked once: the count starts anew.
-    assert!(!survival.due(1, wait));
+    assert!(!survival.due(1, 1, wait));
 
     // An apply that was settled, put back or replaced meanwhile is not
     // counted on: a later one gets its own two minutes.
     let mut survival = Survival::new(Duration::from_secs(1));
     let most = Duration::from_millis(600);
-    assert!(!survival.due(1, most));
-    assert!(!survival.due(0, most));
-    assert!(!survival.due(1, most));
-    assert!(survival.due(1, most));
+    assert!(!survival.due(1, 1, most));
+    assert!(!survival.due(0, 1, most));
+    assert!(!survival.due(1, 1, most));
+    assert!(survival.due(1, 1, most));
     // Several are settled together, by one question.
-    assert!(!survival.due(2, most));
-    assert!(survival.due(2, most));
+    assert!(!survival.due(2, 1, most));
+    assert!(survival.due(2, 1, most));
     // Time is never read from a clock, so a wait across a sleep of the
     // machine counts as one wait.
-    assert!(Survival::new(Duration::ZERO).due(1, Duration::ZERO));
+    assert!(Survival::new(Duration::ZERO).due(1, 1, Duration::ZERO));
 }
 
 #[test]

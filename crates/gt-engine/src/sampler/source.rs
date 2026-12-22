@@ -1,6 +1,7 @@
 //! Where the sampler's system samples come from: the seam tests fill with
 //! their own readings, and the real source on Windows.
 
+use gt_core::identity::PowerSource;
 use gt_core::SystemSample;
 
 use super::{CpuMeter, VoltageMeter, NO_CPU_METER, NO_VOLTAGE_METER};
@@ -14,6 +15,13 @@ pub trait SystemSource: Send + Sync {
     /// not answer at all; a reading that is merely missing is `None` inside
     /// an `Ok` sample.
     fn read(&self, timestamp_ms: u64) -> Result<SystemSample, String>;
+
+    /// Whether the machine runs on mains, and nothing else: asked several
+    /// times a second. `None` when it cannot be told. The default is
+    /// [`SystemSource::read`]'s word. Only reads.
+    fn on_mains(&self) -> Option<bool> {
+        self.read(0).ok().and_then(|sample| sample.on_ac)
+    }
 
     /// Opens the meter of the CPU package's draw: once when the sampler
     /// starts, and again when it keeps failing. `Err` is the reason, in a
@@ -69,6 +77,14 @@ impl SystemSource for PlatformSystemSource {
         gt_platform::battery::read_battery_state()
             .map(|raw| gt_platform::battery::decode_battery_state(timestamp_ms, &raw))
             .ok_or_else(|| "Windows did not return the battery state".to_string())
+    }
+
+    fn on_mains(&self) -> Option<bool> {
+        match gt_platform::power::power_source() {
+            PowerSource::Ac { .. } => Some(true),
+            PowerSource::Battery { .. } => Some(false),
+            PowerSource::Unknown => None,
+        }
     }
 
     fn open_cpu_meter(&self) -> Result<Box<dyn CpuMeter>, String> {

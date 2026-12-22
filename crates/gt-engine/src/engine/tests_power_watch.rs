@@ -17,7 +17,7 @@ impl PowerRig {
             name: name.into(),
             gpu: Some(id()),
             values,
-            apply_at_start: false,
+            automatic: gt_core::Automatic::NONE,
         };
         self.engine.put_profile(&draft).unwrap()
     }

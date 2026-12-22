@@ -52,7 +52,7 @@ fn two_gpus() -> Fake {
     intel["name"] = json!("QUIET");
     intel["gpu_model"] = system["gpus"][1]["identity"]["pci"].clone();
     intel["state"] = json!("untested");
-    intel["apply_at_start"] = json!(false);
+    intel["automatic"] = json!({ "mains": false, "battery": false });
     let mut spare = list[1].clone();
     spare["id"] = json!("p-00000000000000b2");
     spare["name"] = json!("Spare");
@@ -64,7 +64,7 @@ fn two_gpus() -> Fake {
     spare["state_detail"] = json!("its last start-up apply did not end in an orderly way");
     list.push(intel);
     list.push(spare);
-    let mut fake = with_profiles(Fake::service(), list);
+    let mut fake = with_profiles(Fake::two_to_tune(), list);
     let unknown = json!({ "state": {
         "gpu": INTEL, "status": "unknown", "applied": null, "before": null,
         "applied_at_unix_s": null, "source": null,
@@ -115,10 +115,10 @@ fn the_list_shows_what_each_sets_its_state_at_start_and_which_is_applied() {
     let expected = format!(
         "GPUTuner profiles (source: service)\n\nQuiet\n  id: {QUIET}\n  \
          sets: GPU temperature limit 80.0 C\n  state: kept (confirmed after use)\n  \
-         applies when Windows starts: yes\n  applied now: yes\n\nCooler\n  id: {COOLER}\n  \
+         applied automatically: plugged in and on battery\n  applied now: yes\n\nCooler\n  id: {COOLER}\n  \
          sets: GPU temperature limit 76.0 C\n  \
          state: failed (the values were dropped while this profile was on trial: the driver was \
-         reset or another program changed them)\n  applies when Windows starts: no\n  \
+         reset or another program changed them)\n  applied automatically: no\n  \
          applied now: no\n"
     );
     assert_eq!(shown, expected);
@@ -154,7 +154,7 @@ fn several_models_are_grouped_and_what_is_not_known_is_said() {
          revision c1):\n\n  Spare\n"
             .to_owned(),
         "    state: suspect (its last start-up apply did not end in an orderly way); apply it and \
-         keep it again by hand\n    applies when Windows starts: no\n    \
+         keep it again by hand\n    applied automatically: no\n    \
          applied now: no (no GPU of its model is on this machine)\n"
             .to_owned(),
     ] {
@@ -162,10 +162,10 @@ fn several_models_are_grouped_and_what_is_not_known_is_said() {
     }
     // A profile marked for start-up that is not kept says so.
     let mut marked = profiles();
-    marked[1]["apply_at_start"] = json!(true);
+    marked[1]["automatic"] = json!({ "mains": true, "battery": true });
     let mut fake = with_profiles(Fake::one_gpu(), marked);
     let shown = text(&mut fake, Action::List, None);
-    assert!(shown.contains("  applies when Windows starts: yes, once it is kept\n"), "{shown}");
+    assert!(shown.contains("  applied automatically: plugged in and on battery, once it is kept\n"), "{shown}");
 
     // `--gpu` shows that GPU's model only.
     let mut fake = two_gpus();
@@ -305,7 +305,7 @@ fn save_sends_the_examples_request_or_changes_the_profile_with_that_name() {
             "saved new profile 'Evening' for GPU {NVIDIA_LABEL}, source: service\n  \
              sets: GPU temperature limit 82.0 C\n  \
              state: untested (never applied, or its values changed since)\n  \
-             applies when Windows starts: no\nTo try it: gputuner profile apply Evening\n"
+             applied automatically: no\nTo try it: gputuner profile apply Evening\n"
         )
     );
     // The name typed in other capitals changes the stored one, keeping its
@@ -315,7 +315,7 @@ fn save_sends_the_examples_request_or_changes_the_profile_with_that_name() {
         sent(&fake, Method::PutProfile),
         json!({ "profile": {
             "id": QUIET, "name": "Quiet", "gpu": NVIDIA,
-            "values": { "gpu_temp_limit_mc": 78_000 }, "apply_at_start": true,
+            "values": { "gpu_temp_limit_mc": 78_000 }, "automatic": { "mains": true, "battery": true },
         } })
     );
     assert_eq!(json["created"], false);
@@ -336,14 +336,14 @@ fn keep_delete_and_at_start_send_the_examples_requests_and_print_the_reply() {
         shown,
         format!(
             "kept profile 'Quiet' on GPU {NVIDIA_LABEL}, source: service\n  \
-             state: kept (confirmed after use)\n  applies when Windows starts: yes\n"
+             state: kept (confirmed after use)\n  applied automatically: plugged in and on battery\n"
         )
     );
     let mut unmarked = result("keep.response.json");
-    unmarked["profile"]["apply_at_start"] = json!(false);
+    unmarked["profile"]["automatic"] = json!({ "mains": false, "battery": false });
     fake.answer(Method::Keep, Answer::Result(unmarked));
     let shown = text(&mut fake, Action::Keep, None);
-    assert!(shown.ends_with("To apply it when Windows starts: gputuner profile at-start Quiet on\n"));
+    assert!(shown.ends_with("To have it applied by itself: gputuner profile automatic Quiet both\n"));
 
     let shown = text(&mut fake, Action::Delete("cooler".into()), None);
     assert_eq!(sent(&fake, Method::DeleteProfile), params("delete_profile.request.json"));
@@ -351,21 +351,21 @@ fn keep_delete_and_at_start_send_the_examples_requests_and_print_the_reply() {
 
     let mut marked = profiles()[0].clone();
     fake.answer(Method::PutProfile, Answer::Result(json!({ "profile": marked.clone() })));
-    let shown = text(&mut fake, Action::AtStart { name: "quiet".into(), on: true }, None);
+    let shown = text(&mut fake, Action::Automatic { name: "quiet".into(), marks: true.into() }, None);
     assert_eq!(
         sent(&fake, Method::PutProfile),
         json!({ "profile": {
             "id": QUIET, "name": "Quiet", "gpu": null,
-            "values": { "gpu_temp_limit_mc": 80_000 }, "apply_at_start": true,
+            "values": { "gpu_temp_limit_mc": 80_000 }, "automatic": { "mains": true, "battery": true },
         } })
     );
-    assert!(shown.starts_with("profile 'Quiet', source: service\n  applies when Windows starts: yes\n"));
+    assert!(shown.starts_with("profile 'Quiet', source: service\n  applied automatically: plugged in and on battery\n"));
     assert!(shown.contains("once per start of Windows"), "{shown}");
-    marked["apply_at_start"] = json!(false);
+    marked["automatic"] = json!({ "mains": false, "battery": false });
     fake.answer(Method::PutProfile, Answer::Result(json!({ "profile": marked })));
-    let shown = text(&mut fake, Action::AtStart { name: "quiet".into(), on: false }, None);
-    assert_eq!(sent(&fake, Method::PutProfile)["profile"]["apply_at_start"], false);
-    assert_eq!(shown, "profile 'Quiet', source: service\n  applies when Windows starts: no\n");
+    let shown = text(&mut fake, Action::Automatic { name: "quiet".into(), marks: false.into() }, None);
+    assert_eq!(sent(&fake, Method::PutProfile)["profile"]["automatic"], json!({ "mains": false, "battery": false }));
+    assert_eq!(shown, "profile 'Quiet', source: service\n  applied automatically: no\n");
 }
 
 /// Each command that changes something, with the method it calls.
@@ -375,7 +375,7 @@ fn changes() -> [(Action, Method); 5] {
         (apply("Quiet"), Method::Apply),
         (Action::Keep, Method::Keep),
         (Action::Delete("Cooler".into()), Method::DeleteProfile),
-        (Action::AtStart { name: "Quiet".into(), on: true }, Method::PutProfile),
+        (Action::Automatic { name: "Quiet".into(), marks: true.into() }, Method::PutProfile),
     ]
 }
 

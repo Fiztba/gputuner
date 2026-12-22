@@ -21,7 +21,7 @@ public enum TestOutcome { Passed, Failed, NotFinished, Measured, Other }
 /// <summary>
 /// What a test measured. The two voltages are the lowest and the highest the GPU was seen at while
 /// it was busy: a point of the V/F curve outside them was not tested. A figure that could not be
-/// read is null, never zero.
+/// read is null, never zero. <see cref="Ending"/> is there for a stability test that was passed.
 /// </summary>
 public sealed record TestFigures(
     long LastedS,
@@ -32,7 +32,34 @@ public sealed record TestFigures(
     long? PowerAvgMw,
     long? PowerPeakMw,
     long? CoreTempPeakMc,
-    long? HotspotTempPeakMc);
+    long? HotspotTempPeakMc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TestEnding? Ending = null);
+
+/// <summary>
+/// How the GPU ran over the last two minutes of a stability test. <see cref="Settled"/>: whether it
+/// had stopped getting warmer. <see cref="FullPowerMw"/> is its power under the full load, and
+/// <see cref="LimitedBy"/> what held it there: the temperature or the power, null for neither or not
+/// known. <see cref="RaisedPowerLimitMw"/> is the power limit under test when it lies above the
+/// factory maximum. <see cref="BatteryHelped"/>: over the whole test, on mains.
+/// </summary>
+public sealed record TestEnding(
+    bool? Settled,
+    long? FullPowerMw,
+    LimiterReason? LimitedBy,
+    long? RaisedPowerLimitMw,
+    long? CoreTempMc,
+    long? HotspotTempMc,
+    long? MemoryTempMc,
+    bool BatteryHelped)
+{
+    /// <summary>
+    /// Whether the full load drew what the raised power limit allows, to a tenth; null without such a
+    /// limit, or when the power is not known. The rule is the service's.
+    /// </summary>
+    [JsonIgnore]
+    public bool? ReachedTheRaisedLimit =>
+        this is { RaisedPowerLimitMw: { } limit, FullPowerMw: { } drawn } ? drawn * 10 >= limit * 9 : null;
+}
 
 /// <summary>
 /// How much faster the tune was than the GPU's own settings, in hundredths of a percent; negative
@@ -84,8 +111,9 @@ public sealed record ProfileTests(
 /// A test under way. <see cref="Values"/> is null when it tests the GPU's own settings, and
 /// <see cref="Profile"/> is the id of the profile it tests, when it is one. <see cref="Piece"/> is the
 /// piece of a comparison under way, counted from 1; null during its warm-up and for any other test.
-/// <see cref="LeftS"/> is how long it still takes, at most during that warm-up; null from a service
-/// that does not say it.
+/// <see cref="LeftS"/> is how long it still takes; null from a service that does not say it. With
+/// <see cref="AtMost"/> it may end sooner: a comparison's warm-up, and a stability test that has had
+/// its ten minutes and goes on until the heat has settled.
 /// </summary>
 public sealed record TestRun(
     long Id,
@@ -100,7 +128,8 @@ public sealed record TestRun(
     long Checks,
     bool Stopping,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Piece = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LeftS = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LeftS = null,
+    bool AtMost = false);
 
 /// <summary>The newest result on one GPU, of its own settings or of values of this app's.</summary>
 public sealed record StoredTest(string Gpu, string? Profile, TuningValues? Values, TestResult Result);
@@ -127,7 +156,7 @@ public sealed record StartTestResult(long Id, long Seconds, PciIds? Pci, TestSta
 public sealed record ReportTestParams(long Id, string Phase, long Checks, long? MemoryBytes);
 
 /// <inheritdoc cref="StartTestParams"/>
-public sealed record ReportTestResult(bool Stop);
+public sealed record ReportTestResult(bool Stop, bool Enough = false);
 
 /// <inheritdoc cref="StartTestParams"/>
 public sealed record SwitchTestParams(long Id, long Piece, TestSide Side);

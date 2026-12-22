@@ -140,8 +140,6 @@ pub enum Method {
     RemoveOverride,
     /// Keep the override that is on trial on one GPU.
     KeepOverride,
-    /// Switch "allow unvalidated overrides" for this machine on or off.
-    SetAllowUnvalidatedOverrides,
     /// Save and delete the override values in one GPU's driver key that
     /// this app did not write.
     RemoveForeignOverride,
@@ -168,7 +166,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 45] = [
+    pub const ALL: [Method; 44] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -205,7 +203,6 @@ impl Method {
         Method::ApplyOverride,
         Method::RemoveOverride,
         Method::KeepOverride,
-        Method::SetAllowUnvalidatedOverrides,
         Method::RemoveForeignOverride,
         Method::ReloadDriver,
         Method::GetTest,
@@ -255,7 +252,6 @@ impl Method {
             Method::ApplyOverride => ApplyOverride::NAME,
             Method::RemoveOverride => RemoveOverride::NAME,
             Method::KeepOverride => KeepOverride::NAME,
-            Method::SetAllowUnvalidatedOverrides => SetAllowUnvalidatedOverrides::NAME,
             Method::RemoveForeignOverride => RemoveForeignOverride::NAME,
             Method::ReloadDriver => ReloadDriver::NAME,
             Method::GetTest => GetTest::NAME,
@@ -313,7 +309,6 @@ impl Method {
             | Method::ApplyOverride
             | Method::RemoveOverride
             | Method::KeepOverride
-            | Method::SetAllowUnvalidatedOverrides
             | Method::RemoveForeignOverride
             | Method::ReloadDriver => Access::Override,
         }
@@ -378,8 +373,7 @@ pub use ceiling::{
     RemoveForeignOverride, RemoveForeignOverrideParams, RemoveForeignOverrideResult,
     ReloadDriver, ReloadDriverParams, ReloadDriverResult,
     OVERRIDE_EVENT,
-    SetAllowUnvalidatedOverrides, SetAllowUnvalidatedOverridesParams,
-    SetAllowUnvalidatedOverridesResult, PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
+    PlanOverride, PlanOverrideParams, PlanOverrideResult, PutFirmwareImage,
     PutFirmwareImageParams, PutFirmwareImageResult, ReadFirmwareImage, ReadFirmwareImageParams,
     ReadFirmwareImageResult, RemoveOverride, RemoveOverrideParams,
     RemoveOverrideResult, FIRMWARE_PIECE_MAX_BYTES,

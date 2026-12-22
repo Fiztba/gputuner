@@ -21,8 +21,11 @@
             }
           }
         },
-        "apply_at_start": true,
-        "can_apply_at_start": true,
+        "automatic": {
+          "mains": true,
+          "battery": false
+        },
+        "can_apply_automatically": true,
         "state": "kept",
         "state_detail": null,
         "created_at_unix_s": 1762790100,

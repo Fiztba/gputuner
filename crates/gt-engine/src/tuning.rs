@@ -45,6 +45,8 @@
 //! - `revert`: revert, and the put-back of a limit above the factory
 //!   maximum before an override is removed.
 //! - `watch`: the check of applied values.
+//! - `sharing`: the power limit the driver lets go of when the machine is
+//!   unplugged or plugged in, which is written again.
 //! - `fan_loop`: the loop that runs a fan setting of this app's, its guard,
 //!   and what it keeps of wakings and adapter restarts.
 //! - `recover`: sorting out, at start, what a previous run left behind.
@@ -90,6 +92,7 @@ mod journal;
 mod recover;
 mod revert;
 pub mod safeguard;
+pub(crate) mod sharing;
 pub mod store;
 mod shutdown;
 pub(crate) mod target;
@@ -331,6 +334,11 @@ pub(crate) struct Tuning {
     pub(crate) profiles: Profiles,
     /// The start-up applies of this run that are not settled yet.
     pub(crate) start_up: StartUp,
+    /// The supply the profiles follow, and which GPU has not followed yet.
+    pub(crate) switching: crate::profiles::Switching,
+    /// What feeds the machine, for the power limit the driver lets go of
+    /// when that changes.
+    pub(crate) sharing: sharing::Sharing,
     /// What was last logged about a file that is behind memory
     /// ([`Tuning::catch_up`]).
     behind: Mutex<behind::Said>,
@@ -444,6 +452,8 @@ impl Tuning {
             mem: Mutex::new(mem),
             profiles: Profiles::load(store),
             start_up: StartUp::default(),
+            switching: crate::profiles::Switching::default(),
+            sharing: sharing::Sharing::default(),
             behind: Mutex::default(),
             overrides: crate::ceiling::watch::Watched::default(),
             brakes: safeguard::Brakes::default(),
@@ -472,7 +482,7 @@ impl Tuning {
 
     /// As [`Tuning::begin`], but gives up at once when an operation is in
     /// progress.
-    fn try_begin(&self) -> Option<MutexGuard<'_, ()>> {
+    pub(crate) fn try_begin(&self) -> Option<MutexGuard<'_, ()>> {
         match self.op.try_lock() {
             Ok(guard) => Some(guard),
             Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),

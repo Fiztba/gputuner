@@ -389,7 +389,7 @@ pub enum CliError {
     #[error("{}", needs_service(command))]
     OverrideNeedsService { command: &'static str },
     /// The service answered `unknown_method` to `apply_override`,
-    /// `remove_override`, `keep_override` or `set_allow_unvalidated_overrides`:
+    /// `remove_override` or `keep_override`:
     /// it was built before that method existed.
     #[error(
         "the GPUTuner service that answered is an older version than this program: it does not \
@@ -398,24 +398,14 @@ pub enum CliError {
         too_old_work(method)
     )]
     OverrideWriteServiceTooOld { method: String },
-    /// Any other failure of `apply_override`, `remove_override`,
-    /// `keep_override` or `set_allow_unvalidated_overrides` (`command` says
-    /// which). What holds afterwards is for `gputuner override` to say.
+    /// Any other failure of `apply_override`, `remove_override` or
+    /// `keep_override` (`command` says which). What holds afterwards is for `gputuner override` to say.
     #[error(
         "the service could not complete 'gputuner {command}': {message} ({code}). 'gputuner \
          override' shows {}",
         shows_now(command)
     )]
     OverrideChangeFailed { command: &'static str, code: String, message: String },
-    /// The service answered `service_not_elevated` to
-    /// `set_allow_unvalidated_overrides`: it runs without administrator
-    /// rights, so it cannot store the machine settings.
-    #[error(
-        "The GPUTuner service that answered runs without administrator rights, so it cannot \
-         store the machine settings, and nothing was changed. Install the service: run 'gputuner \
-         service install' from an administrator terminal"
-    )]
-    SwitchServiceNotElevated,
     /// A firmware image file that was refused before anything was sent, or
     /// an image the in-process engine did not take. The field says why.
     #[error("{0}")]
@@ -471,10 +461,6 @@ const KEEP: &str = "override keep";
 /// `gputuner`.
 const FOREIGN: &str = "override remove-foreign";
 
-/// The command that switches "allow unvalidated overrides", as typed after
-/// `gputuner`.
-const SWITCH: &str = "override allow-unvalidated";
-
 /// The command that reloads the graphics driver, as typed after `gputuner`.
 const RELOAD: &str = "override reload";
 
@@ -488,7 +474,6 @@ fn override_work(command: &str) -> &'static str {
         "override remove" => "removes a power-ceiling override",
         FOREIGN => "shows and removes override values another tool wrote",
         KEEP => "keeps a power-ceiling override",
-        SWITCH => "switches \"allow unvalidated overrides\"",
         _ => "does this",
     }
 }
@@ -498,7 +483,6 @@ fn override_work(command: &str) -> &'static str {
 fn too_old_work(method: &str) -> &'static str {
     match method {
         "keep_override" => "keep a power-ceiling override",
-        "set_allow_unvalidated_overrides" => "switch \"allow unvalidated overrides\"",
         "remove_foreign_override" => "remove override values another tool wrote",
         "reload_driver" => "reload the graphics driver",
         _ => "write or remove a power-ceiling override",
@@ -510,7 +494,6 @@ fn too_old_work(method: &str) -> &'static str {
 fn shows_now(command: &str) -> &'static str {
     match command {
         KEEP | RELOAD => "the override's state now",
-        SWITCH => "whether \"allow unvalidated overrides\" is on now",
         _ => "what is in the GPU's driver key now",
     }
 }
@@ -554,9 +537,6 @@ fn needs_service(command: &str) -> String {
         FOREIGN => {
             "only the service saves and removes override values another tool wrote, and the \
              command has no --direct form"
-        }
-        SWITCH => {
-            "only the service stores the machine settings, and the command has no --direct form"
         }
         _ => {
             "only the service writes and removes a power-ceiling override, and it has no --direct \

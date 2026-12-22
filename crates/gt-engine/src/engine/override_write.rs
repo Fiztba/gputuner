@@ -92,9 +92,8 @@ impl Engine {
     /// 4. Anything in the plan's way refuses the apply
     ///    ([`OverrideError::Blocked`]): the error names every blocker, and
     ///    its kind is that of the first. A ceiling needs a proof that passed
-    ///    on this GPU model, firmware version and driver (`proof_needed`)
-    ///    and "allow unvalidated overrides" switched on
-    ///    (`unvalidated_not_allowed`), both read now; a proof that failed
+    ///    on this GPU model, firmware version and driver (`proof_needed`),
+    ///    read now; a proof that failed
     ///    refuses every request (`proof_failed`).
     /// 5. An engine without a data folder it may write (direct mode)
     ///    refuses: it could keep no journal ([`OverrideError::NoJournal`]).

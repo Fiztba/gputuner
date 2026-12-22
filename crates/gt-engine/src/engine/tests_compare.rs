@@ -27,7 +27,7 @@ use crate::baseline_store::BaselineStore;
 use crate::testing::FakeWrite::{Policy, Target};
 use crate::testing::{Fake, FakeControls, FakeCurve, FakeFans};
 use crate::tuning::store::{load_journal, JournalEntry, Phase};
-use crate::validation::{LoadSaid, Moment, TestError};
+use crate::validation::{LoadNext, LoadSaid, Moment, TestError};
 use crate::ApplyLevel;
 
 /// A run of the service over one GPU with every kind of control a tune can
@@ -116,7 +116,7 @@ impl Rig {
             name: "Fast".to_owned(),
             gpu: Some(id()),
             values: tune(),
-            apply_at_start: false,
+            automatic: gt_core::Automatic::NONE,
         };
         let profile = self.engine.put_profile(&draft).unwrap();
         self.engine.apply_profile(&id(), &profile.id, ApplyLevel::Tune).unwrap();
@@ -143,7 +143,7 @@ impl Rig {
     fn go_on(&self, test: u64, seconds: u64, phase: &str, power_mw: u32) {
         for _ in 0..seconds {
             self.seconds.fetch_add(1, Ordering::SeqCst);
-            assert!(!self.engine.report_test(test, phase, 1, None).unwrap());
+            assert_eq!(self.engine.report_test(test, phase, 1, None).unwrap(), LoadNext::GoOn);
             let limit = if self.hot.get() { LimiterReason::Thermal } else { LimiterReason::Power };
             let sample = TelemetrySample {
                 limiter: Some(LimiterReasons::new([limit], 1)),
@@ -244,7 +244,7 @@ fn each_piece_has_its_settings_in_force_and_clients_see_the_tune_as_applied_thro
     // The tune is as it was, and the profile holds the result, which is no pass.
     assert_eq!((rig.holds(), rig.state()), (TUNED, before));
     let profile = rig.profile();
-    assert_eq!((profile.state, profile.can_apply_at_start), (ProfileState::OnTrial, false));
+    assert_eq!((profile.state, profile.can_apply_automatically), (ProfileState::OnTrial, false));
     assert_eq!((profile.tests.comparison.as_ref(), profile.tests.stability), (Some(&result), None));
     rig.finish();
 }

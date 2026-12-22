@@ -65,18 +65,25 @@ pub(super) fn state_words(profile: &Value) -> String {
     }
 }
 
-/// Whether a profile applies when Windows starts, in words. The service
-/// applies at start only a profile that is marked and kept.
-fn at_start_words(profile: &Value) -> String {
-    let kept = profile["state"] == "kept";
-    match (profile["apply_at_start"] == true, profile["can_apply_at_start"] == true) {
-        (true, _) if kept => "yes".to_owned(),
-        (true, _) => "yes, once it is kept".to_owned(),
-        (false, true) => "no".to_owned(),
+/// When a profile is applied by itself, in words. The service applies only
+/// one that is marked and kept.
+fn automatic_words(profile: &Value) -> String {
+    let marks = &profile["automatic"];
+    let when = match (marks["mains"] == true, marks["battery"] == true) {
+        (true, true) => "plugged in and on battery",
+        (true, false) => "plugged in",
+        (false, true) => "on battery",
+        (false, false) if profile["can_apply_automatically"] == true => return "no".to_owned(),
         (false, false) => {
-            "no (it changes a clock or the V/F curve, so it has to pass the stability test first)"
+            return "no (it changes a clock or the V/F curve, so it has to pass the stability test \
+                    first)"
                 .to_owned()
         }
+    };
+    if profile["state"] == "kept" {
+        when.to_owned()
+    } else {
+        format!("{when}, once it is kept")
     }
 }
 
@@ -192,8 +199,7 @@ pub fn list(combined: &Value, raised: &[String]) -> String {
             if let Some(test) = crate::validate::text::of_profile(&profile["tests"]) {
                 let _ = writeln!(out, "{indent}  stability test: {test}");
             }
-            let at_start = at_start_words(profile);
-            let _ = writeln!(out, "{indent}  applies when Windows starts: {at_start}");
+            let _ = writeln!(out, "{indent}  applied automatically: {}", automatic_words(profile));
             let _ = writeln!(out, "{indent}  applied now: {}", applied_words(profile, &of_model));
         }
     }
@@ -214,7 +220,7 @@ pub fn saved(
     let _ = writeln!(out, "{done} '{name}' for GPU {gpu}, source: {source}");
     let _ = writeln!(out, "  sets: {}", values(&profile["values"]));
     let _ = writeln!(out, "  state: {}", state_words(profile));
-    let _ = writeln!(out, "  applies when Windows starts: {}", at_start_words(profile));
+    let _ = writeln!(out, "  applied automatically: {}", automatic_words(profile));
     let _ = writeln!(out, "To try it: {}", hint(&format!("profile apply {}", typed(name)), which));
     out
 }
@@ -259,10 +265,11 @@ pub fn kept(source: &str, gpu: &str, profile: &Value, which: Option<&str>) -> St
     let name = name_of(profile);
     let _ = writeln!(out, "kept profile '{name}' on GPU {gpu}, source: {source}");
     let _ = writeln!(out, "  state: {}", state_words(profile));
-    let _ = writeln!(out, "  applies when Windows starts: {}", at_start_words(profile));
-    if profile["apply_at_start"] != true && profile["can_apply_at_start"] == true {
-        let command = format!("profile at-start {} on", typed(name));
-        let _ = writeln!(out, "To apply it when Windows starts: {}", hint(&command, which));
+    let _ = writeln!(out, "  applied automatically: {}", automatic_words(profile));
+    let marked = ["mains", "battery"].iter().any(|supply| profile["automatic"][supply] == true);
+    if !marked && profile["can_apply_automatically"] == true {
+        let command = format!("profile automatic {} both", typed(name));
+        let _ = writeln!(out, "To have it applied by itself: {}", hint(&command, which));
     }
     out
 }
@@ -273,17 +280,17 @@ pub fn deleted(source: &str, profile: &Value) -> String {
     format!("deleted profile '{}' ({id}), source: {source}\n", name_of(profile))
 }
 
-/// `profile at-start`: whether the profile applies at start now.
-pub fn at_start(source: &str, profile: &Value) -> String {
+/// `profile automatic`: when the profile is applied by itself now.
+pub fn automatic(source: &str, profile: &Value) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "profile '{}', source: {source}", name_of(profile));
-    let _ = writeln!(out, "  applies when Windows starts: {}", at_start_words(profile));
-    if profile["apply_at_start"] == true {
+    let _ = writeln!(out, "  applied automatically: {}", automatic_words(profile));
+    if ["mains", "battery"].iter().any(|supply| profile["automatic"][supply] == true) {
         let _ = writeln!(
             out,
-            "It is applied when the service starts, once per start of Windows, while it is kept \
-             and the last start-up apply ended in an orderly way. No other profile for this GPU \
-             model is applied at start."
+            "It is applied when the service starts, once per start of Windows, and ten seconds after \
+             the machine was plugged in or unplugged, while it is kept. No other profile for this \
+             GPU model is applied then."
         );
     }
     out

@@ -10,7 +10,7 @@ use gt_core::KeepsAwake::{self, Applied, Budget, Calibration, Override, StartUpA
 
 use super::gate::{Verdict, AWAKE, QUIET_MS};
 use super::*;
-use crate::ceiling::journal::tests::ceiling_journal;
+use crate::ceiling::journal::{tests::ceiling_journal, JournalStatus};
 use crate::testing::{discrete, identity, switched_off};
 
 mod sampler_tests;
@@ -56,7 +56,7 @@ impl WindowsGpuFacts for Script {
 pub(super) struct Watching(pub Vec<(GpuId, KeepsAwake)>);
 
 impl Watch for Watching {
-    fn watched(&self, gpu: &GpuId) -> Option<KeepsAwake> {
+    fn watched(&self, gpu: &GpuId, _: Option<bool>) -> Option<KeepsAwake> {
         self.0.iter().find(|(one, _)| one == gpu).map(|(_, why)| *why)
     }
 }
@@ -84,23 +84,22 @@ fn no_override() -> bool {
     false
 }
 
-fn reasons(start_up: bool, applied: bool, calibration: bool, budget: bool) -> Reasons<'static> {
-    Reasons { start_up, applied, override_in_key: &no_override, calibration, budget }
+fn reasons(start_up: bool, applied: bool, calibration: bool) -> Reasons<'static> {
+    Reasons { start_up, applied, override_in_key: &no_override, calibration }
 }
 
 #[test]
 fn each_reason_keeps_awake_and_the_most_particular_is_named() {
-    assert_eq!(keeps_awake(&reasons(false, false, false, false)), None);
-    assert_eq!(keeps_awake(&reasons(true, false, false, false)), Some(StartUpApply));
-    assert_eq!(keeps_awake(&reasons(false, true, false, false)), Some(Applied));
-    assert_eq!(keeps_awake(&reasons(false, false, true, false)), Some(Calibration));
-    assert_eq!(keeps_awake(&reasons(false, false, false, true)), Some(Budget));
+    assert_eq!(keeps_awake(&reasons(false, false, false)), None);
+    assert_eq!(keeps_awake(&reasons(true, false, false)), Some(StartUpApply));
+    assert_eq!(keeps_awake(&reasons(false, true, false)), Some(Applied));
+    assert_eq!(keeps_awake(&reasons(false, false, true)), Some(Calibration));
     let in_key = || true;
-    let only_key = Reasons { override_in_key: &in_key, ..reasons(false, false, false, false) };
+    let only_key = Reasons { override_in_key: &in_key, ..reasons(false, false, false) };
     assert_eq!(keeps_awake(&only_key), Some(Override));
     // A start-up apply is an applied tuning too; it is the more particular.
-    assert_eq!(keeps_awake(&reasons(true, true, true, true)), Some(StartUpApply));
-    let both = Reasons { override_in_key: &in_key, ..reasons(false, true, true, true) };
+    assert_eq!(keeps_awake(&reasons(true, true, true)), Some(StartUpApply));
+    let both = Reasons { override_in_key: &in_key, ..reasons(false, true, true) };
     assert_eq!(keeps_awake(&both), Some(Applied));
 }
 
@@ -111,28 +110,38 @@ fn the_override_journal_is_not_read_where_something_else_keeps_the_gpu_awake() {
         asked.fetch_add(1, Ordering::SeqCst);
         true
     };
-    let applied = Reasons { override_in_key: &read, ..reasons(false, true, false, false) };
+    let applied = Reasons { override_in_key: &read, ..reasons(false, true, false) };
     assert_eq!(keeps_awake(&applied), Some(Applied));
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
 #[test]
-fn an_open_journal_keeps_its_gpu_awake_and_only_a_closed_one_with_nothing_owed_lets_go() {
+fn a_journal_is_at_rest_once_its_check_has_passed_or_its_values_are_gone() {
     let mut journal = ceiling_journal("g0");
-    // Written; on trial and kept are written as well.
-    assert!(journal_keeps_awake(&journal));
+    assert!(!journal_at_rest(&journal), "written, not checked");
+    journal.check = Some(gt_core::OverrideCheck {
+        at_unix_s: 1,
+        passed: true,
+        text: "as planned".into(),
+        platform_before: None,
+        platform_after: None,
+        enforced_limit_mw: None,
+    });
+    assert!(journal_at_rest(&journal), "on trial, or kept");
+    journal.check.as_mut().unwrap().passed = false;
+    assert!(!journal_at_rest(&journal));
     journal.status = JournalStatus::RemovalPending {
         removed_at_unix_s: 1,
         removed_in_session: Some(8),
         removed_by: "MACHINE\\owner".into(),
     };
-    assert!(journal_keeps_awake(&journal));
+    assert!(journal_at_rest(&journal));
     journal.status = JournalStatus::Closed {
         closed_at_unix_s: 2,
         how: crate::ceiling::journal::Closing::Removed,
         detail: "removed".into(),
     };
-    assert!(!journal_keeps_awake(&journal));
+    assert!(journal_at_rest(&journal));
 }
 
 #[test]
@@ -259,7 +268,7 @@ fn each_reason_keeps_its_gpu_awake_and_is_named_only_where_it_would_rest() {
 fn a_watch_that_panics_keeps_its_gpu_awake() {
     struct Panics;
     impl Watch for Panics {
-        fn watched(&self, _: &GpuId) -> Option<KeepsAwake> {
+        fn watched(&self, _: &GpuId, _: Option<bool>) -> Option<KeepsAwake> {
             panic!("the watch failed");
         }
     }

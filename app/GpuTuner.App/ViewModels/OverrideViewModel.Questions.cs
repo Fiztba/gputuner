@@ -5,7 +5,7 @@ namespace GpuTuner.App.ViewModels;
 /// <summary>
 /// The questions of the override's parts under the Limits page's Details, each short, with "More
 /// details" (docs/ARCHITECTURE.md, "The questions (owner, 2026-12-04)"): the removal, the lone
-/// reload, another program's values, the switch, and replacing the firmware image. Figures are
+/// reload, another program's values, and replacing the firmware image. Figures are
 /// the state's own; value names, sizes and hashes are only under "More details".
 /// </summary>
 public sealed partial class OverrideViewModel
@@ -73,26 +73,6 @@ public sealed partial class OverrideViewModel
     internal const string ForeignAfterwards =
         "Afterwards \"Reload the graphics driver now...\" is offered beside a restart of Windows; with GPUTuner's own " +
         "values beside them, only a restart. GPUTuner writes no override until then.";
-
-    // The switch.
-
-    internal const string AllowTitle = "Allow raises that are not validated?";
-
-    internal const string AllowGoLabel = "Allow";
-
-    internal const string NoValidationLine = "No validation exists yet; without this no maximum can be raised.";
-
-    internal const string WholeMachineLine = "It holds for the whole machine until it is switched off.";
-
-    internal const string ValidationWouldBe =
-        "Validation would be a thermal soak that shows a raised maximum is safe on this machine.";
-
-    /// <summary>The question before the switch is set by hand.</summary>
-    internal static readonly Question AllowQuestion = new(AllowTitle, [NoValidationLine, WholeMachineLine], AllowGoLabel)
-    {
-        Details = ValidationWouldBe,
-        IsCaution = true,
-    };
 
     // The firmware image.
 

@@ -106,7 +106,7 @@ impl FanRig {
 
     pub(super) fn save(&self, name: &str, values: TuningValues) -> Result<gt_core::Profile, ProfileError> {
         let draft =
-            ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, apply_at_start: false };
+            ProfileDraft { id: None, name: name.into(), gpu: Some(id()), values, automatic: gt_core::Automatic::NONE };
         self.engine.put_profile(&draft)
     }
 
@@ -518,7 +518,7 @@ fn profiles_hold_all_five_modes_and_each_may_be_applied_and_marked_for_start() {
     ] {
         let saved = rig.save(name, fans(setting)).unwrap();
         assert_eq!(saved.values.fans, Some(setting));
-        assert!(saved.can_apply_at_start, "{name}: the guard watches every speed this app holds");
+        assert!(saved.can_apply_automatically, "{name}: the guard watches every speed this app holds");
     }
     // A profile is checked the way an apply checks it, numbers only.
     let error = rig.save("Bad", fans(fixed(10))).unwrap_err();
@@ -535,13 +535,13 @@ fn profiles_hold_all_five_modes_and_each_may_be_applied_and_marked_for_start() {
         name: fixed_profile.name.clone(),
         gpu: None,
         values: fixed_profile.values,
-        apply_at_start: true,
+        automatic: gt_core::Automatic::BOTH,
     };
     let marked = rig.engine.put_profile(&marked).unwrap();
-    assert!(marked.apply_at_start);
+    assert!(marked.automatic.any());
     // With a value that is not safe at start, it is not.
     let both = TuningValues { mem_clock_offset_khz: Some(0), ..fans(fixed(60)) };
-    let draft = ProfileDraft { id: None, name: "Both".into(), gpu: Some(id()), values: both, apply_at_start: true };
+    let draft = ProfileDraft { id: None, name: "Both".into(), gpu: Some(id()), values: both, automatic: gt_core::Automatic::BOTH };
     let error = rig.engine.put_profile(&draft).unwrap_err();
     assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");
     rig.finish();

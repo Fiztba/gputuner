@@ -450,7 +450,7 @@ fn a_raised_limit_is_neither_counted_nor_set_aside_while_closed_and_is_set_aside
     let incident = states[0].last_incident.as_ref().expect("an incident");
     assert_eq!(incident.kind, IncidentKind::SetAside, "{incident:?}");
     let profile = machine.profile(&raised.id);
-    assert_eq!((profile.state, profile.apply_at_start), (ProfileState::Suspect, false));
+    assert_eq!((profile.state, profile.automatic.any()), (ProfileState::Suspect, false));
 }
 
 #[test]

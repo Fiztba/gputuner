@@ -18,8 +18,8 @@ fn profile(state: ProfileState) -> Profile {
         name: "Quiet".into(),
         gpu_model: model(),
         values: TuningValues { gpu_temp_limit_mc: Some(80_000), ..TuningValues::default() },
-        apply_at_start: true,
-        can_apply_at_start: true,
+        automatic: crate::Automatic::BOTH,
+        can_apply_automatically: true,
         state,
         state_detail: None,
         created_at_unix_s: 1_762_790_000,
@@ -182,7 +182,7 @@ fn a_profile_has_the_wire_shape_and_keeps_its_nulls() {
                 "subsystem_device_id": 7123, "revision_id": 161
             },
             "values": {"gpu_temp_limit_mc": 80000},
-            "apply_at_start": true, "can_apply_at_start": true,
+            "automatic": { "mains": true, "battery": true }, "can_apply_automatically": true,
             "state": "kept", "state_detail": null,
             "created_at_unix_s": 1762790000u64, "updated_at_unix_s": 1762790401u64,
             "last_applied_at_unix_s": 1762790401u64
@@ -194,13 +194,36 @@ fn a_profile_has_the_wire_shape_and_keeps_its_nulls() {
 
     // What can be applied at start is worked out from the values, and a
     // mark the values do not allow is cleared.
-    quiet.can_apply_at_start = false;
+    quiet.can_apply_automatically = false;
     quiet.refresh_computed();
-    assert!(quiet.can_apply_at_start && quiet.apply_at_start);
+    assert!(quiet.can_apply_automatically && quiet.automatic.any());
     quiet.values = TuningValues::default();
-    quiet.can_apply_at_start = true;
+    quiet.can_apply_automatically = true;
     quiet.refresh_computed();
-    assert!(!quiet.can_apply_at_start && !quiet.apply_at_start);
+    assert!(!quiet.can_apply_automatically && !quiet.automatic.any());
+}
+
+#[test]
+fn a_profile_stored_with_one_mark_has_it_for_both_supplies() {
+    // As every version up to 2026-12-21 wrote it.
+    for (written, marks) in [(true, Automatic::BOTH), (false, Automatic::NONE)] {
+        let mut older = serde_json::to_value(profile(Kept)).unwrap();
+        let fields = older.as_object_mut().unwrap();
+        fields.remove("automatic").unwrap();
+        fields.remove("can_apply_automatically").unwrap();
+        fields.insert("apply_at_start".into(), written.into());
+        fields.insert("can_apply_at_start".into(), true.into());
+        let read: Profile = serde_json::from_value(older).unwrap();
+        assert_eq!(read, Profile { automatic: marks, ..profile(Kept) });
+    }
+}
+
+#[test]
+fn marks_are_compared_one_by_one() {
+    let (mains, battery) = (Automatic { mains: true, battery: false }, Automatic { mains: false, battery: true });
+    assert!(mains.on(Supply::Mains) && !mains.on(Supply::Battery) && battery.on(Supply::Mains.other()));
+    assert_eq!((Automatic::BOTH.without(mains), mains.without(battery)), (battery, mains));
+    assert!(mains.within(Automatic::BOTH) && !Automatic::BOTH.within(mains) && Automatic::NONE.within(mains));
 }
 
 #[test]
@@ -210,14 +233,14 @@ fn a_draft_has_the_wire_shape() {
         name: "Evening".into(),
         gpu: Some(GpuId::new("pci-10de-2860-0100")),
         values: TuningValues { gpu_temp_limit_mc: Some(82_000), ..TuningValues::default() },
-        apply_at_start: false,
+        automatic: crate::Automatic::NONE,
     };
     let json = serde_json::to_value(&draft).unwrap();
     assert_eq!(
         json,
         serde_json::json!({
             "id": null, "name": "Evening", "gpu": "pci-10de-2860-0100",
-            "values": {"gpu_temp_limit_mc": 82000}, "apply_at_start": false
+            "values": {"gpu_temp_limit_mc": 82000}, "automatic": { "mains": false, "battery": false }
         })
     );
     assert_eq!(serde_json::from_value::<ProfileDraft>(json).unwrap(), draft);

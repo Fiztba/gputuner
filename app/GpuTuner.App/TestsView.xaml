@@ -63,7 +63,11 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Static vm:TestsViewModel.Stability}" Style="{StaticResource BodyStrong}" VerticalAlignment="Center" />
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{x:Static vm:TestsViewModel.Stability}" Style="{StaticResource BodyStrong}" />
+                            <TextBlock x:Name="StabilityNote" Text="{Binding StabilityNote}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                       Visibility="{Binding HasStabilityNote, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center"
                                     Visibility="{Binding ShowsBadge, Converter={StaticResource BoolToVisibility}}">
                             <ui:StateBadge x:Name="ResultBadge" Kind="{Binding BadgeKind}" Text="{Binding Badge}" HorizontalAlignment="Right" />
@@ -76,6 +80,9 @@
                                    Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
                     </Grid>
                     <local:TestRunPart x:Name="StabilityRun" Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
+                    <!-- What the pass alone would not say -->
+                    <TextBlock x:Name="PassedRemark" Text="{Binding PassedRemark}" Style="{StaticResource Caption}" Margin="0,12,0,0"
+                               Visibility="{Binding HasPassedRemark, Converter={StaticResource BoolToVisibility}}" />
                     <DockPanel x:Name="StartPart" Margin="0,16,0,0"
                                Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
                         <Button x:Name="StartButton" Content="{Binding StartWord}" MinWidth="96" Click="OnStart"

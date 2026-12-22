@@ -8,10 +8,12 @@
 //! see.
 
 use gt_core::validation::{
-    lasted_words, Comparison, Difference, LoadEnd, Measured, Side, TestFigures, TestKind,
-    TestOutcome, TestResult, TestRun, COMPARISON_ORDER, PIECE_SECONDS,
+    lasted_words, Comparison, Difference, LoadEnd, Measured, Side, TestEnding, TestFigures,
+    TestKind, TestOutcome, TestResult, TestRun, COMPARISON_ORDER, PIECE_SECONDS,
 };
-use gt_core::{GpuId, LimiterReason, TelemetrySample, TuningValues};
+use gt_core::{GpuId, SystemSample, TelemetrySample, TuningValues};
+
+use super::heat::{is_hot, Heat};
 
 /// How long the service waits for the next report. The client sends one a
 /// second.
@@ -65,8 +67,11 @@ pub(crate) struct Subject {
     /// When they were applied: tells an apply of the same values from this
     /// one.
     pub applied_at_unix_s: Option<u64>,
-    /// The profile they are, when they are exactly a profile's.
+    /// The profile they are, when they are exactly a profile's, applied as it or by hand.
     pub profile: Option<Tested>,
+    /// The power limit among the values, when it lies above the factory
+    /// maximum.
+    pub raised_power_limit_mw: Option<u32>,
     pub driver_version: Option<String>,
     pub vbios_version: Option<String>,
     pub load_version: String,
@@ -160,6 +165,27 @@ impl Gathered {
     }
 }
 
+/// The full load in the cycle of a stability test.
+const HEAVY: &str = "heavy";
+
+/// How often the battery gave power while the machine was on mains.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Battery {
+    known: u32,
+    helped: u32,
+}
+
+/// What the load is to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadNext {
+    /// To go on.
+    GoOn,
+    /// To end as one whose time is up: it has run long enough.
+    Finish,
+    /// To stop: the test was cancelled, or has ended already.
+    Stop,
+}
+
 /// The phase of the load whose power and temperature a comparison compares:
 /// the full load.
 const FULL: &str = "full";
@@ -186,10 +212,7 @@ impl Seen {
             let (sum, count) = self.core_temp_mc;
             self.core_temp_mc = (sum + i64::from(mc), count + 1);
         }
-        let hot = sample.limiter.as_ref().is_some_and(|limiter| {
-            limiter.contains(LimiterReason::Thermal) || limiter.contains(LimiterReason::ThermalHardware)
-        });
-        self.limited = (self.limited.0 + 1, self.limited.1 + u32::from(hot));
+        self.limited = (self.limited.0 + 1, self.limited.1 + u32::from(is_hot(sample)));
     }
 
     /// Whether the temperature limited it for most of the time.
@@ -238,6 +261,8 @@ pub(crate) struct Run {
     checks: u64,
     memory_bytes: Option<u64>,
     gathered: Gathered,
+    heat: Heat,
+    battery: Battery,
     compared: Compared,
 }
 
@@ -255,6 +280,8 @@ impl Run {
             checks: 0,
             memory_bytes: None,
             gathered: Gathered::default(),
+            heat: Heat::default(),
+            battery: Battery::default(),
             compared: Compared::default(),
         }
     }
@@ -267,14 +294,14 @@ impl Run {
         u32::try_from(self.lasted_ms(now) / 1000).unwrap_or(u32::MAX)
     }
 
-    /// Takes a report of the client. Whether the load is to stop.
+    /// Takes a report of the client. What the load is to do next.
     pub(crate) fn report(
         &mut self,
         phase: String,
         checks: u64,
         memory_bytes: Option<u64>,
         now: Moment,
-    ) -> bool {
+    ) -> LoadNext {
         self.reported = now;
         if self.phase.as_deref() != Some(phase.as_str()) {
             self.phase_since = now;
@@ -282,7 +309,24 @@ impl Run {
         self.phase = Some(phase);
         self.checks = self.checks.max(checks);
         self.memory_bytes = memory_bytes.or(self.memory_bytes);
-        self.told_to_stop.is_some()
+        if self.told_to_stop.is_some() {
+            LoadNext::Stop
+        } else if self.has_run_enough(now) {
+            LoadNext::Finish
+        } else {
+            LoadNext::GoOn
+        }
+    }
+
+    /// Whether a stability test has run long enough: its least time, and
+    /// until the heat has settled, but not past its longest. A comparison
+    /// ends by itself.
+    fn has_run_enough(&self, now: Moment) -> bool {
+        let kind = self.subject.kind;
+        let has_had = |seconds: u32| self.lasted_ms(now) >= u64::from(seconds) * 1000;
+        kind == TestKind::Stability
+            && has_had(kind.least_seconds())
+            && (self.heat.has_settled(now.awake_ms) != Some(false) || has_had(kind.seconds()))
     }
 
     /// Has the load told to stop with the next report. False when it has
@@ -296,6 +340,8 @@ impl Run {
     pub(crate) fn sample(&mut self, sample: &TelemetrySample, now: Moment) {
         self.gathered.add(sample);
         let since = now.awake_ms.saturating_sub(self.phase_since.awake_ms);
+        let heavy = self.phase.as_deref() == Some(HEAVY) && since >= COUNTS_AFTER_MS;
+        self.heat.add(sample, heavy, now.awake_ms);
         if self.phase.as_deref() != Some(FULL) || since < COUNTS_AFTER_MS {
             return;
         }
@@ -304,6 +350,12 @@ impl Run {
             Some((_, Side::Tune)) => self.compared.tune.add(sample),
             None => {}
         }
+    }
+
+    /// Gathers one sample of the machine's.
+    pub(crate) fn system_sample(&mut self, sample: &SystemSample) {
+        self.battery.known += u32::from(sample.battery_assist.is_some());
+        self.battery.helped += u32::from(sample.battery_assist == Some(true));
     }
 
     /// Notes that `side` is in force for `piece` of a comparison. The change
@@ -368,19 +420,26 @@ impl Run {
         (since(self.reported) >= SILENT_AFTER_MS).then_some(End::Silent)
     }
 
-    /// How long it still takes, in seconds: what is left of its length, or of
-    /// a comparison's pieces once they have begun.
-    fn left_s(&self, now: Moment) -> u32 {
+    /// How long it still takes, in seconds, and whether that is at most: what
+    /// is left of a stability test's least time, then of its longest; of a
+    /// comparison what is left of its longest while it warms up, then of its
+    /// pieces.
+    fn left(&self, now: Moment) -> (u32, bool) {
+        let (kind, lasted) = (self.subject.kind, self.lasted_s(now));
+        if kind == TestKind::Stability && lasted < kind.least_seconds() {
+            return (kind.least_seconds() - lasted, false);
+        }
         let Some((piece, _)) = self.compared.piece else {
-            return self.subject.kind.seconds().saturating_sub(self.lasted_s(now));
+            return (kind.seconds().saturating_sub(lasted), true);
         };
         let into = now.awake_ms.saturating_sub(self.compared.since.awake_ms) / 1000;
         let after = (COMPARISON_ORDER.len() as u32).saturating_sub(piece) * PIECE_SECONDS;
-        after + PIECE_SECONDS.saturating_sub(u32::try_from(into).unwrap_or(u32::MAX))
+        (after + PIECE_SECONDS.saturating_sub(u32::try_from(into).unwrap_or(u32::MAX)), false)
     }
 
     /// The test as clients see it.
     pub(crate) fn seen(&self, now: Moment) -> TestRun {
+        let (left_s, at_most) = self.left(now);
         TestRun {
             id: self.id,
             gpu: self.subject.gpu.clone(),
@@ -390,7 +449,8 @@ impl Run {
             started_at_unix_s: self.started_at_unix_s,
             seconds: self.subject.kind.seconds(),
             lasted_s: self.lasted_s(now).min(self.subject.kind.seconds()),
-            left_s: self.left_s(now),
+            left_s,
+            at_most,
             phase: self.phase.clone(),
             checks: self.checks,
             stopping: self.told_to_stop.is_some(),
@@ -402,8 +462,26 @@ impl Run {
     pub(crate) fn result(&self, end: &End, now: Moment, at_unix_s: u64) -> TestResult {
         let (outcome, detail) = self.verdict(end, now);
         let comparison = self.comparison().filter(|_| outcome == TestOutcome::Measured);
-        let figures = self.figures(now);
+        let ending = (self.subject.kind == TestKind::Stability && outcome == TestOutcome::Passed)
+            .then(|| self.ending(now));
+        let figures = TestFigures { ending, ..self.figures(now) };
         TestResult { comparison, ..result_of(&self.subject, outcome, detail, at_unix_s, figures) }
+    }
+
+    /// How the GPU ran over the last two minutes.
+    fn ending(&self, now: Moment) -> TestEnding {
+        let full = self.heat.under_full_load(now.awake_ms);
+        let [core_temp_mc, hotspot_temp_mc, memory_temp_mc] = self.heat.temps_mc(now.awake_ms);
+        TestEnding {
+            settled: self.heat.has_settled(now.awake_ms),
+            full_power_mw: full.power_mw,
+            limited_by: full.limited_by,
+            raised_power_limit_mw: self.subject.raised_power_limit_mw,
+            core_temp_mc,
+            hotspot_temp_mc,
+            memory_temp_mc,
+            battery_helped: self.battery.helped * 10 > self.battery.known,
+        }
     }
 
     fn figures(&self, now: Moment) -> TestFigures {
@@ -418,6 +496,7 @@ impl Run {
             power_peak_mw: gathered.power_peak_mw,
             core_temp_peak_mc: gathered.core_peak_mc,
             hotspot_temp_peak_mc: gathered.hotspot_peak_mc,
+            ending: None,
         }
     }
 
@@ -449,7 +528,9 @@ impl Run {
                 }
                 match (self.subject.kind, self.comparison()) {
                     (TestKind::Stability, _) => {
-                        let whole = lasted_words(self.subject.kind.seconds());
+                        // The load's count may end a moment before the service's.
+                        let minutes = (self.lasted_ms(now) + SHORT_BY_MS) / 60_000;
+                        let whole = lasted_words(u32::try_from(minutes * 60).unwrap_or(u32::MAX));
                         (Passed, format!("every answer was right for {whole}"))
                     }
                     (TestKind::Comparison, Some(found)) => (Measured, compared_words(found.full)),

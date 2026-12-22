@@ -15,8 +15,11 @@
         "values": {
           "gpu_temp_limit_mc": 80000
         },
-        "apply_at_start": true,
-        "can_apply_at_start": true,
+        "automatic": {
+          "mains": true,
+          "battery": true
+        },
+        "can_apply_automatically": true,
         "state": "kept",
         "state_detail": null,
         "created_at_unix_s": 1762790000,
@@ -36,8 +39,11 @@
         "values": {
           "gpu_temp_limit_mc": 76000
         },
-        "apply_at_start": false,
-        "can_apply_at_start": true,
+        "automatic": {
+          "mains": false,
+          "battery": false
+        },
+        "can_apply_automatically": true,
         "state": "failed",
         "state_detail": "the values were dropped while this profile was on trial: the driver was reset or another program changed them",
         "created_at_unix_s": 1762790100,

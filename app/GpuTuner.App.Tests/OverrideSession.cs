@@ -28,7 +28,6 @@ internal sealed partial class FakeOverride
     private readonly object _gate = new();
     private readonly List<JsonNode> _requests = [];
     private JsonObject _state = Example(Methods.GetOverride);
-    private bool _allow;
     private JsonObject? _outcome;
     private int _readsLeft;
     private bool _dropDue;
@@ -87,13 +86,6 @@ internal sealed partial class FakeOverride
     public void State(Action<JsonObject> change)
     {
         lock (_gate) change(_state);
-    }
-
-    /// <summary>The machine switch the fake reports.</summary>
-    public bool Allow
-    {
-        get { lock (_gate) return _allow; }
-        set { lock (_gate) _allow = value; }
     }
 
     public int Count(string method)
@@ -321,13 +313,7 @@ internal sealed partial class FakeOverride
                 case Methods.GetSettings:
                     return Ok(new JsonObject
                     {
-                        ["settings"] = new JsonObject { ["adapter_rating_mw"] = null, ["allow_unvalidated_overrides"] = _allow },
-                    });
-                case Methods.SetAllowUnvalidatedOverrides:
-                    _allow = request["params"]!["allow"]!.GetValue<bool>();
-                    return Ok(new JsonObject
-                    {
-                        ["settings"] = new JsonObject { ["adapter_rating_mw"] = 330000, ["allow_unvalidated_overrides"] = _allow },
+                        ["settings"] = new JsonObject { ["adapter_rating_mw"] = null },
                     });
                 case Methods.GetOverride:
                     return Ok(new JsonObject { ["state"] = gpu == Gpu ? _state.DeepClone() : NoMap(gpu ?? OtherGpu) });

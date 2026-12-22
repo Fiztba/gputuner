@@ -100,15 +100,15 @@ fn a_tune_client_is_refused_above_the_factory_maximum_with_access_denied() {
         name: "Raised".into(),
         gpu: Some(rig.id()),
         values: limit(190_000),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     };
     let stored = client.ok::<m::PutProfile>(json!({ "profile": draft })).profile;
     let error = client.refused(m::Apply::NAME, json!({ "gpu": gpu, "profile": stored.id }));
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::AccessDenied, NEEDS_OVERRIDE));
-    let marked = ProfileDraft { id: Some(stored.id.clone()), apply_at_start: true, ..draft };
+    let marked = ProfileDraft { id: Some(stored.id.clone()), automatic: gt_core::Automatic::BOTH, ..draft };
     let error = client.refused(m::PutProfile::NAME, json!({ "profile": marked }));
     assert_eq!(error.code, ErrorCode::AccessDenied);
-    assert!(error.message.contains("marking a limit above the factory maximum to be applied when the service starts needs an elevated administrator"), "{}", error.message);
+    assert!(error.message.contains("marking a limit above the factory maximum to be applied automatically needs an elevated administrator"), "{}", error.message);
     assert!(rig.controls.writes().iter().all(|&(_, value)| value <= 175_000), "nothing above");
     drop(client);
     rig.finish();
@@ -174,7 +174,7 @@ fn an_override_client_applies_a_profile_that_holds_a_raised_value() {
         name: "Raised".into(),
         gpu: Some(rig.id()),
         values: limit(190_000),
-        apply_at_start: false,
+        automatic: gt_core::Automatic::NONE,
     };
     let stored = client.ok::<m::PutProfile>(json!({ "profile": draft })).profile;
     let raw = client.call(m::Apply::NAME, json!({ "gpu": gpu, "profile": stored.id }));

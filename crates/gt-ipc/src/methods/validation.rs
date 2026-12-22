@@ -51,7 +51,7 @@ pub struct StartTestParams {
 pub struct StartTestResult {
     /// The test's number, for every later call about it.
     pub id: u64,
-    /// How long the load is to run, in seconds.
+    /// How long the load is to run at most, in seconds.
     pub seconds: u32,
     /// The PCI ids of the GPU, by which the load finds it.
     pub pci: Option<PciIds>,
@@ -79,6 +79,10 @@ pub struct ReportTestResult {
     /// Whether the load is to stop now: the test was cancelled, or has
     /// ended already.
     pub stop: bool,
+    /// Whether the load has had its time and is to end as one whose time is
+    /// up: the test has run long enough, and the heat has settled.
+    #[serde(default)]
+    pub enough: bool,
 }
 
 /// Parameters of `switch_test`: has the settings in force that the next piece

@@ -22,7 +22,7 @@ public sealed partial class OverrideViewModel
     internal Task Busy { get; private set; } = Task.CompletedTask;
 
     /// <summary>The section of the page a call's outcome line belongs under.</summary>
-    private enum Part { Plan, Foreign, KeepRemove, Allow, Reload, Image }
+    private enum Part { Plan, Foreign, KeepRemove, Reload, Image }
 
     /// <summary>
     /// One request of the page, with the words for each way it can end. <see cref="Send"/>
@@ -187,8 +187,7 @@ public sealed partial class OverrideViewModel
             case Part.Foreign: _foreignMessage = line; break;
             case Part.KeepRemove: _keepRemoveMessage = line; break;
             case Part.Reload: _reloadMessage = line; break;
-            case Part.Image: _imageMessage = line; break;
-            default: _allowMessage = line; break;
+            default: _imageMessage = line; break;
         }
     }
 
@@ -292,9 +291,8 @@ public sealed partial class OverrideViewModel
 
             // A session that ended meanwhile has taken the page over; this answer is not for it.
             if (!ReferenceEquals(_client, client)) return false;
-            // Another GPU was selected meanwhile: the line would be about the wrong one. The
-            // machine switch is the machine's, not a GPU's.
-            if (call.Part == Part.Allow || string.Equals(gpu, _gpu, StringComparison.Ordinal))
+            // Another GPU was selected meanwhile: the line would be about the wrong one.
+            if (string.Equals(gpu, _gpu, StringComparison.Ordinal))
             {
                 Report(call.Part, message, failed);
             }

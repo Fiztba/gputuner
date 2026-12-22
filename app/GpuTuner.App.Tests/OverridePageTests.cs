@@ -50,7 +50,6 @@ public sealed class OverridePageTests
     private static readonly string[] OverrideWrites =
     [
         Methods.ApplyOverride, Methods.KeepOverride, Methods.RemoveOverride, Methods.RemoveForeignOverride,
-        Methods.SetAllowUnvalidatedOverrides,
     ];
 
     internal const string ScreenNotBack =
@@ -143,13 +142,10 @@ public sealed class OverridePageTests
         {
             await session.Ui.Run(() => session.Page.Ask = ask);
             await session.Press(p => p.RemoveAsync());
-            await session.Press(p => p.SetAllowAsync(true));
         }
 
         Assert.Equal(0, session.Fake.Count(Methods.RemoveOverride));
         Assert.Equal(0, session.Fake.Count(Methods.ReloadDriver));
-        Assert.Equal(0, session.Fake.Count(Methods.SetAllowUnvalidatedOverrides));
-        Assert.False(await session.Read(p => p.AllowChecked));
     }
 
     /// <summary>
@@ -294,51 +290,6 @@ public sealed class OverridePageTests
             Assert.False(session.Page.HasForeign);
             Assert.True(session.Page.IsKeyEmpty);
         });
-    }
-
-    [Fact]
-    public async Task SwitchingTheAllowSettingOnAsksFirstAndTheBoxShowsWhatTheServiceStored()
-    {
-        await using var session = await OverrideSession.StartAsync(s => s.Elevated = true);
-
-        session.Answers.Enqueue(false);
-        await session.Press(p => p.SetAllowAsync(true));
-        var question = Assert.Single(session.Questions);
-        Assert.Same(OverrideViewModel.AllowQuestion, question);
-        Assert.Equal(0, session.Fake.Count(Methods.SetAllowUnvalidatedOverrides));
-        Assert.False(await session.Read(p => p.AllowChecked));
-        Assert.Equal("Allow raises that are not validated?", question.Title);
-        Assert.Equal(
-            ["No validation exists yet; without this no maximum can be raised.", "It holds for the whole machine until it is switched off."],
-            question.Lines);
-        Assert.Equal(("Allow", "Cancel"), (question.GoLabel, question.CancelLabel));
-        Assert.True(question.IsCaution);
-        Assert.Equal("Validation would be a thermal soak that shows a raised maximum is safe on this machine.", question.Details);
-
-        await session.Press(p => p.SetAllowAsync(true));
-        Assert.Equal(2, session.Questions.Count);
-        Assert.True(JsonNode.DeepEquals(
-            JsonNode.Parse("{\"allow\":true}"),
-            Assert.Single(session.Fake.Requests(Methods.SetAllowUnvalidatedOverrides))["params"]));
-        await session.Ui.Run(() =>
-        {
-            Assert.True(session.Page.AllowChecked);
-            Assert.Equal("Switched on for this machine.", session.Page.AllowMessage);
-            Assert.StartsWith("On: a power ceiling may be raised", session.Page.AllowLine);
-        });
-
-        // Switching it off asks nothing.
-        await session.Press(p => p.SetAllowAsync(false));
-        Assert.Equal(2, session.Questions.Count);
-        Assert.False(await session.Read(p => p.AllowChecked));
-        Assert.Equal("Switched off for this machine.", await session.Read(p => p.AllowMessage));
-
-        // A refusal leaves the box showing what is stored.
-        session.Fake.Respond = Answer(
-            Methods.SetAllowUnvalidatedOverrides, _ => FakeOverride.Refusal("not_available", "the settings file is locked"));
-        await session.Press(p => p.SetAllowAsync(true));
-        Assert.False(await session.Read(p => p.AllowChecked));
-        Assert.Equal("Not changed. The settings file is locked.", await session.Read(p => p.AllowMessage));
     }
 
     [Fact]

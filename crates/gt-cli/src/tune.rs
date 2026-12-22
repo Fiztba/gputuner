@@ -151,6 +151,9 @@ pub(crate) struct Gpu {
     /// Its PCI ids as the wire carries them (`identity.pci`): the GPU model
     /// a profile is matched by. `None` when the GPU reports none.
     pub model: Option<Value>,
+    /// False for a GPU that only Windows' own counters are read of: nothing
+    /// of it can be set.
+    pub settable: bool,
 }
 
 impl Gpu {
@@ -174,6 +177,7 @@ pub(crate) fn gpus_of(system: &Value) -> Vec<Gpu> {
             id: identity["id"].as_str()?.to_owned(),
             name: name.map(str::to_owned),
             model,
+            settable: listed["backend"] != "generic",
         })
     };
     list(&system["gpus"]).iter().filter_map(gpu).collect()
@@ -201,14 +205,19 @@ pub(crate) fn chosen(mut gpus: Vec<Gpu>, wanted: Option<&str>) -> Result<Vec<Gpu
 }
 
 /// The one GPU a change goes to: the one named with `--gpu`, or the
-/// machine's only GPU. With several GPUs and none named, the change is
-/// refused with their ids; a GPU is never picked for the user.
+/// machine's only GPU, or the only one of which anything can be set (a
+/// laptop's processor graphics have nothing to set). With several and none
+/// named, the change is refused with their ids; a GPU is never picked for
+/// the user among those that could be meant.
 pub(crate) fn the_one(
     gpus: Vec<Gpu>,
     wanted: Option<&str>,
     command: &str,
 ) -> Result<Gpu, CliError> {
     let mut chosen = chosen(gpus, wanted)?;
+    if chosen.iter().filter(|gpu| gpu.settable).count() == 1 {
+        chosen.retain(|gpu| gpu.settable);
+    }
     match chosen.len() {
         0 => Err(CliError::NoGpu),
         1 => Ok(chosen.remove(0)),

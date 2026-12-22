@@ -71,7 +71,7 @@ GPU {NVIDIA_LABEL}
     assert!(text.starts_with(&start), "{text}");
     let end = format!(
         "
-This plan could not be applied now: 6 things stand in the way.
+This plan could not be applied now: 5 things stand in the way.
 
 {RECOVERY}
 

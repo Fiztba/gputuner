@@ -15,16 +15,20 @@
 //!   ([`super::fan_loop`]);
 //! - a kept fan setting found gone after the machine woke or an adapter
 //!   restarted is applied again, once (the owner's decision of 2026-12-08,
-//!   brief P61-B).
+//!   brief P61-B);
+//! - a power limit the driver let go of because the machine was unplugged
+//!   or plugged in, or runs on battery, is written again
+//!   ([`super::sharing`]).
 
 use gt_core::{
-    Commanded, ControlId, ControlReading, FanSetting, IncidentKind, Partial, Profile,
+    Commanded, ControlId, ControlReading, FanSetting, GpuId, IncidentKind, Partial, Profile,
     ProfileEvent, TuningState, TuningValues,
 };
 
 use super::apply::Request;
 use super::recover::describe;
 use super::safeguard::{Aside, Done};
+use super::sharing::limit_let_go;
 use super::store::{JournalEntry, Phase};
 use super::write::{check_with, current_of, named, Check};
 use super::{no_map, no_raised, unix_now, ApplyLevel, Home, Target, Tuning};
@@ -52,6 +56,11 @@ impl Gone {
     /// Whether nothing was found changed.
     pub(super) fn is_empty(&self) -> bool {
         self.changed.is_empty()
+    }
+
+    /// Whether `id` is what changed, and nothing else.
+    pub(super) fn only(&self, id: ControlId) -> bool {
+        matches!(self.changed.as_slice(), [(one, _)] if *one == id)
     }
 
     /// Whether the fans are among what changed.
@@ -150,10 +159,16 @@ impl Tuning {
     /// an adapter restarted is applied again, once. It also hands each
     /// loop the temperature limit read now, and notes when each fan setting
     /// was seen in place.
+    ///
+    /// A power limit the driver let go of when it shared out the power anew
+    /// is **written again** and nothing is dropped ([`super::sharing`]).
+    /// `anew` answers whether that may be why, and is asked only when such a
+    /// limit is found, before the operation is taken.
     pub(crate) fn check_applied(
         &self,
         home: &Home<'_>,
         targets: &[Target<'_>],
+        anew: &dyn Fn(&GpuId) -> bool,
     ) -> (Vec<TuningState>, Vec<String>) {
         let (mut dropped, mut lines) = (Vec::new(), self.hand_back_owed(targets, false));
         let (watched, mut generation) = {
@@ -183,11 +198,11 @@ impl Tuning {
             let commanded = self.commanded_for(target.id, &entry.applied);
             let found = gone(target, &read, &entry.applied, commanded);
             if found.is_empty() && !unlooped(self) {
-                if found.in_place.fans.is_some() {
-                    self.fan_loops.seen(target.id);
-                }
+                self.fan_loops.seen(target.id);
+                self.sharing.done(target.id);
                 continue;
             }
+            let let_go = limit_let_go(&found, &read, &entry.applied) && anew(target.id);
             // What was read is only worth acting on when nothing changed
             // the journal meanwhile: an apply or a revert writes the
             // hardware on purpose, and so does the fan loop.
@@ -200,9 +215,19 @@ impl Tuning {
                 generation = self.mem().generation;
                 continue;
             }
+            let cut_out = let_go.then(|| self.cut_out(target.id)).flatten();
+            if let_go && cut_out.is_none() {
+                if let Some(said) = self.limit_again(target, &entry) {
+                    lines.extend(said);
+                    self.fan_loops.seen(target.id);
+                    continue;
+                }
+            }
+            self.sharing.done(target.id);
             let raised = self.raised_now(&entry.gpu);
             if !raised.is_empty() {
-                let detail = found.sentence(false, &found.in_place);
+                let mut detail = found.sentence(false, &found.in_place);
+                detail.push_str(&cut_out.unwrap_or_default());
                 let aside = Aside {
                     gpu: entry.gpu.clone(),
                     raised,
@@ -276,6 +301,11 @@ impl Tuning {
         // The profile first, so that the list a listener asks for after the
         // tuning event already shows what became of it.
         if let Some(profile) = self.profile_of(entry) {
+            // A sleep and a restart of the adapter take the values with
+            // them; anything else may be the tune's own doing.
+            if self.fan_loops.since_seen(gpu).is_none() {
+                self.switching.lost(&profile.id);
+            }
             let why = Some(DROPPED_ON_TRIAL.to_owned());
             self.profiles.note(home, &profile.id, ProfileEvent::Dropped, why, unix_now());
         }

@@ -32,9 +32,6 @@ public sealed partial class OverrideViewModel
     /// <summary>True once the service answered that it does not know the override.</summary>
     internal bool IsOlder => _older;
 
-    /// <summary>What the machine setting says; null while it is not known.</summary>
-    internal bool? AllowsUnvalidated => _settings?.AllowUnvalidatedOverrides;
-
     /// <summary>True while a call or a flow of the override's own is under way.</summary>
     internal bool IsBusy => _calling || _carrying;
 
@@ -88,7 +85,6 @@ public sealed partial class OverrideViewModel
     private string LineOf(Part part, string gpu)
     {
         if (part == Part.Image && string.Equals(gpu, _gpu, StringComparison.Ordinal)) return _imageMessage.Text;
-        if (part == Part.Allow) return _allowMessage.Text;
         return Said(part, gpu).TrimEnd();
     }
 
@@ -125,32 +121,6 @@ public sealed partial class OverrideViewModel
             });
         var ok = await Start(client, gpu, call);
         return ok && planned is not null ? (planned, string.Empty) : (null, NonEmpty(LineOf(Part.Plan, gpu), NotCheckedLine));
-    }
-
-    /// <summary>
-    /// Switches "allow ceilings that have not been validated" on, when the plan named its blocker:
-    /// the one question before covered it. A refusal is said as "Not raised: " and the service's
-    /// sentence, not with the switch's own "Not changed.".
-    /// </summary>
-    internal async Task<RaiseStep> AllowForRaiseAsync()
-    {
-        if (_client is not { } client) return new RaiseStep(false, NotConnected);
-        var ok = await Start(client, _gpu, AllowCall(client, allow: true));
-        return ok && _settings?.AllowUnvalidatedOverrides == true
-            ? RaiseStep.Ok
-            : new RaiseStep(false, NotRaisedLine(NonEmpty(_allowMessage.Text, "The switch was not set.")));
-    }
-
-    private const string AllowRefusedLead = "Not changed. ";
-
-    /// <summary>"Not changed. The setting ..." becomes "Not raised: the setting ...".</summary>
-    internal static string NotRaisedLine(string line)
-    {
-        if (!line.StartsWith(AllowRefusedLead, StringComparison.Ordinal) || line.Length <= AllowRefusedLead.Length) return line;
-        var rest = line[AllowRefusedLead.Length..];
-        // "The setting ..." reads on after the colon in lower case; "GPUTuner ..." keeps its capitals.
-        if (rest.Length > 1 && char.IsLower(rest[1])) rest = char.ToLowerInvariant(rest[0]) + rest[1..];
-        return "Not raised: " + rest;
     }
 
     /// <summary>

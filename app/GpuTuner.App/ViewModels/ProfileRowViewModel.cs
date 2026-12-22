@@ -9,7 +9,8 @@ namespace GpuTuner.App.ViewModels;
 /// administrator; empty when they do not.
 /// </summary>
 internal readonly record struct ProfileSwitches(
-    bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart, string ElevationText = "")
+    bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart, string ElevationText = "",
+    bool CanSetOnBattery = false, bool HasBattery = false)
 {
     /// <summary>The line about rights, never null (a default value of the struct has none).</summary>
     public string Elevation => ElevationText ?? string.Empty;
@@ -28,7 +29,6 @@ public sealed class ProfileRowViewModel : ObservableObject
     private string _valuesText = string.Empty;
     private string _stateText = string.Empty;
     private bool _stateIsCaution;
-    private bool _applyAtStart;
     private ProfileSwitches _switches;
     private string _shortValues = string.Empty;
     private string _testNote = string.Empty;
@@ -65,6 +65,7 @@ public sealed class ProfileRowViewModel : ObservableObject
             Raise(nameof(KeepLabel));
             Raise(nameof(DeleteLabel));
             Raise(nameof(AtStartLabel));
+            Raise(nameof(OnBatteryLabel));
         }
     }
 
@@ -92,17 +93,27 @@ public sealed class ProfileRowViewModel : ObservableObject
     /// <summary>True while Delete may be pressed. False while the profile is applied.</summary>
     public bool CanDelete => _switches.CanDelete;
 
+    /// <summary>True on a PC with a battery: then the row has a switch for each power source.</summary>
+    public bool HasBattery => _switches.HasBattery;
+
     /// <summary>
-    /// True while "Apply when Windows starts" may be changed: the service says this profile's
-    /// values allow it.
+    /// True while the row's first switch may be changed: the service says this profile's values
+    /// allow it.
     /// </summary>
     public bool CanSetAtStart => _switches.CanSetAtStart;
 
+    /// <summary>The same for the switch for the battery.</summary>
+    public bool CanSetOnBattery => _switches.CanSetOnBattery;
+
     /// <summary>
-    /// Whether the service has this profile marked "apply at start". The box shows what is
-    /// stored: a click asks the service and the box follows the answer.
+    /// The row's first switch: whether the service applies this profile by itself while the PC is
+    /// plugged in, or on a PC without a battery when Windows starts. It shows what is stored: a
+    /// click asks the service and the switch follows the answer.
     /// </summary>
-    public bool ApplyAtStart { get => _applyAtStart; private set => Set(ref _applyAtStart, value); }
+    public bool ApplyAtStart => HasBattery ? Profile.Automatic.Mains : Profile.Automatic.Any;
+
+    /// <summary>The switch for the battery, on a PC that has one.</summary>
+    public bool ApplyOnBattery => Profile.Automatic.Battery;
 
     /// <summary>What a screen reader calls this row's Apply button: every row has one.</summary>
     public string ApplyLabel => "Apply " + TuningViewModel.ProfileNamed(_name);
@@ -111,7 +122,10 @@ public sealed class ProfileRowViewModel : ObservableObject
 
     public string DeleteLabel => "Delete " + TuningViewModel.ProfileNamed(_name);
 
-    public string AtStartLabel => "Apply " + TuningViewModel.ProfileNamed(_name) + " when Windows starts";
+    public string AtStartLabel => "Apply " + TuningViewModel.ProfileNamed(_name)
+        + (HasBattery ? " when plugged in" : " when Windows starts");
+
+    public string OnBatteryLabel => "Apply " + TuningViewModel.ProfileNamed(_name) + " on battery";
 
     /// <summary>
     /// Shows <paramref name="profile"/> (the same profile, as the service sent it now).
@@ -126,7 +140,7 @@ public sealed class ProfileRowViewModel : ObservableObject
         ShortValues = TuningViewModel.ShortProfileValues(profile.Values, controls);
         StateText = TuningViewModel.DescribeProfileState(profile);
         StateIsCaution = profile.State is ProfileState.Failed or ProfileState.Suspect;
-        ApplyAtStart = profile.ApplyAtStart;
+        ShowStoredMark();
         RaiseBadge();
     }
 
@@ -154,6 +168,14 @@ public sealed class ProfileRowViewModel : ObservableObject
         if (before.CanKeep != switches.CanKeep) Raise(nameof(CanKeep));
         if (before.CanDelete != switches.CanDelete) Raise(nameof(CanDelete));
         if (before.CanSetAtStart != switches.CanSetAtStart) Raise(nameof(CanSetAtStart));
+        if (before.CanSetOnBattery != switches.CanSetOnBattery) Raise(nameof(CanSetOnBattery));
+        if (before.HasBattery != switches.HasBattery)
+        {
+            Raise(nameof(HasBattery));
+            Raise(nameof(AtStartLabel));
+            ShowStoredMark();
+        }
+
         if (before.Elevation != switches.Elevation)
         {
             Raise(nameof(ElevationText));
@@ -201,10 +223,14 @@ public sealed class ProfileRowViewModel : ObservableObject
     public bool HasTestNote => _testNote.Length > 0;
 
     /// <summary>
-    /// Makes the box show the stored mark again. A click ticks or clears the box by itself;
-    /// this takes that back until the service has answered.
+    /// Makes the switches show the stored marks again. A click turns a switch by itself; this takes
+    /// that back until the service has answered.
     /// </summary>
-    internal void ShowStoredMark() => Raise(nameof(ApplyAtStart));
+    internal void ShowStoredMark()
+    {
+        Raise(nameof(ApplyAtStart));
+        Raise(nameof(ApplyOnBattery));
+    }
 
     public override string ToString() => _name;
 }
