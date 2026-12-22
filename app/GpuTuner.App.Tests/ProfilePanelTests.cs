@@ -64,7 +64,11 @@ public sealed class ProfilePanelTests
         var texts = Row().Descendants(Wpf + "TextBlock").Select(t => Attr(t, "Text")).ToList();
 
         Assert.Equal(
-            ["{Binding Name}", "{Binding ShortValues}", "{x:Static ui:StateGlyphs.Attention}", "{Binding RightsNote}"],
+            [
+                "{Binding Name}", "{Binding ShortValues}",
+                "{x:Static ui:StateGlyphs.Attention}", "{Binding RightsNote}",
+                "{x:Static ui:StateGlyphs.Attention}", "{Binding TestNote}",
+            ],
             texts);
         var badge = Row().Descendants().Single(e => e.Name.LocalName == "StateBadge");
         Assert.Equal("{Binding Badge}", Attr(badge, "Text"));

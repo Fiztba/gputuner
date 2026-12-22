@@ -1,5 +1,6 @@
 //! The GPUs Windows knows, and its software adapter.
 
+use crate::args::Ids;
 use windows::core::{Error, Interface};
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{
@@ -20,6 +21,8 @@ pub struct Adapter {
     pub name: String,
     /// The number Windows gave it for this run of Windows.
     pub luid: u64,
+    /// Its PCI ids.
+    pub ids: Ids,
 }
 
 fn luid_number(luid: LUID) -> u64 {
@@ -36,7 +39,14 @@ impl Adapter {
             String::from_utf16_lossy(&description.Description[..end.unwrap_or(128)]).trim().to_owned();
         let software = description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
             || (description.VendorId, description.DeviceId) == BASIC_DRIVER;
-        Ok((Adapter { dxgi, name, luid: luid_number(description.AdapterLuid) }, software))
+        // Windows gives each as 32 bits; a PCI id has 16. The board's two
+        // are one number: the device above the vendor.
+        let ids = Ids {
+            vendor: description.VendorId as u16,
+            device: description.DeviceId as u16,
+            board: Some((description.SubSysId as u16, (description.SubSysId >> 16) as u16)),
+        };
+        Ok((Adapter { dxgi, name, luid: luid_number(description.AdapterLuid), ids }, software))
     }
 
     pub(super) fn dxgi(&self) -> &IDXGIAdapter1 {
@@ -77,6 +87,11 @@ pub fn list() -> Result<Vec<Adapter>, Error> {
         }
     }
     Ok(found)
+}
+
+/// Every GPU with the PCI ids `ids`.
+pub fn with_ids(ids: &Ids) -> Result<Vec<Adapter>, Error> {
+    Ok(list()?.into_iter().filter(|adapter| ids.name(&adapter.ids)).collect())
 }
 
 /// The GPU with the number `luid`; `None` when there is none.

@@ -78,15 +78,15 @@ public sealed class ProfileTextTests
         Assert.Equal(
             "Values this window does not show",
             TuningViewModel.DescribeProfileValues(Values("{\"fan_speed_percent\":60}")));
-        // The memory clock offset is named, in MHz with its sign, as the service says it.
+        // The memory clock is named, in MHz with its sign.
         Assert.Equal(
-            "GPU temperature limit 80 °C, memory clock offset +250 MHz",
+            "GPU temperature limit 80 °C, memory clock +250 MHz",
             TuningViewModel.DescribeProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":250000}")));
-        Assert.Equal("Memory clock offset +150 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":150000}")));
-        Assert.Equal("Memory clock offset -200 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":-200000}")));
-        Assert.Equal("Memory clock offset 0 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":0}")));
+        Assert.Equal("Memory clock +150 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":150000}")));
+        Assert.Equal("Memory clock -200 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":-200000}")));
+        Assert.Equal("Memory clock +0 MHz", TuningViewModel.DescribeProfileValues(Values("{\"mem_clock_offset_khz\":0}")));
         Assert.Equal(
-            "Temperature 80 °C · Memory clock offset +150 MHz",
+            "Temperature 80 °C · Memory clock +150 MHz",
             TuningViewModel.ShortProfileValues(Values("{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":150000}")));
         Assert.Equal("Sets no value", TuningViewModel.DescribeProfileValues(new TuningValues()));
         Assert.Equal("Sets no value", TuningViewModel.DescribeProfileValues(null));
@@ -314,8 +314,8 @@ public sealed class ProfileTextTests
     public void TheSectionsNotesAndRefusalsAreAsWritten()
     {
         Assert.Equal(
-            "Only kept profiles whose values cannot make the GPU unstable are applied when Windows " +
-            "starts, and a start that did not survive two minutes turns it off.",
+            "Only kept profiles are applied when Windows starts, and one that changes a clock only " +
+            "after it passed the stability test. A start that did not survive two minutes turns it off.",
             new TuningViewModel().AtStartNoteText);
         Assert.Equal("No profile is stored for this GPU model yet.", TuningViewModel.NoProfiles);
         Assert.Equal("It is on trial until you press Keep.", TuningViewModel.OnTrialHint);

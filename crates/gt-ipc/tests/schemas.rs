@@ -333,6 +333,70 @@ fn check_vf_curve_examples(seen: &mut BTreeSet<String>) {
 }
 
 /// The rules a power reading obeys whatever machine it comes from.
+/// The six methods of the tests of a tune.
+fn check_validation_methods(seen: &mut BTreeSet<String>) {
+    use gt_core::validation::{LoadEnd, TestOutcome};
+    use gt_ipc::methods as m;
+
+    let shown = check_method::<m::GetTest>(seen).state;
+    let run = shown.run.expect("a test is under way");
+    assert_eq!((run.seconds, run.stopping), (gt_core::validation::STABILITY_SECONDS, false));
+    let begun = check_method::<m::StartTest>(seen);
+    let first = begun.state.run.expect("it has begun");
+    assert_eq!((begun.id, begun.seconds, first.phase), (first.id, first.seconds, None));
+    assert!(begun.pci.is_some());
+    assert!(!check_method::<m::ReportTest>(seen).stop);
+    assert!(!check_method::<m::SwitchTest>(seen).stop);
+    let asked: m::EndTestParams =
+        serde_json::from_value(load("end_test.request.json")["params"].clone()).unwrap();
+    assert_eq!(asked.end, LoadEnd::Wrong);
+    let ended = check_method::<m::EndTest>(seen);
+    assert_eq!(ended.result.outcome, TestOutcome::Failed);
+    assert!(ended.state.run.is_none());
+    // Its own settings, and a tune: the second is the one that has ended.
+    let [own, tune] = &ended.state.results[..] else { panic!("two results") };
+    assert!(own.values.is_none() && own.profile.is_none());
+    assert_eq!((tune.values.is_some(), &tune.result), (true, &ended.result));
+    assert!(check_method::<m::CancelTest>(seen).state.run.is_some_and(|run| run.stopping));
+}
+
+/// The end of a comparison, their event, and a profile with a result.
+fn check_validation_examples(seen: &mut BTreeSet<String>) {
+    use gt_core::validation::TestOutcome;
+    use gt_ipc::methods as m;
+
+    // A comparison: what the client hands on, and what the service makes of it.
+    let name = "end_test_comparison.request.json";
+    let request: Request = round_trip(name, &load(name));
+    let asked = round_trip::<m::EndTestParams>(name, &request.params);
+    let [full, narrow, memory] =
+        asked.measured.expect("it measured").differences().expect("it ran to its end");
+    seen.insert(name.to_owned());
+    let name = "end_test_comparison.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let result = round_trip::<m::EndTestResult>(name, &response.outcome.expect("a result"));
+    assert_eq!(result.result.outcome, TestOutcome::Measured);
+    let came_to = result.result.comparison.expect("a comparison");
+    assert_eq!([came_to.full, came_to.narrow, came_to.memory], [full, narrow, memory]);
+    assert!(full.clear && narrow.clear && !memory.clear);
+    seen.insert(name.to_owned());
+
+    let name = "test.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, m::TEST_EVENT);
+    round_trip::<m::TestEvent>(name, &event.data);
+    seen.insert(name.to_owned());
+
+    let name = "list_profiles_tested.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let result = response.outcome.expect("a list");
+    let list = round_trip::<m::ListProfilesResult>(name, &result);
+    let profile = &list.profiles[0];
+    assert!(profile.needs_its_test() && profile.tests.stability_passed());
+    assert!(profile.apply_at_start && profile.can_apply_at_start);
+    seen.insert(name.to_owned());
+}
+
 fn check_power_reading(power: &PowerReading) {
     // The limit in force and its source come together, and the source holds
     // the value it is said to come from.
@@ -632,6 +696,7 @@ fn every_schema_file_round_trips_through_its_type() {
         assert_eq!(m.total_mw, Some(m.cpu_mw.unwrap() + m.gpus_mw.unwrap() + m.reserve_mw));
         assert_eq!(Some(m.limit_mw), state.limit_in_use_mw);
     }
+    check_validation_methods(&mut seen);
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     seen.extend(limits_examples);
@@ -862,6 +927,7 @@ fn every_schema_file_round_trips_through_its_type() {
 
     check_fans_examples(&mut seen);
     check_vf_curve_examples(&mut seen);
+    check_validation_examples(&mut seen);
 
     // A file nobody checks would be an untested example.
     let on_disk: BTreeSet<String> = std::fs::read_dir(schemas_dir())
@@ -900,7 +966,13 @@ fn access_levels_follow_the_contract() {
             | Method::DeleteProfile
             | Method::Keep
             | Method::SetCpuCap
-            | Method::ClearCpuCap => Access::Tune,
+            | Method::ClearCpuCap
+            // A test that failed puts back what is applied.
+            | Method::StartTest
+            | Method::ReportTest
+            | Method::SwitchTest
+            | Method::EndTest
+            | Method::CancelTest => Access::Tune,
             // The first step towards a change beyond factory limits.
             Method::PutFirmwareImage
             | Method::ReadFirmwareImage

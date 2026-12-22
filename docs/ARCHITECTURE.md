@@ -80,7 +80,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 | `gputuner-service.exe` | Rust | Owns all hardware access. Samples telemetry in the background, keeps the baseline, serves clients over a named pipe. Installed, it is a Windows service that runs as LocalSystem and starts with Windows; `--console` runs it in the foreground for development. |
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
 | `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 10 (since 2026-12-06; the runtime is inside the window, "The setup program") | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
-| `gputuner-load.exe` (since 2026-12-21; not installed yet) | Rust | The load a test of a tune runs on the GPU, with answers that are known ("Milestone 3: validation"). Runs in the user's session with the user's rights; changes no setting. |
+| `gputuner-load.exe` (since 2026-12-21) | Rust | The load a test of a tune runs on the GPU, with answers that are known ("Milestone 3: validation"). The command line starts it from its own folder and stops it; it runs in the user's session with the user's rights, changes no setting and does not know the service. Every build holds it. |
 | overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
 
 The service is small and native because it runs during games: no runtime to load,
@@ -571,15 +571,16 @@ so Windows' own prompt comes before it starts; it raises rights in no other way.
    system folder. Rights are checked as install checks them; without them it says so
    and ends. Every name in the payload must be one of the programs or the window's
    libraries, with the programs every build holds among them (two; three since the
-   second slice).
+   second slice, four since 2026-12-21).
 2. *The question.* Cancel ends it with nothing changed.
 3. *Unpack.* A new folder beside the program folder, `GPUTuner2-setup.` and sixteen
    random hex digits, created new with the staging folder's owner and access list;
    a folder of that name already there stops the setup. Each file is created new,
    written from the payload, flushed, read back and compared by SHA-256 with the
    payload's own value. No file is held whole in memory.
-4. *Install.* `gputuner.exe service install` is started from that folder, with no
-   console window, its output kept. The setup waits up to ten minutes; past that it
+4. *Install.* Since 2026-12-21 the app's open windows are closed first ("The setup
+   closes the app and opens it again"). `gputuner.exe service install` is started from
+   that folder, with no console window, its output kept. The setup waits up to ten minutes; past that it
    says so and ends, and ends no process.
 5. *Clear up.* The files it wrote are removed by name, then the folder. Folders an
    interrupted setup left (`GPUTuner2-setup.*` beside the program folder) are removed
@@ -786,7 +787,7 @@ files, an icon. The decisions below are the lead's and the owner's to reverse.
 starts a removal by running one command, and that command has to ask for rights and
 show a dialog; the command line program does neither (it is a console program that
 ordinary users run). So every build now holds three programs: the service, the command
-line and the remove program. Install, `stage`, uninstall and status treat the third
+line and the remove program (four since 2026-12-21, with the load of "Milestone 3"). Install, `stage`, uninstall and status treat the third
 as they treat the command line program: the same source check, the same access list
 (Users read and run it, since Windows starts it as the signed-in user before its
 prompt), required in a build as the command line program is. It is moved into place
@@ -914,7 +915,33 @@ Microsoft Learn's reference of the shell's interfaces: the shell windows object
 that `IShellDispatch2::ShellExecute` with the full path of the installed window. When
 any step fails (no desktop shell running, for one) the page says that GPUTuner is
 installed and could not be opened from here, and to open it from the Start menu. The
-setup never falls back to starting the window itself.
+setup never falls back to starting the window itself. An app that was open before is
+opened the same way without the button (below).
+
+*The setup closes the app and opens it again (owner, 2026-12-21: "running the setup with an
+older version running, should auto close and reopen the app").* `open_windows.rs`, `steps.rs`.
+
+- *When:* once the payload is checked and unpacked, right before install is started. A setup
+  that fails before that closes nothing.
+- *What:* the visible windows on this desktop whose program is the window program in the program
+  folder, or one an earlier install set aside there and that still runs. Each gets what its own
+  close button sends (`WM_CLOSE`, posted), again at every look, for up to ten seconds; its
+  program is then waited for, for up to three. **No process is ended.** What was set in the
+  window and not applied is lost, as with its close button.
+- *A window that does not close* holds nothing up: install goes on, nothing is opened, and the
+  window says by its bar that it is from before the update. The same goes for a window of another
+  person signed in at the same time, and for an install from the command line.
+- *After install* the app is opened once, however many windows there were, through the desktop's
+  shell, so without administrator rights, also when the one that was closed had them.
+- *When there is nothing to say, the setup ends without its last page:* the app coming back shows
+  that it went well. When there is (a warning, no Start menu entry, `--details`), the page comes
+  first, with Close and without Open GPUTuner, and the app after it. An app that was not open is
+  not opened: the last page is as it was.
+- *After an install that failed* nothing is opened; the details say that the app was closed.
+- `gputuner-setup-preview --finish <folder>` does this part without an install. Tried with it on
+  a desktop that is never shown (`local/analysis/setup/`): one, two and three real windows
+  closed and the dialog ended itself within half a second.
+- The remove program does not close the app; nobody asked for it.
 
 *A version on the files.* The setup and the remove program carry a version resource:
 the workspace's version, the product name GPUTuner, the company name Fiztba, and a
@@ -2459,9 +2486,10 @@ compatibility report" and the version. Each page has one job:
 |---|---|---|---|
 | Overview | what the GPU and the machine are doing now | the GPU's name and one state word; the live readings as large numbers with their limits (power, temperature, load, memory, clocks, fans); the power source and battery; at most three "needs attention" bars, one line each | the GPU's identity (vendor, firmware, driver, ids, backend), the baseline's findings, unverified hardware, why a resting GPU is kept awake |
 | Limits | change what the GPU is allowed, above the factory maximum too, and what the processor's groups of cores are allowed | one row per limit that can be changed: name, slider, value; under them a caption "Processor" and one row for each group of cores; what is applied and whether it is on trial; Apply and Put back; above the factory maximum one line beside Apply, one question, and the raise's Keep | limits that are read-only or unavailable, each with its reason; the last incident; factory values; the raise (what was written, the checks, the proof, the driver key's values, the switch); the firmware image |
-| Clocks (since 2026-12-09; proposal, not yet agreed) | change the graphics core's V/F curve and the memory clock | the curve drawn, with the GPU's own behind it; two modes, Shape (the sliders Offset and Voltage limit) and Points; the memory clock offset's row; Apply and Put back | nothing |
+| Clocks (since 2026-12-09; without modes since 2026-12-21) | change the graphics core's V/F curve and the memory clock | the curve drawn, with the GPU's own beside it and where the GPU is now, pulled where it is drawn; the rows Core clock, Voltage limit and Memory clock; Apply and Put back | nothing |
 | Fans (since 2026-12-08; only for a GPU that reports fans of its own) | set how the GPU's fans run | the speed now as the one large number, with each fan's RPM and the GPU's temperature; one choice of five modes (Automatic, Fixed, Max, Curve, Target); the chosen mode's own controls and nothing else; Apply and Put back | nothing: a guard that holds is one line by the speed, shown only while it holds |
 | Profiles | save and reuse limits | the list with Apply, Keep and Delete, the start-with-Windows switch, the box to save one | a profile's values in full, why one is suspect or refused |
+| Tests (since 2026-12-21; only while the service knows tests; first "Stability test") | test what is applied now | what is applied, under the title; the card Stability with its result in one word; the card Speed with how it does against the GPU's own settings; the start of either with its length; while one runs the time left, power, the two temperatures and Stop; a failure as a bar; Keep once a profile on trial has passed | the newest result of each in full |
 | Power budget | see what the machine draws against its adapter, and have the battery guarded | one state word; the measured total against the limit with its three parts; one switch, "Battery guard", with what it holds and the newest drain; the three numbers (adapter, total draw limit, reserve) as rows with Edit and "Measure..." | how the total is counted; the guard's five numbers and a raised limit it set aside; the reserve's measurement |
 
 *(Until 2026-12-03 the table had a fifth row, "Beyond factory limits": raise a ceiling
@@ -5840,7 +5868,8 @@ service starts, once per boot session at most, and only if all of this holds:
 
 - every value in it is one that cannot make the GPU unstable (a lower temperature limit;
   later a lower power limit and fan settings). Profiles that change clocks or voltage
-  apply at start only once validation exists (milestone 3) and they have passed it;
+  apply at start only once validation exists (milestone 3) and they have passed it (built
+  2026-12-21: "Slice B as built" under milestone 3);
 - its state is `kept`;
 - the boot guard is clear. Before a start-up apply the service records that one is in
   progress; two minutes after it, with the values still in place, it records that the
@@ -6636,7 +6665,8 @@ describes the build before this one; where the two differ, this holds.
 - Not done: `gputuner tune` still does not show NVML's graphics offset.
 
 *The two decisions as built in the window (2026-12-10, as renderings only).* 344 tests
-of the client and 923 of the window.
+of the client and 923 of the window. (The page's two modes went on 2026-12-21: "The owner
+on the Clocks page" below. The step, the shape sent and what a curve rests on stayed.)
 
 - Everything on the Clocks page that changes an offset moves by the control's `step`:
   the "Offset" slider one step with the arrow keys and five with Page Up and Page
@@ -6723,7 +6753,8 @@ restart, and reword this bar?": "Yes, both").**
   "It could not be restarted. Close it and open GPUTuner again." and the window goes on.
 - Nothing is restarted without the user: something may be half done in the window.
 - The setup does not close a running window (not asked for, and it runs as another
-  user's elevated process).
+  user's elevated process). *(Asked for and built on 2026-12-21: "The setup closes the app
+  and opens it again". The bar stays for the windows it does not close.)*
 
 *The words of the bar for something that went wrong in the window* (they were "Something
 went wrong" and "What the window was doing was not finished. It goes on."):
@@ -6763,6 +6794,20 @@ at 05:40:43 was running. So an update that installs the same build over itself a
 shows the bar (the file's time differs); whether the owner used "Restart" or closed and
 opened the window was not asked.
 
+*Found on 2026-12-21: a window whose program an update replaced did not end.* On the owner's
+machine a program of `setup-p67` ran on without a window. The window's libraries lie in its one
+file and are read from there, by its path, when first used. After an update that path holds
+another build, and what was not used before cannot be read any more. WPF needs such a library
+to shut down (`System.Diagnostics.Tracing`, from `Application.CriticalShutdown`); its
+`FileNotFoundException` was caught as any other error of the window's, and the program went on.
+Closing such a window left the program behind, unseen, reading from the service; "Restart"
+opened the new window and left the old one open beside it (both repeated on a desktop that is never
+shown, with `setup-p68` replaced by `setup-p69`). An update with the same bytes does not show it,
+which is why 2026-12-10 did not. This is also the likely reason of the bar the owner saw that
+day, whose cause was not established then. *Now* the program ends in every case (`App.End`): where
+WPF cannot shut down, the process ends without it. Repeated with three other builds put in its
+place: it ended each time, and after "Restart" only the new window was there.
+
 *Slice A as built (2026-12-09, against fakes; installed on the development laptop the
 same day with `local/setup-p62`, see "The first live write, as it went").* 3,089 Rust
 tests.
@@ -6801,7 +6846,92 @@ tests.
   The window knows nothing of the control yet, and four of the client's schema tests
   fail until it does.
 
-*Slice B as built (2026-12-09): the Clocks page, as renderings only.* 331 tests of the
+*The owner on the Clocks page (2026-12-21):* "The clocks tab feels jank. Not that the functionality is
+bad, but it doesn't feel intuitive." Looked at and measured on the development laptop's curve:
+
+- *In Points a point hardly moves.* The rule that no point may lie above the next stops it: of 126
+  points 34 do not move up at all and 91 stop after 15 to 45 MHz, 1.2 pixels at 900 mV. A page that
+  is dragged on and does nothing feels broken.
+- *Going back to Shape throws the moved points away,* without a word.
+- *The curve is drawn from 0 MHz,* so that 90 MHz are seven pixels, and nothing on it says where the
+  GPU is now.
+- *The sliders are filled from their left end,* so that no change looks like half of something, and
+  no limit like the most of it. An exact value cannot be typed, and the offset's slider spans the
+  whole range of ±990 MHz.
+- *A point's line gives the frequency without its offset.*
+- The page does not stutter: 7 ms from a step of the slider to the page laid out.
+
+*Drawn the same day* (`local/shots/p69-draft/`, its code in `local/scratch/clocks/`) *and agreed by the
+owner* ("Yes, build it"), with two words on the terms: "Actually, not a big fan of the terms Points
+and Shape", "Maybe look into what terminology other apps use for this kind of thing."
+
+*The words.* From the makers' user guides and descriptions of other tuning programs (no program was
+opened and no source read): MSI Afterburner has "Core Clock", "Memory Clock" and a "Curve Editor",
+and shows "Curve" in place of the core clock's number once the curve is changed by hand; ASUS GPU
+Tweak III "GPU Boost Clock" and "VF Tuner"; Intel's program "Voltage Limit" and "Voltage-Frequency
+Curve". **In the window: "Core clock", "Voltage limit", "Memory clock", and "Custom curve" for one
+pulled by hand.** "Shape", "Points" and "offset" are not said in it, on this page or in the texts of
+profiles, tests and results. No change of a clock has its sign, "+0 MHz": without the word "offset",
+"0 MHz" would be a clock that stands still. The command line, the wire and the service's sentences
+keep their words, and a refusal is shown in the service's own sentence as everywhere.
+
+*As built (2026-12-21): one page without modes.* 363 tests of the client and 983 of the window.
+
+- *What is set is one plan* (`VfPlan.cs`): the core clock (one offset for every point), the point the
+  curve is flat from, and what single points were pulled by hand beside that. The core clock moves
+  the curve with what was pulled, the limit cuts whatever is above it. Apply sends the two numbers
+  as the shape; once a point in force was pulled by hand, the points. What a curve rests on is
+  found the other way round: the shape it was applied from while its offsets are in force, else the
+  two numbers its offsets make, else the offset most points have, the limit where the end is flat,
+  and the rest as pulled by hand.
+- *The curve is taken near any place* (28 pixels) *and pulled up or down.* The points that would be in
+  the way come along: those after it upward, those before it downward. Within one pull they go back
+  with it. It lands on the curve's step and stops at the control's range.
+- *The voltage limit is a line on the curve,* dragged sideways; without a limit it waits, muted, at the
+  right edge. It goes no lower than the control's range allows: below 720 mV on the development
+  laptop the top of the curve would need more than -990 MHz, which the service would refuse. A
+  core clock lowered after that can still ask for too much; then the service says so.
+- *The drawing* shows from the hundred mV below where the GPU's own curve is at four tenths of its
+  top, to the hundred above where it reaches that top (600 to 1100 mV there), with room above; it
+  grows when the curve needs it, and never while something is held. The change is shaded. A ring is
+  where the GPU is now, from the telemetry, and only while that lies inside.
+- *Each row* has a box to type in, a step down and up, a way back to nothing changed, and a slider
+  filled from where nothing is changed. The core clock moves by the curve's step, its slider spans
+  ±300 MHz; the memory clock steps by 50 MHz, its slider lands on every 25 from -1000 to +2000; each
+  grows to the control's range for a value outside. What is typed is taken as it is typed, as far as
+  it can be set, so that Apply can be pressed at once.
+- *The state word* is "Not applied yet" while something on the page is set and not applied; the row
+  whose value differs says beside its name what is applied. The memory clock moved back to where it
+  rests is no change.
+- *Keys:* Left and Right choose a point, Up and Down move it by a step, Page Up and Page Down by five,
+  Escape lets go. On a row the arrows are one step and Page Up and Page Down five.
+- 5.5 ms from a step to the page laid out, in a build that is not optimised.
+- An offset another program left off the step is shown as it is. The first point pulled brings the
+  other points to the step nearest to theirs too, since the service takes none off it.
+- The renderings are in `local/shots/p69/` (each state light and dark, 720 and 1100 wide). How it
+  feels under a hand is the owner's to say.
+
+*Packed (2026-12-21 22:11 local): `local/setup-p69/GPUTuner-Setup.exe`*, 58,297,560 bytes, SHA-256
+`ac1ab8af122c1daa9150aef4858103e9dfb472f23cf9f4789176bff80256920f`, ten files, its image verified by
+the ten tests of `gt-setup`. Only the window differs from `setup-p68`; the service, the command
+line, the load and the removal are the same files, byte for byte, so that the Rust suites were not
+run again. It takes the place of `setup-p68`.
+
+The owner installed it at 22:13: "UI feels much better now though."
+
+*Packed (2026-12-21 22:30 local): `local/setup-p70/GPUTuner-Setup.exe`*, 58,323,924 bytes, SHA-256
+`7b89a5a2831fb1b308063813e9b67318b30f793d50da5131fc00cfce5d62a383`, ten files, its image verified by
+the ten tests of `gt-setup`: the setup that closes the app and opens it again, and the window that
+always ends. 3,238 Rust tests in both builds, 363 of the client and 983 of the window. The service,
+the command line and the load are those of `setup-p69`, byte for byte.
+
+*Seen with a real install (2026-12-21, 22:40).* The owner ran `setup-p70` with the app open; asked
+whether it closed and came back by itself: "Yes, it did". The installed files are the packed ones, a
+window started at 22:40:07 was running, and no file of the build before was set aside: the window had
+ended before install put the new files in place.
+
+*Slice B as built (2026-12-09): the Clocks page, as renderings only* (replaced on
+2026-12-21 by the page above). 331 tests of the
 client and 915 of the window. The owner has not answered on it. (Its steps, what Apply
 sends and its examples of +50 MHz were changed on 2026-12-10: "The two decisions as
 built in the window" above.)
@@ -6932,7 +7062,8 @@ put back. The controller also runs charging and thermal protection.
 ## Milestone 3: validation
 
 *Designed 2026-12-21, from the planning notes of 2026-11-10 and the audit of what is not
-built. Slice A is built the same day: "Slice A as built", below.* It answers three questions about a tune: does the GPU
+built. Slices A and B are built the same day: "Slice A as built" and "Slice B as built",
+below.* It answers three questions about a tune: does the GPU
 compute correctly with it, is it faster than the GPU's own settings, and does it hold when
 everything is hot. The first decides whether a profile that changes clocks may be applied
 at start ("Start-up and the boot guard"), and the later auto-tuner rests on it.
@@ -6948,7 +7079,7 @@ profile is on trial make it `failed`.
 | Test | Question | Length | What it does |
 |---|---|---|---|
 | Stability | Does it compute correctly? | 10 minutes | Cycles through loads of different weight, each with an answer that is known |
-| Comparison | Is it faster? | about 3 minutes | Warms up, then measures the GPU's own settings and the tune in turn, three times each |
+| Comparison | Is it faster? | 3 to 8 minutes (see "Slice D") | Warms up, then measures the GPU's own settings and the tune in turn, four times each |
 | Soak | Does it hold when hot? | 15 minutes | One steady full load, judged at the end |
 
 **The load is a program of its own, `gputuner-load.exe`.** A load runs inside the vendor's
@@ -6960,9 +7091,13 @@ window.
   rights of whoever started it: the command line or the window. The service never starts
   it: starting a program in a user's session from LocalSystem is a door this app does not
   open.
-- It is a client of the service like the others. It announces the run, reports once a
-  second and says how it ended; the window shows a run from the service's events, so it
-  can be closed and opened again meanwhile.
+- It does not know the service. (Changed when slice B was built: the design had it as a
+  client of its own.) `gputuner test stability` is the client: it announces the run, starts
+  the load as a child process, hands on what the load says once a second, and says how it
+  ended. So there is one client with the pipe's checks and not two, and the window can start
+  the same command. The window shows a run from the service's events, so it can be closed and
+  opened again meanwhile. The load ends when its standard input is closed, which Windows does
+  when the command line ends, however it ends.
 - It uses Direct3D 12 through the `windows` crate, which the workspace has already: no new
   dependency, and the same load runs on NVIDIA, AMD and Intel. Feature level 11_0 and
   shader model 5.1 are enough; every Direct3D 12 driver has them (Microsoft Learn,
@@ -6971,7 +7106,9 @@ window.
   (`d3dcompiler_47.dll`), and are inside the program. Nothing is compiled on the user's
   machine but what the driver does.
 - It draws nothing on the screen (the owner, 2026-12-21).
-- It finds the GPU by the adapter's LUID that the service names, never by its position.
+- It finds the GPU by the PCI ids that the service names, never by its position. Two GPUs
+  with the same ids cannot be told apart, and the test then does not begin. (The design said
+  the adapter's LUID; the service keeps none with a GPU.)
 
 **Known answers.** Every group of threads in a submission does the same small piece of
 work, and compares its result with the answer; the count of wrong ones and the first of
@@ -7026,6 +7163,11 @@ Learn, "TdrDelay", "TdrLimitCount"). Therefore:
 - *A failure puts back* what is applied, at once, as `revert` does, and the profile is
   `failed` whether it was on trial or kept; a mark "apply at start" goes. A failure at the
   GPU's own settings changes nothing and says that the GPU makes errors without any tune.
+- *A crash of the load* inside the driver's libraries is a failure. Windows ends a program
+  that crashed with the exception's number, and one that somebody closed with another: only
+  the first counts against the tune.
+- *A result is a profile's* only when the profile is all that is applied: another value
+  applied beside it could make it pass, or fail.
 - *An end without a result* (the program was closed or killed, no report for 10 seconds,
   the machine slept, the adapter was unplugged, the values were changed by the user) is
   `not_finished`: neither passed nor failed.
@@ -7039,19 +7181,19 @@ Learn, "TdrDelay", "TdrLimitCount"). Therefore:
 2. no answer was wrong, and every kind of work was checked;
 3. the device was not lost and the driver was not reset;
 4. what is applied read back as applied from the start to the end;
-5. the GPU was really loaded: in the heavy phases it was busy, by the service's own
-   readings, not the program's.
+5. the GPU was really loaded, by the service's own readings and not the program's: 90 % busy
+   or more in at least half of the samples. (The cycle rests in about a quarter of its time.)
 
 The soak is passed when the same holds and the battery gave nothing in the measured part.
 It reports the power, the temperature and the clocks of the last five minutes and what
 limited them. The comparison has no pass: it gives the difference in percent, and says "no
-measurable difference" when the two sets of three overlap. Memory speed is compared apart,
+measurable difference" when the two sets of four overlap. Memory speed is compared apart,
 because a memory offset that is too high shows there first.
 
 **Results on the profile.** A profile holds its newest result of each test: when, passed or
 not, the driver and firmware versions, the version of the load, the voltages reached, the
 figures. Changing its values removes them; renaming does not. A result of the GPU's own
-settings is kept per GPU. The state of a profile and its results stay two things: `kept` is
+settings is kept per GPU. A test the user stopped leaves none. The state of a profile and its results stay two things: `kept` is
 the user's word, a result is the test's.
 
 **At start.** A profile that changes clocks or the curve may be marked "apply at start"
@@ -7081,6 +7223,282 @@ with the overlay, whose fallback needs them.
 - D: the comparison, and the picture among the kinds of work.
 - E: the soak, and the raised ceiling's rule.
 
+*Slice B as built (2026-12-21), against fakes; its first real runs are below.* 3,199
+Rust tests in the ordinary and in the optimised build, 359 of the window's client and 931 of
+the window.
+
+- *Methods:* `get_test` (`read`), `start_test`, `report_test`, `end_test` and `cancel_test`
+  (`tune`), and the event `test`. The types are in `gt-core::validation`, the rules in
+  `gt-engine/src/validation` (`run.rs` is pure), the record in `validation.json`.
+- *What ends a run without the client:* no report for 10 seconds, a sleep, the adapter
+  unplugged, what is applied changed or gone. The watch looks on every one of its waits. A
+  "clean" end is judged against what is in force at that moment, so that a reset the watch
+  has not seen yet is no pass.
+- *At a start of the service* a record still under way is settled after the recovery of what
+  is applied and before anything is applied at start: in the same run of Windows the service
+  had ended (not finished), in another one, or when that cannot be told, the machine had
+  (failed). A new incident, `test_failed`, says a failure on the tuning state.
+- *Profiles* hold `tests.stability`, the newest result that says something: a run that was
+  not finished replaces nothing. A profile that changes a clock or the curve is marked "apply
+  at start" only when it has passed and is kept. When its values change while it is marked,
+  they are stored and the mark goes, with the reason in `state_detail`; until now such a
+  profile could not be marked at all.
+- *At start* the driver's and the firmware's versions have to be those of the test. Where one
+  is not known, then or now, the test does not count. The refusal is an incident.
+- *Command line:* `gputuner test`, `test stability [--gpu <id>] [--yes]` (without `--yes` it
+  says what it does and sends nothing) and `test cancel`. `gputuner profile` has a line for the
+  result. Only a pass ends with 0.
+- *A calibration* of the adapter budget and a test keep each other out.
+- *Every build now holds four programs* besides the window, and the setup, `service stage`,
+  `install`, `status` and `uninstall` know the load. It is moved into place after the remove
+  program, so that a remove program that is held still leaves the earlier install as it was.
+  The tests' earlier installs have no load, as the installs before this build have none.
+- *Not tried on hardware:* a failure and what it puts back, a tested profile that is applied at
+  start.
+
+*Packed (2026-12-21 18:15 local): `local/setup-p66/GPUTuner-Setup.exe`*, 58,227,928 bytes,
+SHA-256 `3edcd96a90c25a0cc5428afbb51ebeb367716deddc6e42eec1f203c44932a502`, ten files, its image
+verified by the ten tests of `gt-setup`. It takes the place of `setup-p65`. Installed by the
+owner at 18:24.
+
+*Slice B's first real runs (2026-12-21), with the installed service at the GPU's own settings,
+nothing applied, on mains, without the laptop's external liquid cooler.*
+
+- A second start while a test ran was refused, a cancel from another client ended the test,
+  and no load was left running.
+- **The ten minutes passed**, 4.25 thousand million answers checked, 12.8 GB of memory gone
+  through. The figures are those of the service's own 600 readings: 130 W on average and
+  150 W at most, 90 °C and 106 °C at the hotspot at most. The GPU was busy in 76 % of them;
+  a pass needs 50 %. The highest voltage, 940 mV, was reached in every one of the ten
+  minutes.
+- *The GPU held itself back for its temperature* in 151 of the 600 readings, from the third
+  minute on: its limit is 87 °C. The average fell from 134 W in the second minute to 127 W
+  in the last. That is no failure (the owner's decision is in "The safeguard"). **For
+  slice D:** two settings compared while the temperature limits both would be compared by
+  their heat; a comparison has to say so or to keep out of it.
+- *Found and corrected:* the result named 640 mV as the lowest voltage tested. That was one
+  reading in the pause between two kinds of work, at 58 % use. A voltage now counts as
+  tested only in a reading that counts as busy (90 %); by that rule this run tested 720 to
+  940 mV. The result stored on the laptop keeps the old figure until the next test. It
+  changes no verdict.
+
+*Slice C, the window's page (2026-12-21): drawn, shown to the owner, agreed ("Yes, build it") and
+built the same day, against fakes.* `StabilityView`, `StabilityViewModel` (its words in `.Text`,
+its calls in `.Calls`) and `StabilityProgram`. 3,200 Rust tests in both builds, 359 and 962 of the
+window's. Renderings: `local/shots/p67/`.
+
+- *One page, "Stability test"* ("Tests" since the comparison was built into it, see "Slice D"), listed after Profiles once the service has answered `get_test`;
+  never for a service that knows no tests. One card: what is applied now (a profile and its
+  values, other values, or the GPU's own settings), its result as one word with its age, and Start
+  with "10 minutes at full power" beside it. There is no question before a start. What stands in
+  the way of one is said in the same place: on battery, a test on another GPU, or that it is not
+  known what is applied.
+- *While it runs:* the time left, large, a bar, power and the two temperatures, and Stop.
+- *A pass is one word;* its figures are in Details. A profile on trial that has passed is
+  offered to be kept, and only then: before the test the page does not ask.
+- *The bar* is about the newest result on the GPU: red for a failure, with the service's sentence
+  as far as its colon, and that the settings were put back once the tuning state says so; amber for
+  a test that something ended. It stands until the next test, until something is applied, or for a
+  day. Details keep the result.
+- *A pass on another driver or firmware* reads "Test again" with the reason, by the service's
+  rule: a version that is not known does not count.
+- *The result shown* is the profile's own when the profile is all that is applied, else the stored
+  one of exactly these values.
+- *Profiles:* one line in the row of a profile that changes clocks and is not started with
+  Windows for want of a test, and of a marked one whose pass is another driver's or firmware's.
+- *Start runs `gputuner.exe test stability --gpu <id> --yes`* from the window's own folder, without
+  a window of its own and with its standard error read for the case that the test does not begin.
+  The window has no load and no second client. A window that is not installed has no such program
+  beside it (its own file is then named `GPUTuner.exe`, which Windows takes for the same name; that
+  is never started), and one that runs as administrator starts it only when it passes the trust
+  check.
+- *Closing the window does not end a test.* The command wrote its lines with `eprintln!`, which
+  ends a program when nobody reads them any more; it no longer does. Tried with the installed
+  service (2026-12-21): the command started as the window starts it, by a program that closed
+  the pipe and ended at once, still ran its test after 81 seconds, past its next line.
+- *Changed in the service for it:* a test the user stopped (Stop, `test cancel`, Ctrl+C) leaves no
+  result, only its client is told; and one that was not finished no longer takes the place of the
+  last pass or failure, but stands beside it until the next. In `setup-p66` a test that was
+  stopped wiped the pass before it. Tried with the installed service: that same test was
+  cancelled, and the pass of 18:36 stood as before.
+- *Start and Stop pressed in the window* of the installed build by the owner (2026-12-21):
+  "Both worked". Keep pressed there after the first test of a tune, below: the profile is kept.
+
+*The first test of a tune (2026-12-21, 20:05 to 20:15, agreed by the owner beforehand):* the
+profile "Test +30", the V/F curve 30 MHz up at every point, on the development laptop without
+its liquid cooler. It **passed**: 129 W on average and 151 W at most, 90 °C and 106 °C at the
+hotspot at most, 715 to 940 mV. The highest core clock was 2370 MHz, where the GPU's own
+settings reached 2340 MHz at the same 940 mV earlier that evening: the tune under test was in
+force. The profile stayed on trial, held the result, and the open window counted the time down
+and then offered Keep. From the fourth minute on the temperature held the GPU back in a
+quarter to a half of the readings, as in the run at its own settings.
+
+*Packed (2026-12-21 19:15 local): `local/setup-p67/GPUTuner-Setup.exe`*, 58,248,920 bytes,
+SHA-256 `60232a939024b0ce76eb16d6e79f9cbf08813ee8918f83d19f1d2cf046ef69ba`, ten files, its image
+verified by the ten tests of `gt-setup`. It takes the place of `setup-p66` and holds the corrected
+voltage range. Installed by the owner at 19:48; the open window lists the page.
+
+*Slice D, the comparison: measured, designed and built (2026-12-21), but for the window's page
+and the picture among the kinds of work. Its length is the owner's choice, below.*
+
+**What was measured.** Six cycles of the load on the development laptop without its liquid cooler,
+at settings that did not change (`local/analysis/compare/`). The load already counts its work by
+the GPU's own clock, so its speed can be read second by second.
+
+| Minute | Full load: speed against the median | Core | Clock | Limited by |
+|---|---|---|---|---|
+| 1 | +12.0 % | 79 °C | 1890 MHz | power |
+| 2 | +1.7 % | 84 °C | 1705 MHz | power |
+| 3 | +1.0 % | 86 °C | 1710 MHz | power |
+| 4 | -1.0 % | 86 °C | 1660 MHz | temperature |
+| 5 | -3.6 % | 87 °C | 1620 MHz | temperature |
+| 6 | -3.6 % | 87 °C | 1620 MHz | temperature |
+
+- *The narrow work and the memory hardly see the heat:* over the six minutes they stayed within
+  0.05 % and 0.12 %. A comparison of the highest clock and of the memory needs no care.
+- *The full load does.* Heat alone moved it by 15 %, where 30 MHz more is worth 1 to 2 %. Within a
+  piece of some seconds it varied by 0.3 %, or by 1 % where the clock went down a step (15 MHz are
+  0.9 % there).
+- *No order of measuring makes up for a GPU that is still warming up.* The GPU was compared with
+  itself on that measured drift, so that every difference is error: in turn, mirrored and mirrored
+  twice came to between 0.2 and 2 % with a warm-up of two minutes or less, mostly about 1 %, and
+  to 0.10 to 0.13 % with one of four minutes. One setting after the other, the obvious way, came to 7 % without a warm-up.
+
+**The method.**
+
+1. *Warm-up:* the full load, until its speed holds still: until two stretches of 30 seconds in a
+   row differ by less than 0.5 %. At least one minute, at most five.
+2. *Eight pieces* of 18 seconds, four of the GPU's own settings and four of the tune, in the order
+   own, tune, tune, own, tune, own, own, tune. A drift that is even, or that levels off evenly,
+   falls on both alike. Each piece is 8 seconds of the full load and 5 each of the narrow work and
+   of the memory; the first two of each are not counted.
+3. *The load never rests:* it goes on with the full load while the settings change, so that the
+   GPU does not cool down in between.
+4. *The result* is the difference of the two means in percent, for the full load, the highest clock
+   and the memory, and "no measurable difference" where the pieces of the two overlap. With it, by
+   the service's own readings of the counted seconds, the difference in power and in temperature:
+   an undervolt that is no faster but draws 15 W less has done what it is for.
+5. Every answer is checked as in the stability test, and a wrong one ends it as a failure there
+   does. That it found none is not a pass of the stability test.
+
+It says how the two compare at the same heat, in turn. What the machine settles at after an hour
+with either is the soak's to say.
+
+**Changing the settings meanwhile.** The service does it, never the client: the client says which
+piece is next, and the load waits for the answer at full load. For the GPU's own settings the
+journal's entry goes to `pending` first ("the values may or may not be in place") and what was there
+before is written and read back; for the tune the values are written and read back and the entry is
+`applied` again. Nothing new is needed for a crash: the watch leaves a pending entry alone, and a
+start of the service puts it back. The state that clients see stays "applied", with the test under
+way beside it; the profile's trial goes on. (That needed something after all: a pending entry is
+not reported as applied. So the service notes in memory that it is only laid aside.) A change that
+fails ends the comparison and puts back.
+
+**What it needs.** Something applied: without it there is nothing to compare. For the rest it is
+refused, ended and kept as the stability test is. The newest result is the profile's
+(`tests.comparison`) until its values change. No rule rests on it.
+
+**The choice (owner, 2026-12-21: "Yes, wait").** *Waiting until the heat has settled* takes 3 to 8
+minutes, depending on the cooling, and is what can tell a small tune from none. A fixed three and a
+half minutes, with a warm-up of one, would be shorter and on this laptop wrong by about 1 % in
+either direction.
+
+**As built (2026-12-21), against fakes, with one measurement on the GPU.** 3,226 Rust tests in both
+builds, 363 of the window's client and 963 of the window.
+
+- *The load:* `gputuner-load --work compare`. It says `piece` with the number and the side that is
+  next, goes on at full load until it reads a line that says go, and says `measured`. It takes no
+  time and ends by itself, or with its standard input.
+- *The service:* a kind of test `comparison`, the method `switch_test` (`tune`; it writes to
+  hardware), `measured` in `end_test`, the outcome `measured`, and `comparison` in the result.
+  `tuning/aside.rs` switches; `validation/run.rs` judges.
+- *The fans are left as they are on both sides*, and so is their loop: they make the GPU neither
+  faster nor slower by themselves. A tune of fans alone is refused.
+- *Nothing is applied on top meanwhile:* an apply is refused, since half of the time the values it
+  would build on are switched off. A put-back is not: it ends the comparison.
+- *However it ends, the tune is in force again,* with three exceptions: it was put back by the user;
+  a change failed; or the GPU went wrong just while its own settings were in force. In the last case
+  the tune is not written to a GPU in that state, and nothing is held against it: the outcome is
+  `not_finished`. The record on disk says which side was in force, so that a machine that goes down
+  is put down to the tune only when it was the tune's piece.
+- *A wrong answer in a piece of the tune* is a failure as in the stability test, and is kept as the
+  profile's `tests.stability`.
+- *Command line:* `gputuner test compare [--gpu <id>] [--yes]`.
+- *The window* knew the messages and did not show a comparison yet: "The comparison in the window" below.
+
+*The GPU against itself (2026-12-21, development laptop without its liquid cooler, "Test +30"
+applied and nothing switched):* the load's own comparison with every piece at the same settings, so
+that all of it is error. The warm-up settled after 3 minutes, and the whole took 5 min 25 s.
+
+| | Difference found | All eight pieces within |
+|---|---|---|
+| Full load | -0.05 % | 0.11 % |
+| Highest clock | +0.01 % | 0.05 % |
+| Memory | 0.00 % | 0.06 % |
+
+None of the three was called a difference. A tune of 30 MHz, worth 1 to 2 % there, lies ten times
+above that.
+
+*Packed (2026-12-21 21:12 local): `local/setup-p68/GPUTuner-Setup.exe`*, 58,343,128 bytes, SHA-256
+`0dc3334c75eaf837e989c235add76c427d484096c517adb1f63915f3553bf1bb`, ten files, its image verified by
+the ten tests of `gt-setup`. It takes the place of `setup-p67`. Installed by the owner at 21:24.
+
+*The first real comparison (2026-12-21, 21:25, agreed by the owner beforehand):* "Test +30", the V/F
+curve 30 MHz up, against the GPU's own settings, on the development laptop without its liquid
+cooler; 5 min 55 s, of which 3 min 30 s of warm-up.
+
+| | Difference | |
+|---|---|---|
+| Full load | +0.19 % | not clear: "no measurable difference" |
+| Highest clock | +1.35 % | clear |
+| Memory | +0.03 % | not clear |
+| Power at full load | 138.1 W against 142.2 W | |
+| Core temperature | 87.4 °C against 87.6 °C | |
+
+- *The switching worked.* By the service's own readings the narrow work ran at 2340, 2370, 2370,
+  2340, 2370, 2340, 2340 and 2370 MHz, the order of the pieces, all at 940 mV. Afterwards the tune
+  was applied as before, with its offsets unchanged and the profile kept.
+- *Why it was not faster at full load:* the temperature limited every piece on both sides, at 1605
+  to 1645 MHz. The tune ran that clock at 715 mV and the GPU's own settings at 720 to 728 mV, so
+  what it gained went into 4 W less power. **For the page:** the result should say when both sides
+  were held by the temperature.
+- *Found on the way: the GPU's own curve moves with its temperature.* Read at 63 °C before and at
+  about 85 °C after, with the same offsets, the frequencies of the points below 800 mV were 15 to
+  45 MHz higher and those above 850 mV 15 to 45 MHz lower. That was the likely cause given in "Found
+  by the trial: the GPU's own curve is not constant" (2026-12-09).
+
+*The comparison in the window (2026-12-21): drawn* (`local/shots/p71-draft/tests-page.png`, its code
+in `local/scratch/tests-page/`), *agreed by the owner ("Yes, build it") and built.* 3,239 Rust tests in
+both builds, 363 of the client and 999 of the window.
+
+- *The page "Stability test" is now "Tests"*, since both tests are of what is applied now, which is said
+  once, under the title. Two cards. "Stability" is as it was.
+- *"Speed", against the GPU's own settings:* every value as a difference: full load, light load (what the
+  command line calls the highest clock), memory, power, temperature; "No difference" is muted. The
+  speeds are clear or not by the service's word; less than 1 % of the power, or a temperature that is
+  the same in whole degrees, is no difference. With values applied that have no comparison there are
+  no values; one of a tune that is not applied is in Details only.
+- *One line* says when the temperature limit held both sides back at full load. For it the service
+  counts, of its readings under the full load, those that name the temperature as the limit: more than
+  half of them on both sides (`heat_limited`; false in a result from before). Another says when the
+  speed had not settled.
+- *The time left* is the service's to say (`left_s` in the test under way): what is left of the length;
+  during the warm-up at most that, so the page says "Up to 6 min left"; and once the pieces have begun
+  what is left of them.
+- *One at a time:* while one runs, neither can be started. What stands in the way of both is said once,
+  on the upper card. Without a tune the Speed card says "Apply a tune first."
+- *One primary button:* the stability test until it has passed, then Keep while a profile is on trial,
+  then the comparison until it is made.
+- *A wrong answer during a comparison* is a failure as in the stability test: the bar, and "Failed" on
+  the Stability card.
+- The window starts `gputuner test compare` as it starts the stability test (`TestProgram`).
+- Renderings: `local/shots/p71/` (`all-states.png`).
+
+*Packed (2026-12-21 22:59 local): `local/setup-p71/GPUTuner-Setup.exe`*, 58,404,308 bytes, SHA-256
+`f4fe00e1845cd076ebee9113063376b92c453aad0d8be2adb526ac2f7260da68`, ten files, its image verified by
+the ten tests of `gt-setup`. The load is that of `setup-p70`, byte for byte. Not yet installed: a
+comparison started from the window has not been run.
+
 *Decided by the owner (2026-12-21), each as recommended:* the test runs unseen, with its
 progress in the window; it has to run 10 minutes without an error to count; and a tested
 profile is not applied at start after a driver update until it has been tested again.
@@ -7091,7 +7509,7 @@ draws beside a heavy game; whether ten minutes catch what an hour would; how the
 while a game runs beside it.
 
 *Slice A as built (2026-12-21).* The crate `gt-load`: 37 tests, ten of them through
-Direct3D on Windows' software adapter, 3,151 in the workspace, all of them in an ordinary and
+Direct3D on Windows' software adapter, 3,151 in the workspace that day, all of them in an ordinary and
 in an optimised build.
 
 - `gputuner-load --list`; `gputuner-load [--luid <number>] [--work
@@ -7135,7 +7553,7 @@ minute, by the service's readings:
   as the limit, so on this machine the cycle goes from the voltage of full power to the
   highest the GPU uses. Lower voltages are used at low clocks and are not tested.
 - The laptop reached 89 °C and 102 °C at the hotspot within the first minute, at its own
-  settings. The ten minutes have not been run.
+  settings. (The ten minutes: "Slice B's first real runs", above.)
 
 **Rust before 1.100 compiles correct code wrongly (found 2026-12-21).** The load failed in the
 optimised build and not in the ordinary one: a number cut to at most 1024 came out as 3072.

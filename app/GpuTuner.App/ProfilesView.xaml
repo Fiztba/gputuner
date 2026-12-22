@@ -73,6 +73,13 @@
                                                                Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
                                                     <TextBlock Text="{Binding RightsNote}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                                                 </StackPanel>
+                                                <!-- Not started with Windows for want of a stability test -->
+                                                <DockPanel Margin="0,4,0,0"
+                                                           Visibility="{Binding HasTestNote, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="12"
+                                                               Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                                    <TextBlock Text="{Binding TestNote}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
+                                                </DockPanel>
                                             </StackPanel>
                                             <!-- Shows what the service has stored; a click asks it -->
                                             <CheckBox Grid.Column="1" Style="{StaticResource Switch}" Click="OnProfileAtStart"

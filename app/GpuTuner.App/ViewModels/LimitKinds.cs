@@ -71,12 +71,13 @@ internal static class LimitKinds
         new(ControlId.PlatformEnvelope, "platform_envelope_mw", ControlUnits.Milliwatts, "platform power budget");
 
     /// <summary>
-    /// The memory clock offset: one signed number of kHz, whole MHz, 0 for none. Not a limit and
+    /// The memory clock, as an offset from the GPU's own (the service's "memory clock offset"; the
+    /// window says it as other tuning programs do): one signed number of kHz, whole MHz, 0 for none. Not a limit and
     /// not raisable: it has no factory maximum to go above (contract, "The memory clock offset
     /// and the fans (2026-12-08)"). The service lists it after the platform power budget.
     /// </summary>
     public static readonly LimitKind MemClockOffset =
-        new(ControlId.MemClockOffset, "mem_clock_offset_khz", ControlUnits.Kilohertz, "memory clock offset");
+        new(ControlId.MemClockOffset, "mem_clock_offset_khz", ControlUnits.Kilohertz, "memory clock");
 
     /// <summary>
     /// The fans: one setting for all of a GPU's fans, which is no number (<see cref="FanText"/>
@@ -90,7 +91,7 @@ internal static class LimitKinds
     /// says it in words). It is on the Clocks page, not a row: it is in neither <see cref="Rows"/>
     /// nor <see cref="All"/>, and names the curve in the sentences the limits share.
     /// </summary>
-    public static readonly LimitKind VfCurve = new(ControlId.VfCurve, "vf_curve", ControlUnits.Kilohertz, "V/F curve");
+    public static readonly LimitKind VfCurve = new(ControlId.VfCurve, "vf_curve", ControlUnits.Kilohertz, "core clock");
 
     /// <summary>The controls that get a row of their own under the temperature limit.</summary>
     public static IReadOnlyList<LimitKind> Rows { get; } = [Power, CoreRail, Input, MemoryRail, Envelope, MemClockOffset];

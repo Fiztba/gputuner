@@ -22,12 +22,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, Trust};
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 
 use crate::codec::Cabinet;
 use crate::payload::{write_payload, MAGIC};
 use crate::sha256;
-use crate::steps::{Clock, Dialog, Ending, Machine, Running, SetupLock};
+use crate::steps::{Clock, Dialog, Ending, Machine, Open, Running, SetupLock};
 use crate::words::{Page, PageKind};
 
 /// An account outside the trust that `icacls` can give an entry to on every
@@ -65,6 +65,7 @@ pub fn required_programs() -> Vec<(&'static str, Vec<u8>)> {
         (SERVICE_EXE_NAME, sample_bytes(1, 5000)),
         (CLI_EXE_NAME, sample_bytes(2, 2500)),
         (REMOVE_EXE_NAME, sample_bytes(4, 1800)),
+        (LOAD_EXE_NAME, sample_bytes(5, 1500)),
     ]
 }
 
@@ -183,6 +184,8 @@ pub enum Shown {
     Asked(Page),
     Working(Page),
     End(Page),
+    /// The dialog ended without an end page.
+    Finished,
 }
 
 /// A dialog that answers the question as told, leaves every end page as
@@ -223,8 +226,9 @@ impl FakeDialog {
     pub fn kinds(&self) -> Vec<PageKind> {
         self.shown
             .iter()
-            .map(|shown| match shown {
-                Shown::Asked(page) | Shown::Working(page) | Shown::End(page) => page.kind,
+            .filter_map(|shown| match shown {
+                Shown::Asked(page) | Shown::Working(page) | Shown::End(page) => Some(page.kind),
+                Shown::Finished => None,
             })
             .collect()
     }
@@ -247,6 +251,10 @@ impl Dialog for FakeDialog {
         } else {
             Ending::Closed
         }
+    }
+
+    fn finish(&mut self) {
+        self.shown.push(Shown::Finished);
     }
 }
 
@@ -315,6 +323,13 @@ pub struct FakeMachine {
     /// A file the started install leaves in the folder it runs from, which
     /// the setup did not write and so does not remove.
     pub leaves: Option<&'static str>,
+    /// What is open of the app at each asking to close, as windows and
+    /// programs; the last answer stays.
+    pub open: Vec<(usize, usize)>,
+    /// How often the app was asked to close.
+    pub asked: Cell<usize>,
+    /// How often it had been when install was started.
+    pub asked_at_start: Cell<usize>,
 }
 
 impl FakeMachine {
@@ -336,6 +351,9 @@ impl FakeMachine {
             shortcut_looks: Cell::new(0),
             shortcut_path: Ok(PathBuf::from(SHORTCUT)),
             leaves: None,
+            open: vec![(0, 0)],
+            asked: Cell::new(0),
+            asked_at_start: Cell::new(0),
         }
     }
 
@@ -410,7 +428,15 @@ impl Machine for FakeMachine {
         DIGITS.to_owned()
     }
 
+    fn ask_windows_to_close(&self, program_dir: &Path) -> Open {
+        assert_eq!(program_dir, self.program_dir());
+        let asked = self.asked.replace(self.asked.get() + 1);
+        let (windows, programs) = self.open[asked.min(self.open.len() - 1)];
+        Open { windows, programs }
+    }
+
     fn start_install(&self, cli: &Path) -> Result<Box<dyn Running>, String> {
+        self.asked_at_start.set(self.asked.get());
         let dir = cli.parent().unwrap();
         let mut files = Vec::new();
         let mut files_trusted = true;

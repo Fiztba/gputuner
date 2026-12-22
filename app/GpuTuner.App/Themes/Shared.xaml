@@ -426,6 +426,63 @@
         </Style.Triggers>
     </Style>
 
+    <!-- A slider filled from where nothing is changed (Controls/ZeroSlider.cs): its own track carries
+         nothing but the thumb, and the fill and the mark lie behind it -->
+    <Style TargetType="ui:ZeroSlider" BasedOn="{StaticResource {x:Type Slider}}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ui:ZeroSlider">
+                    <Grid VerticalAlignment="Center" Background="Transparent">
+                        <ui:ZeroFill Height="20" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}"
+                                     Value="{TemplateBinding Value}" Zero="{TemplateBinding Zero}"
+                                     Fill="{TemplateBinding Foreground}" Track="{TemplateBinding Background}"
+                                     Mark="{DynamicResource MutedTextBrush}" />
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource SliderPart}" Background="Transparent" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource SliderPart}" Background="Transparent" />
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource SliderThumb}" />
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- One step down or up beside a value's box; held down it goes on -->
+    <Style x:Key="StepButton" TargetType="RepeatButton">
+        <Setter Property="Background" Value="{DynamicResource ControlBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Delay" Value="400" />
+        <Setter Property="Interval" Value="80" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+        <Setter Property="Template" Value="{StaticResource ButtonChrome}" />
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource ControlPressedBrush}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- Combo box, and the items of its list -->
     <Style TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />

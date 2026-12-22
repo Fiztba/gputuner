@@ -714,7 +714,7 @@ fn a_curve_at_other_offsets_at_start_is_left_alone() {
 }
 
 #[test]
-fn a_profile_holds_the_curve_on_trial_and_kept_and_is_never_applied_at_start() {
+fn a_profile_holds_the_curve_on_trial_and_kept_and_is_not_applied_at_start_untested() {
     let rig = rig("vf-profile");
     let fast = rig.save("Fast", vf(up_to(80, 30_000))).unwrap();
     assert_eq!(fast.values, vf(up_to(80, 30_000)));
@@ -743,11 +743,7 @@ fn a_profile_holds_the_curve_on_trial_and_kept_and_is_never_applied_at_start() {
         };
         let error = rig.engine.put_profile(&marked).unwrap_err();
         assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            "this profile cannot be applied when the service starts: only values that cannot make \
-             the GPU unstable, such as a lower temperature limit, are applied at start"
-        );
+        assert_eq!(error.to_string(), crate::profiles::NOT_TESTED_AT_START);
     }
     rig.finish();
 }

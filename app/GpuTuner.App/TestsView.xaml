@@ -1,0 +1,159 @@
+<UserControl x:Class="GpuTuner.App.TestsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:GpuTuner.App"
+             xmlns:ui="clr-namespace:GpuTuner.App.Controls"
+             xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
+    <!-- Tests: what is applied now, under the title, since both tests are about it. A card for each:
+         Stability with its result in one word, and Speed with how what is applied does against the
+         GPU's own settings, every value a difference. The card of a test that runs shows how long it
+         still takes, three readings and Stop; the other cannot be started meanwhile. Above the cards
+         one bar: a failure or a test that did not finish, or Keep once a profile on trial has passed.
+         Its DataContext is the window's MainViewModel, and the page is bound to its TestsCard. -->
+    <UserControl.Resources>
+        <!-- One value of the Speed card; no difference is the quiet one -->
+        <Style x:Key="Compared" TargetType="ui:ReadingTile" BasedOn="{StaticResource Fact}">
+            <Setter Property="FontSize" Value="18" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsSame}" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- A result in full: a label and a value each -->
+        <DataTemplate x:Key="Figure">
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="180" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Name}" Style="{StaticResource Body}"
+                           Foreground="{DynamicResource MutedTextBrush}" Margin="0,0,12,0" />
+                <TextBlock Grid.Column="1" Text="{Binding Reason}" Style="{StaticResource Body}" />
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+        <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TestsCard}">
+            <TextBlock Text="{x:Static vm:TestsViewModel.Page}" Style="{StaticResource PageTitle}" Margin="0,0,0,4" />
+            <!-- What both tests are about -->
+            <WrapPanel>
+                <TextBlock x:Name="SubjectName" Text="{Binding Name}" Style="{StaticResource Body}" Margin="0,0,12,0" />
+                <TextBlock x:Name="SubjectValues" Text="{Binding Values}" Style="{StaticResource Caption}" VerticalAlignment="Center"
+                           Visibility="{Binding HasValues, Converter={StaticResource BoolToVisibility}}" />
+            </WrapPanel>
+
+            <!-- A failure, or a test that something ended: until the next one -->
+            <ui:InfoBar x:Name="ResultBar" Kind="{Binding BarKind}" Title="{Binding BarTitle}" Message="{Binding BarMessage}"
+                        Margin="0,16,0,0" Visibility="{Binding HasBar, Converter={StaticResource BoolToVisibility}}" />
+            <!-- The profile on trial has passed -->
+            <ui:InfoBar x:Name="KeepBar" Kind="Attention" Title="{Binding KeepTitle}"
+                        Message="{x:Static vm:TestsViewModel.KeepMessage}" Margin="0,16,0,0"
+                        Visibility="{Binding AsksToKeep, Converter={StaticResource BoolToVisibility}}">
+                <Button x:Name="KeepButton" Content="Keep" Style="{StaticResource PrimaryButton}" MinWidth="80"
+                        Click="OnKeep" IsEnabled="{Binding CanKeep}"
+                        AutomationProperties.Name="{Binding KeepTitle}" />
+            </ui:InfoBar>
+
+            <Border x:Name="StabilityPanel" Style="{StaticResource Card}" Margin="0,16,0,0">
+                <StackPanel>
+                    <!-- At the end of the line its result, or the time left -->
+                    <Grid MinHeight="40">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{x:Static vm:TestsViewModel.Stability}" Style="{StaticResource BodyStrong}" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center"
+                                    Visibility="{Binding ShowsBadge, Converter={StaticResource BoolToVisibility}}">
+                            <ui:StateBadge x:Name="ResultBadge" Kind="{Binding BadgeKind}" Text="{Binding Badge}" HorizontalAlignment="Right" />
+                            <TextBlock x:Name="ResultNote" Text="{Binding BadgeNote}" Style="{StaticResource Caption}" Margin="0,4,0,0"
+                                       HorizontalAlignment="Right"
+                                       Visibility="{Binding HasBadgeNote, Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                        <TextBlock x:Name="TimeLeft" Grid.Column="1" Text="{Binding TimeLeft}" Style="{StaticResource Display}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
+                    <local:TestRunPart x:Name="StabilityRun" Visibility="{Binding IsTesting, Converter={StaticResource BoolToVisibility}}" />
+                    <DockPanel x:Name="StartPart" Margin="0,16,0,0"
+                               Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
+                        <Button x:Name="StartButton" Content="{Binding StartWord}" MinWidth="96" Click="OnStart"
+                                Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanStart}"
+                                Visibility="{Binding StartIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="StartAgainButton" Content="{Binding StartWord}" MinWidth="96" Click="OnStart"
+                                IsEnabled="{Binding CanStart}"
+                                Visibility="{Binding StartIsStandard, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock x:Name="StartNote" Text="{Binding StartNote}" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0" />
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="SpeedPanel" Style="{StaticResource Card}" Margin="0,12,0,0">
+                <StackPanel>
+                    <Grid MinHeight="40">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{x:Static vm:TestsViewModel.Speed}" Style="{StaticResource BodyStrong}" />
+                            <TextBlock x:Name="SpeedNote" Text="{Binding SpeedNote}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                        </StackPanel>
+                        <TextBlock x:Name="ComparedAgo" Grid.Column="1" Text="{Binding ComparedAgo}" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding HasComparedAgo, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock x:Name="SpeedTimeLeft" Grid.Column="1" Text="{Binding TimeLeft}" Style="{StaticResource Display}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding IsComparing, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
+                    <local:TestRunPart x:Name="SpeedRun" Visibility="{Binding IsComparing, Converter={StaticResource BoolToVisibility}}" />
+                    <ItemsControl x:Name="Tiles" ItemsSource="{Binding Tiles}" IsTabStop="False" Focusable="False" Margin="0,16,0,0"
+                                  Visibility="{Binding HasTiles, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ui:TilePanel Least="130" ColumnGap="16" RowGap="12" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ui:ReadingTile Style="{StaticResource Compared}" Label="{Binding Label}" Value="{Binding Value}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="ComparedRemark" Text="{Binding ComparedRemark}" Style="{StaticResource Caption}" Margin="0,12,0,0"
+                               Visibility="{Binding HasComparedRemark, Converter={StaticResource BoolToVisibility}}" />
+                    <DockPanel x:Name="ComparePart" Margin="0,16,0,0"
+                               Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
+                        <Button x:Name="CompareButton" Content="{Binding CompareWord}" MinWidth="96" Click="OnCompare"
+                                Style="{StaticResource PrimaryButton}" IsEnabled="{Binding CanCompare}"
+                                Visibility="{Binding CompareIsPrimary, Converter={StaticResource BoolToVisibility}}" />
+                        <Button x:Name="CompareAgainButton" Content="{Binding CompareWord}" MinWidth="96" Click="OnCompare"
+                                IsEnabled="{Binding CanCompare}"
+                                Visibility="{Binding CompareIsStandard, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock x:Name="CompareNote" Text="{Binding CompareNote}" Style="{StaticResource Caption}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0" />
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Why the last press did nothing, in the service's words; or that the tests could not be read -->
+            <TextBlock x:Name="ProblemLine" Text="{Binding Problem}" Style="{StaticResource Body}" Margin="0,8,0,0"
+                       Foreground="{DynamicResource ProblemBrush}" FontWeight="SemiBold"
+                       Visibility="{Binding HasProblem, Converter={StaticResource BoolToVisibility}}" />
+
+            <!-- Details: closed at first -->
+            <TextBlock Text="Details" Style="{StaticResource BodyStrong}" Margin="0,24,0,8"
+                       Visibility="{Binding HasDetails, Converter={StaticResource BoolToVisibility}}" />
+            <Expander x:Name="LastTestDetails" Header="{x:Static vm:TestsViewModel.LastTest}" Margin="0,0,0,8"
+                      Visibility="{Binding HasFigures, Converter={StaticResource BoolToVisibility}}">
+                <ItemsControl ItemsSource="{Binding Figures}" ItemTemplate="{StaticResource Figure}" IsTabStop="False" />
+            </Expander>
+            <Expander x:Name="LastComparisonDetails" Header="{x:Static vm:TestsViewModel.LastComparison}"
+                      Visibility="{Binding HasComparedFigures, Converter={StaticResource BoolToVisibility}}">
+                <ItemsControl ItemsSource="{Binding ComparedFigures}" ItemTemplate="{StaticResource Figure}" IsTabStop="False" />
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

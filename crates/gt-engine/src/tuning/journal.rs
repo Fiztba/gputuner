@@ -14,7 +14,7 @@
 
 use gt_core::{ControlId, GpuId, IncidentKind, TuningIncident, TuningState};
 
-use super::store::{self, Journal, TuningStoreError};
+use super::store::{self, Journal, Phase, TuningStoreError};
 use super::{unix_now, Home, Mem, Tuning, Unreadable};
 
 /// The GPUs a journal holds an entry for.
@@ -28,6 +28,11 @@ impl Mem {
     fn take(&mut self, next: Journal) {
         self.leftover.retain(|gpu| next.entry(gpu).is_some());
         self.unknown.retain(|(gpu, _)| next.entry(gpu).is_some());
+        // Laid aside is only what is still there and not in force again.
+        let pending = |gpu: &GpuId| {
+            next.entry(gpu).is_some_and(|entry| entry.phase == Phase::Pending)
+        };
+        self.aside = self.aside.take().filter(pending);
         self.journal = Ok(next);
         self.generation += 1;
     }

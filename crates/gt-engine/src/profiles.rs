@@ -38,7 +38,8 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gt_core::{GpuId, Profile, ProfileEvent, ProfileState};
+use gt_core::validation::{TestOutcome, TestResult};
+use gt_core::{GpuId, Profile, ProfileEvent, ProfileState, TuningValues};
 use gt_platform::secure_dir::Trust;
 
 use crate::tuning::store::{self as tuning_store, JournalEntry, TuningStoreError};
@@ -52,6 +53,7 @@ pub mod store;
 pub(crate) use rules::DraftGpu;
 pub(crate) use start_up::StartUp;
 pub use ops::MARK_LOST_WITH_VALUES;
+pub use rules::NOT_TESTED_AT_START;
 pub use start_up::{Settle, BOOT_GUARD_TRIPPED};
 pub use store::{
     StartPhase, StartRecord, StartRecords, StoredProfiles, PROFILES_FILE, START_APPLY_FILE,
@@ -337,6 +339,57 @@ impl Profiles {
             profile.updated_at_unix_s = unix_now();
             let next = list.clone();
             mem.marks.retain(|marked| marked != id);
+            (next, mem.marks.clone())
+        };
+        let saved = home
+            .writable()
+            .is_some_and(|(dir, trust)| store::save_stored(dir, trust, &next, &marks).is_ok());
+        self.mem().saved = saved;
+        home.events.publish_profiles(&next);
+        Noted { found: true, saved }
+    }
+
+    /// Tells the profile `id` what a test of `values` came to, when it
+    /// still holds exactly those values. A result that says something
+    /// replaces the last one; a test that was not finished says nothing and
+    /// changes nothing. A failure makes the profile `failed`, kept or not,
+    /// and takes its "apply at start" mark away. As with [`Profiles::note`],
+    /// memory is changed whatever happens to the file.
+    pub(crate) fn tested(
+        &self,
+        home: &Home<'_>,
+        id: &str,
+        values: &TuningValues,
+        result: &TestResult,
+    ) -> Noted {
+        let (next, marks) = {
+            let mut mem = self.mem();
+            let saved = mem.saved;
+            let Ok(list) = &mut mem.list else { return Noted::default() };
+            let of = |profile: &&mut Profile| profile.id == id && profile.values == *values;
+            let Some(profile) = list.iter_mut().find(of) else {
+                return Noted { found: false, saved };
+            };
+            match result.outcome {
+                TestOutcome::NotFinished => return Noted { found: true, saved },
+                TestOutcome::Measured => profile.tests.comparison = Some(result.clone()),
+                // A wrong answer is one, whichever test found it.
+                TestOutcome::Passed | TestOutcome::Failed => {
+                    profile.tests.stability = Some(result.clone());
+                }
+            }
+            profile.updated_at_unix_s = result.at_unix_s;
+            let failed = result.outcome == TestOutcome::Failed;
+            if failed {
+                profile.record(ProfileEvent::TestFailed, None, result.at_unix_s);
+                profile.state_detail = Some(format!("a test of it failed: {}", result.detail));
+                profile.apply_at_start = false;
+            }
+            profile.refresh_computed();
+            let next = list.clone();
+            if failed {
+                mem.marks.retain(|marked| marked != id);
+            }
             (next, mem.marks.clone())
         };
         let saved = home

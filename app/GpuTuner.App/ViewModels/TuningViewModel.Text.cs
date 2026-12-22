@@ -231,7 +231,7 @@ public sealed partial class TuningViewModel
                 : text + " (its factory maximum is not known here)";
         }).ToList();
         // The V/F curve as its shape, told from the GPU's curve where the controls give it.
-        if (VfText.Heading(LimitValues.VfCurve(values), curve) is { } vf) parts.Add(vf);
+        if (VfText.InList(LimitValues.VfCurve(values), curve) is { } vf) parts.Add(vf);
         // The fans are written last, as the service writes them.
         if (FanText.InList(LimitValues.Fans(values)) is { } fans) parts.Add(fans);
         var known = parts.Count == 0 ? null : string.Join(", ", parts);

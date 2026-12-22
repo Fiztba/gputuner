@@ -225,6 +225,41 @@ pub enum CliError {
         /// One sentence on how it ended.
         why: String,
     },
+    /// A `test` form that runs or stops a test (the field says which)
+    /// without the service, which keeps the record of tests and puts a tune
+    /// back that fails.
+    #[error(
+        "'gputuner {0}' needs the installed GPUTuner service: it watches the GPU during a test and \
+         puts back a tune that fails. To install the service, run 'gputuner service install' from \
+         an administrator terminal"
+    )]
+    TestNeedsService(&'static str),
+    /// The service answered `access_denied` to a method of a test: this
+    /// account does not hold `tune`. The field is the service's sentence.
+    #[error(
+        "testing a tune was not permitted for this Windows account.\n\
+         It is open to a member of this computer's Administrators group (no elevated prompt is \
+         needed), to SYSTEM, and to the account the service runs as.\n\
+         (the service said: {0})"
+    )]
+    TestNotPermitted(String),
+    /// The service answered `unknown_method` to a method of a test.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and has no tests. To replace it with this version, run 'gputuner service \
+         install' again from an administrator terminal"
+    )]
+    TestServiceTooOld { method: String },
+    /// A test that was not passed: it failed, or it ended before it could
+    /// say anything. `report` is printed on standard output first. Exit
+    /// code 1.
+    #[error("{why}")]
+    TestUnfinished {
+        /// The command's report, printed first.
+        report: String,
+        /// One sentence on how it ended.
+        why: String,
+    },
     /// A command was not told which GPU it is about, or was told one that is
     /// not there. Wrong usage; the message lists the ids.
     #[error("{0}")]

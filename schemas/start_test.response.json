@@ -1,0 +1,65 @@
+{
+  "id": 91,
+  "ok": true,
+  "result": {
+    "id": 1762791000,
+    "seconds": 600,
+    "pci": {
+      "vendor_id": 4318,
+      "device_id": 10336,
+      "subsystem_vendor_id": 4163,
+      "subsystem_device_id": 7123,
+      "revision_id": 161
+    },
+    "state": {
+      "run": {
+        "id": 1762791000,
+        "gpu": "pci-10de-2860-0100",
+        "kind": "stability",
+        "profile": "p-7b1d40c9e2f6a385",
+        "values": {
+          "vf_curve": {
+            "shape": {
+              "offset_khz": 45000,
+              "limit_uv": 900000
+            }
+          }
+        },
+        "started_at_unix_s": 1762791000,
+        "seconds": 600,
+        "lasted_s": 0,
+        "left_s": 600,
+        "phase": null,
+        "checks": 0,
+        "stopping": false
+      },
+      "results": [
+        {
+          "gpu": "pci-10de-2860-0100",
+          "profile": null,
+          "values": null,
+          "result": {
+            "kind": "stability",
+            "outcome": "passed",
+            "detail": "every answer was right for 10 min",
+            "at_unix_s": 1762790000,
+            "driver_version": "621.47",
+            "vbios_version": "95.03.40.00.12",
+            "load_version": "0.1.0",
+            "figures": {
+              "lasted_s": 600,
+              "checks": 7402115072,
+              "memory_bytes": 12806520832,
+              "voltage_min_uv": 740000,
+              "voltage_max_uv": 900000,
+              "power_avg_mw": 131500,
+              "power_peak_mw": 150300,
+              "core_temp_peak_mc": 84000,
+              "hotspot_temp_peak_mc": 97000
+            }
+          }
+        }
+      ]
+    }
+  }
+}

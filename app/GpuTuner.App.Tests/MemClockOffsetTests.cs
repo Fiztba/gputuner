@@ -37,29 +37,29 @@ public sealed class MemClockOffsetTests
 
         // Above zero: the value, and the value now beside it while the slider is moved.
         Assert.Equal(150000, await session.MoveLimit(ControlId.MemClockOffset, 150000));
-        Assert.Equal(("+150 MHz", "Now 0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
+        Assert.Equal(("+150 MHz", "Now +0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
         await session.ApplyAsync();
         Assert.Equal("{\"mem_clock_offset_khz\":150000}", Sent(session)!.ToJsonString());
         Assert.Equal(
-            "Applied and read back: the memory clock offset is now +150 MHz. " +
+            "Applied and read back: the memory clock is now +150 MHz. " +
             "This is the first confirmed change on this GPU and driver.",
             (await session.Shot()).Message);
         Assert.Equal(
-            ("+150 MHz", "Now: +150 MHz", "Applied · before 0 MHz",
-             "Put back returns the memory clock offset to 0 MHz, its value from before this app's first change."),
+            ("+150 MHz", "Now: +150 MHz", "Applied · before +0 MHz",
+             "Put back returns the memory clock to +0 MHz, its value from before this app's first change."),
             await Row(session, r => (r.ValueText, r.CurrentText, r.AppliedCaption, r.AppliedTip)));
         Assert.Equal(
-            $"Applied by this app: memory clock offset +150 MHz, since {Format.LocalTime(1762790401)}. Put back returns " +
-            "the memory clock offset to 0 MHz, the value from before this app's first change.",
+            $"Applied by this app: memory clock +150 MHz, since {Format.LocalTime(1762790401)}. Put back returns " +
+            "the memory clock to +0 MHz, the value from before this app's first change.",
             (await session.Shot()).AppliedLine);
 
         // Below zero: moved away from what is applied, both are named with their signs.
         Assert.Equal(-200000, await session.MoveLimit(ControlId.MemClockOffset, -200000));
-        Assert.Equal(("-200 MHz", "Applied +150 MHz · before 0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
+        Assert.Equal(("-200 MHz", "Applied +150 MHz · before +0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
 
         // Plain 0, without a sign, and the ends of the range.
         Assert.Equal(0, await session.MoveLimit(ControlId.MemClockOffset, 0));
-        Assert.Equal("0 MHz", await Row(session, r => r.ValueText));
+        Assert.Equal("+0 MHz", await Row(session, r => r.ValueText));
         Assert.Equal(6000000, await session.MoveLimit(ControlId.MemClockOffset, 9000000));
         Assert.Equal("+6000 MHz", await Row(session, r => r.ValueText));
         Assert.Equal(-2000000, await session.MoveLimit(ControlId.MemClockOffset, -9000000));
@@ -86,7 +86,7 @@ public sealed class MemClockOffsetTests
         await session.ApplyAsync();
         Assert.Equal("{\"mem_clock_offset_khz\":-200000}", Sent(session)!.ToJsonString());
         Assert.Equal(
-            "Applied and read back: the memory clock offset is now -200 MHz. " +
+            "Applied and read back: the memory clock is now -200 MHz. " +
             "This is the first confirmed change on this GPU and driver.",
             (await session.Shot()).Message);
         Assert.Equal((-200000d, "Now: -200 MHz"), await Row(session, r => (r.Position, r.CurrentText)));
@@ -96,9 +96,9 @@ public sealed class MemClockOffsetTests
         await session.PutBackAsync();
         Assert.Equal(1, session.Tuning.Count(Methods.Revert));
         Assert.Equal(
-            "Put back: the memory clock offset is 0 MHz again, as it was before this app's first change.",
+            "Put back: the memory clock is +0 MHz again, as it was before this app's first change.",
             (await session.Shot()).Message);
-        Assert.Equal((0d, "0 MHz", "Now: 0 MHz", ""), await Row(session, r => (r.Position, r.ValueText, r.CurrentText, r.AppliedCaption)));
+        Assert.Equal((0d, "+0 MHz", "Now: +0 MHz", ""), await Row(session, r => (r.Position, r.ValueText, r.CurrentText, r.AppliedCaption)));
         Assert.Equal(TuningViewModel.NotTunedWord, await session.Ui.Run(() => session.Card.PageWord));
     }
 
@@ -153,12 +153,12 @@ public sealed class MemClockOffsetTests
         Assert.Equal(150000, stored["values"]!["mem_clock_offset_khz"]!.GetValue<long>());
         var section = await session.Section();
         Assert.Equal(
-            "Saved the profile Fast memory: GPU temperature limit 87 °C, memory clock offset +150 MHz.",
+            "Saved the profile Fast memory: GPU temperature limit 87 °C, memory clock +150 MHz.",
             section.Message);
         var row = await session.Row("Fast memory");
-        Assert.Equal("GPU temperature limit 87 °C, memory clock offset +150 MHz", row.Values);
+        Assert.Equal("GPU temperature limit 87 °C, memory clock +150 MHz", row.Values);
         Assert.Equal(
-            "Temperature 87 °C · Memory clock offset +150 MHz",
+            "Temperature 87 °C · Memory clock +150 MHz",
             await session.Ui.Run(() => session.Card.Profiles.Single(p => p.Name == "Fast memory").ShortValues));
         // A clock: the service does not let it be applied at start, and the box says so by being off.
         Assert.False(row.CanSetAtStart);
@@ -169,7 +169,7 @@ public sealed class MemClockOffsetTests
             "{\"gpu_temp_limit_mc\":87000,\"mem_clock_offset_khz\":150000}",
             session.Tuning.Stored("Fast memory")!["values"]!.ToJsonString());
         Assert.Equal(TuningViewModel.OnTrialWord, await session.Ui.Run(() => session.Card.PageWord));
-        Assert.Equal(("+150 MHz", "Applied · before 0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
+        Assert.Equal(("+150 MHz", "Applied · before +0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
     }
 
     [Fact]
@@ -194,7 +194,7 @@ public sealed class MemClockOffsetTests
         Assert.Equal(
             "Not applied. +150.5 MHz is not a whole multiple of 1 MHz, the step of the memory clock offset.",
             (await session.Section()).Message);
-        Assert.Equal("Memory clock offset +150.5 MHz", (await session.Row("Off the step")).Values);
+        Assert.Equal("Memory clock +150.5 MHz", (await session.Row("Off the step")).Values);
 
         session.Tuning.Respond = request => Task.FromResult<JsonNode?>(
             request["method"]!.GetValue<string>() == Methods.PutProfile
@@ -256,7 +256,7 @@ public sealed class MemClockOffsetTests
                      })))
         {
             Assert.Equal(
-                (true, false, false, true, "Memory clock offset: not available on this GPU: the graphics driver does not offer clock offsets."),
+                (true, false, false, true, "Memory clock: not available on this GPU: the graphics driver does not offer clock offsets."),
                 await Row(session, r => (r.IsUnavailable, r.HasSlider, r.IsMain, r.IsInDetails, r.DetailsLine)));
             // On the Clocks page since p62, which an unavailable offset (and no V/F curve) does not
             // give; the Limits page's Details no longer list it.
@@ -273,7 +273,7 @@ public sealed class MemClockOffsetTests
                      })))
         {
             Assert.Equal(
-                (false, false, true, "Memory clock offset: 0 MHz. Read-only: the GPU reports no range for it."),
+                (false, false, true, "Memory clock: +0 MHz. Read-only: the GPU reports no range for it."),
                 await Row(session, r => (r.CanMove, r.IsMain, r.IsInDetails, r.DetailsLine)));
             Assert.Equal(0, await session.MoveLimit(ControlId.MemClockOffset, 150000));
         }
@@ -303,7 +303,7 @@ public sealed class MemClockOffsetTests
         // Without a value now, the slider rests at 0, not at the top of the range.
         await using (var session = await StartAsync(s => s.Tuning.LimitControl(Offset, c => c["current"] = null)))
         {
-            Assert.Equal((0d, "0 MHz", "Now: n/a"), await Row(session, r => (r.Position, r.ValueText, r.CurrentText)));
+            Assert.Equal((0d, "+0 MHz", "Now: n/a"), await Row(session, r => (r.Position, r.ValueText, r.CurrentText)));
         }
 
         // A ceiling, which no service sends for it, gives it nothing of the raise.

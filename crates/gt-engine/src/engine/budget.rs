@@ -119,6 +119,11 @@ impl Engine {
         step: CalibrationStep,
         who: &str,
     ) -> Result<BudgetChange, BudgetError> {
+        if self.test_under_way() {
+            return Err(BudgetError::WrongState(
+                "a test of a tune is under way; start the calibration after it".to_owned(),
+            ));
+        }
         self.tuning.budget.start(&self.budget_ctx(), step, who)
     }
 

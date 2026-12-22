@@ -61,6 +61,7 @@ pub fn reads_afresh(method: Method) -> bool {
         // Since P54-R2 the budget's state is memory only, on or off: the
         // measured total is the newest pass's, and no GPU is read for it.
         | Method::GetBudget
+        | Method::GetTest
         | Method::GetBaseline
         | Method::GetTelemetry
         | Method::GetHistory
@@ -92,7 +93,12 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::CancelCalibration
         | Method::SetSystemReserve
         | Method::SetBudgetEnabled
-        | Method::SetTotalDrawLimit => false,
+        | Method::SetTotalDrawLimit
+        | Method::StartTest
+        | Method::ReportTest
+        | Method::SwitchTest
+        | Method::EndTest
+        | Method::CancelTest => false,
     }
 }
 

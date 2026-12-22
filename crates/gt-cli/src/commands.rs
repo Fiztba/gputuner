@@ -43,6 +43,7 @@ pub fn run(source: &mut dyn Source, command: &Command, json: bool) -> Result<Str
         Command::Override(command) => crate::ceiling::run(source, command, json),
         Command::CpuCap(action) => crate::cpu_cap::run(source, action.clone(), json),
         Command::Budget(action) => crate::budget::run(source, *action, json),
+        Command::Test(test) => crate::validate::run(source, test, json),
     }
 }
 

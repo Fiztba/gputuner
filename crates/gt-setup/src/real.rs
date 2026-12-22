@@ -1,8 +1,9 @@
 //! The real machine for the setup's and the remove program's steps: the
 //! token, the program folder's path, the lock that keeps a second setup (or
 //! a removal) out, random digits, the started install or uninstall and its
-//! environment, the opening of the window through the desktop's shell
-//! ([`crate::launch`]), the clock. Built in one place and used only by
+//! environment, the closing of the app's open windows
+//! ([`crate::open_windows`]), the opening of the window through the
+//! desktop's shell ([`crate::launch`]), the clock. Built in one place and used only by
 //! `gputuner-setup` and `gputuner-remove`; the tests use fakes.
 //!
 //! References (Microsoft Learn):
@@ -19,7 +20,7 @@
 //!   which administrators have and ordinary users do not.
 //!   <https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces>
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,8 +31,9 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::CreateMutexW;
 
+use crate::open_windows::OpenWindows;
 use crate::removal::RemoveMachine;
-use crate::steps::{Clock, Machine, Running, SetupLock};
+use crate::steps::{Clock, Machine, Open, Running, SetupLock};
 use crate::{launch, process};
 
 /// The name of the mutex a running setup holds, in the `Global\`
@@ -43,6 +45,8 @@ pub const SETUP_MUTEX_NAME: &str = r"Global\GPUTuner2.Setup";
 pub struct RealMachine {
     /// The setup's mutex once taken; held until the process ends.
     mutex: Cell<Option<isize>>,
+    /// The app's programs that were asked to close.
+    open: RefCell<OpenWindows>,
 }
 
 /// The Windows folder (`C:\Windows`), from `GetSystemWindowsDirectoryW`,
@@ -135,6 +139,10 @@ impl Machine for RealMachine {
 
     fn random_digits(&self) -> String {
         secure_dir::random_suffix()
+    }
+
+    fn ask_windows_to_close(&self, program_dir: &Path) -> Open {
+        self.open.borrow_mut().ask_to_close(program_dir)
     }
 
     fn start_install(&self, cli: &Path) -> Result<Box<dyn Running>, String> {

@@ -170,6 +170,20 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>The program path of an elevated window whose place failed the trust check; null (none) unless a test says otherwise.</summary>
     public string? UnprotectedPlace { get; set; }
 
+    /// <summary>The GPUs whose test the page had run, and which, in order. No test program is ever started.</summary>
+    public List<(string Gpu, TestKind Kind)> TestsStarted { get; } = [];
+
+    /// <summary>What the test's program comes to in this session: nothing said, unless a test says otherwise.</summary>
+    public Func<string, Task<string>> TestAnswer { get; set; } = _ => Task.FromResult(string.Empty);
+
+    /// <summary>Has the next test's program go on until the result is set.</summary>
+    public TaskCompletionSource<string> HoldTest()
+    {
+        var ended = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestAnswer = _ => ended.Task;
+        return ended;
+    }
+
     /// <summary>How often the card asked to be started again as administrator, and how often it shut the window down.</summary>
     public int Restarts { get; private set; }
 
@@ -222,6 +236,13 @@ internal sealed class TuningSession : IAsyncDisposable
                 window.TuningCard.ElevatedFromUnprotectedPlace = () => session.UnprotectedPlace;
                 // Ages are counted from the session's clock, not the test machine's.
                 window.TuningCard.Clock = () => session.Now;
+                window.TestsCard.Clock = () => session.Now;
+                // Nothing here starts the command line or loads a GPU.
+                window.TestsCard.RunTest = (gpu, kind) =>
+                {
+                    session.TestsStarted.Add((gpu, kind));
+                    return session.TestAnswer(gpu);
+                };
                 if (page is { } shown) window.SelectedPage = shown;
                 window.Start();
                 return window;
@@ -275,6 +296,9 @@ internal sealed class TuningSession : IAsyncDisposable
 
     /// <summary>Pushes the fake's present list of profiles as a <c>profiles</c> event.</summary>
     public Task PushProfilesEventAsync() => FakeService.PushAsync(Connection, Tuning.ProfilesEvent());
+
+    /// <summary>Pushes the fake's present tests as a <c>test</c> event.</summary>
+    public Task PushTestEventAsync() => FakeService.PushAsync(Connection, Tuning.TestEvent());
 
     public Task<SectionShot> Section() => Ui.Run(() => SectionShot.Of(Card));
 

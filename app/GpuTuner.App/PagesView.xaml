@@ -211,7 +211,8 @@
                 </StackPanel>
 
                 <!-- The pages. Clocks and Fans are listed after Limits only while the GPU has those
-                     pages (the code-behind adds and removes their entries), so the entries and the
+                     pages, Tests after Profiles only while the service knows tests (the
+                     code-behind adds and removes their entries), so the entries and the
                      pages follow each other in the code-behind, not by their positions. -->
                 <ListBox x:Name="PageList" Background="Transparent" BorderThickness="0" Padding="0"
                          ItemContainerStyle="{StaticResource PageEntry}" AutomationProperties.Name="Pages"
@@ -253,6 +254,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource SideIcon}" Text="&#xE8FD;" />
                             <TextBlock Style="{StaticResource SideLabel}" Text="Profiles" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="TestsEntry" ToolTip="Tests" AutomationProperties.Name="Tests">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE9D9;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Tests" />
                         </StackPanel>
                     </ListBoxItem>
                     <ListBoxItem x:Name="BudgetEntry" ToolTip="Power budget" AutomationProperties.Name="Power budget">
@@ -368,6 +375,10 @@
                     <!-- Listed after Limits and before Fans in the sidebar while the GPU has it -->
                     <TabItem Foreground="{DynamicResource TextBrush}" x:Name="ClocksTab" Header="Clocks" AutomationProperties.Name="Clocks">
                         <local:ClocksView x:Name="ClocksPage" />
+                    </TabItem>
+                    <!-- Listed after Profiles in the sidebar while the service knows tests -->
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="TestsTab" Header="Tests" AutomationProperties.Name="Tests">
+                        <local:TestsView x:Name="TestsPage" />
                     </TabItem>
                 </TabControl>
             </Grid>

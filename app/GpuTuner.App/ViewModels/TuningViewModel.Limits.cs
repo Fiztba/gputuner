@@ -48,7 +48,7 @@ public sealed partial class TuningViewModel
     public Func<ElevatedRestart> RestartElevated { get; set; } = Elevation.Restart;
 
     /// <summary>What ends this window once the one started as administrator is running.</summary>
-    public Action ShutDown { get; set; } = () => Application.Current?.Shutdown();
+    public Action ShutDown { get; set; } = () => (Application.Current as App)?.End();
 
     /// <summary>The program this window runs from, for the line that says why it was not restarted. Tests put their own here.</summary>
     public Func<string?> ProgramPath { get; set; } = () => Elevation.ProgramPath;
@@ -261,6 +261,13 @@ public sealed partial class TuningViewModel
         foreach (var name in RaiseProperties) Raise(name);
     }
 
+    /// <summary>The memory clock moved: the Clocks page's word follows it too.</summary>
+    private void OnMemClockMoved()
+    {
+        OnLimitMoved();
+        Clocks.MemoryClockMoved();
+    }
+
     /// <summary>
     /// Shows the selected GPU's limits, whole. A row stays the same object for as long as its
     /// control is listed. Makes no call.
@@ -278,7 +285,7 @@ public sealed partial class TuningViewModel
             {
                 Limits.Add(known.TryGetValue(control.Id, out var row)
                     ? row
-                    : new LimitRowViewModel(LimitKinds.Row(control.Id)!, OnLimitMoved));
+                    : new LimitRowViewModel(LimitKinds.Row(control.Id)!, control.Id == ControlId.MemClockOffset ? OnMemClockMoved : OnLimitMoved));
             }
 
             LimitsPageRows.Clear();

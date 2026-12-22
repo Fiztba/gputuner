@@ -31,6 +31,7 @@ public sealed class ProfileRowViewModel : ObservableObject
     private bool _applyAtStart;
     private ProfileSwitches _switches;
     private string _shortValues = string.Empty;
+    private string _testNote = string.Empty;
 
     internal ProfileRowViewModel(Profile profile)
     {
@@ -190,6 +191,14 @@ public sealed class ProfileRowViewModel : ObservableObject
 
     /// <summary>The few words beside Apply while it needs administrator rights; the whole sentence is in Details.</summary>
     public string RightsNote => NeedsElevation ? "Needs administrator rights" : string.Empty;
+
+    /// <summary>
+    /// Why the profile is not, or cannot be, started with Windows for want of a stability test, in
+    /// a few words; empty otherwise (<see cref="TestsViewModel.NoteFor"/>).
+    /// </summary>
+    public string TestNote { get => _testNote; internal set { if (Set(ref _testNote, value)) Raise(nameof(HasTestNote)); } }
+
+    public bool HasTestNote => _testNote.Length > 0;
 
     /// <summary>
     /// Makes the box show the stored mark again. A click ticks or clears the box by itself;

@@ -117,6 +117,25 @@ pub fn run_preview(narrowed: Result<(), String>) -> u8 {
     }
 }
 
+/// The preview's `--finish`: the page of the work, the closing of the app's
+/// windows that run from `folder` as the setup does it, and the dialog's own
+/// end. Installs nothing. 0 when a window was open and all closed, 1 when one
+/// stayed, 2 when none was open.
+pub fn run_finish(narrowed: Result<(), String>, folder: &std::path::Path) -> u8 {
+    let Some(function) = narrowed.ok().and_then(|()| DialogFunction::load().ok()) else {
+        return 1;
+    };
+    let mut ui = TaskDialogUi::new(Some(function));
+    steps::Dialog::show_working(&mut ui, &words::working());
+    let closed = steps::close_the_app(&RealMachine::default(), &RealClock::default(), steps::POLL, folder);
+    steps::Dialog::finish(&mut ui);
+    match closed {
+        Some(true) => 0,
+        Some(false) => 1,
+        None => 2,
+    }
+}
+
 /// The preview's check: shows nothing; loads the dialog's library and the
 /// decompression library the setup's way and says, one line per library,
 /// which file was loaded and whether each function was found. The second

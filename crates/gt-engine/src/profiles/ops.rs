@@ -13,7 +13,7 @@ use gt_core::{
 
 use super::rules::{self, DraftGpu};
 use super::ProfileError;
-use crate::tuning::store::Phase;
+use crate::tuning::store::{JournalEntry, Phase};
 use crate::tuning::{unix_now, AboveMax, ApplyLevel, Home, Target, Tuning, TuningError};
 
 /// A new profile id: `p-` and 16 hexadecimal digits that do not repeat.
@@ -316,7 +316,8 @@ impl Tuning {
             return Err(nothing_to_keep(gpu, &why));
         }
         let journal = self.journal().unwrap_or_default();
-        let applied = journal.entry(gpu).filter(|entry| entry.phase == Phase::Applied);
+        let in_force = |entry: &&JournalEntry| entry.phase == Phase::Applied || self.is_aside(gpu);
+        let applied = journal.entry(gpu).filter(in_force);
         let Some(entry) = applied else {
             return Err(nothing_to_keep(gpu, "nothing is applied to it"));
         };

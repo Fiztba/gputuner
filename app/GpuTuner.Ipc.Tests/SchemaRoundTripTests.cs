@@ -134,6 +134,23 @@ public sealed class SchemaRoundTripTests
         ["apply_vf_curve_shape.response.json"] = typeof(Response<ApplyResult>),
         ["get_controls_vf_curve_shape.response.json"] = typeof(Response<GetControlsResult>),
         ["put_profile_vf_curve_shape.request.json"] = typeof(Request<PutProfileParams>),
+        // The tests of a tune.
+        ["get_test.request.json"] = typeof(Request<EmptyParams>),
+        ["get_test.response.json"] = typeof(Response<TestStateResult>),
+        ["start_test.request.json"] = typeof(Request<StartTestParams>),
+        ["start_test.response.json"] = typeof(Response<StartTestResult>),
+        ["report_test.request.json"] = typeof(Request<ReportTestParams>),
+        ["report_test.response.json"] = typeof(Response<ReportTestResult>),
+        ["switch_test.request.json"] = typeof(Request<SwitchTestParams>),
+        ["switch_test.response.json"] = typeof(Response<SwitchTestResult>),
+        ["end_test_comparison.request.json"] = typeof(Request<EndTestParams>),
+        ["end_test_comparison.response.json"] = typeof(Response<EndTestResult>),
+        ["end_test.request.json"] = typeof(Request<EndTestParams>),
+        ["end_test.response.json"] = typeof(Response<EndTestResult>),
+        ["cancel_test.request.json"] = typeof(Request<EmptyParams>),
+        ["cancel_test.response.json"] = typeof(Response<TestStateResult>),
+        ["test.event.json"] = typeof(EventMessage<TestEvent>),
+        ["list_profiles_tested.response.json"] = typeof(Response<ListProfilesResult>),
     };
 
     internal static string SchemaDirectory()

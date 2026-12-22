@@ -112,7 +112,7 @@ fn a_refused_offset_reaches_the_wire_with_its_code_and_writes_nothing() {
 }
 
 #[test]
-fn a_profile_with_the_offset_is_stored_applied_and_refused_the_start_up_mark() {
+fn a_profile_with_the_offset_is_stored_applied_and_refused_the_start_up_mark_untested() {
     let rig = laptop("mem-profile");
     let mut client = rig.server.connect();
     let values = json!({ "mem_clock_offset_khz": 150_000 });
@@ -121,11 +121,7 @@ fn a_profile_with_the_offset_is_stored_applied_and_refused_the_start_up_mark() {
     } });
     let error = client.refused(m::PutProfile::NAME, draft(true));
     assert_eq!(error.code, ErrorCode::InvalidParams);
-    assert_eq!(
-        error.message,
-        "this profile cannot be applied when the service starts: only values that cannot make the \
-         GPU unstable, such as a lower temperature limit, are applied at start"
-    );
+    assert_eq!(error.message, gt_engine::profiles::NOT_TESTED_AT_START);
     let stored = client.ok::<m::PutProfile>(draft(false)).profile;
     assert!(!stored.can_apply_at_start);
     assert!(rig.controls.writes().is_empty());

@@ -11,7 +11,7 @@ use std::path::Path;
 use gt_platform::secure_dir::{
     self, Security, Trust, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS, USERS_SERVICE_PROGRAM_RIGHTS,
 };
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{State, SvcError};
 
 use super::super::env::LOCK_FILE_NAME;
@@ -87,7 +87,9 @@ fn lists_are_the_new_ones(machine: &Machine) {
     let found = secure_dir::file_security(&service).unwrap();
     assert_eq!(users_entries(&found), [(USERS_SERVICE_PROGRAM_RIGHTS, 0)]);
     assert_eq!(found.owner_sid, machine.token.as_ref().unwrap().user_sid);
-    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME] {
+    // A machine whose programs were left as they are may have no load.
+    let load = Some(LOAD_EXE_NAME).filter(|name| machine.program_dir.join(name).exists());
+    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME].into_iter().chain(load) {
         let found = secure_dir::file_security(&machine.program_dir.join(name)).unwrap();
         assert_eq!(users_entries(&found), [(USERS_PROGRAM_RIGHTS, 0)], "{name}");
     }
@@ -120,6 +122,7 @@ fn the_lock_file_and_the_new_files_get_their_own_lists() {
         (SERVICE_EXE_NAME, USERS_SERVICE_PROGRAM_RIGHTS),
         (CLI_EXE_NAME, USERS_PROGRAM_RIGHTS),
         (REMOVE_EXE_NAME, USERS_PROGRAM_RIGHTS),
+        (LOAD_EXE_NAME, USERS_PROGRAM_RIGHTS),
     ] {
         programs::write_new(&env, &machine.program_dir, name, b"MZ new").unwrap();
         let path = machine.program_dir.join(new_name(name));
@@ -213,7 +216,8 @@ fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_servic
              install again.",
             service.display()
         ),
-        "Already replaced: gputuner-remove.exe, gputuner.exe; not replaced: gputuner-service.exe."
+        "Already replaced: gputuner-remove.exe, gputuner-load.exe, gputuner.exe; not replaced: \
+         gputuner-service.exe."
             .to_owned(),
     ] {
         assert!(message.contains(&part), "{part:?} missing from: {message}");
@@ -236,7 +240,9 @@ fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_servic
             .unwrap_err();
     drop(held);
     assert!(
-        message.ends_with("Already replaced: gputuner-remove.exe; not replaced: gputuner.exe."),
+        message.ends_with(
+            "Already replaced: gputuner-remove.exe, gputuner-load.exe; not replaced: gputuner.exe."
+        ),
         "{message}"
     );
     let installed = |name: &str| std::fs::read(machine.program_dir.join(name)).unwrap();
@@ -260,7 +266,7 @@ fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_servic
     assert!(message.contains(&remove.display().to_string()), "{message}");
     machine.old_build_is_still_installed();
 
-    // Free: all three are replaced and the line names them.
+    // Free: every one is replaced and the line names them.
     programs::copy_programs(&env, &machine.source_dir, &machine.program_dir, NO_WINDOW, &mut progress)
         .unwrap();
     assert_eq!(std::fs::read(&remove).unwrap(), NEW_REMOVE_BYTES);

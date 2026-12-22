@@ -4,7 +4,7 @@ namespace GpuTuner.App.ViewModels;
 
 /// <summary>
 /// The clocks of the selected GPU, for the Clocks page (<see cref="ClocksViewModel"/>): the V/F
-/// curve, and the memory clock offset's row, which is one of <see cref="Limits"/> and stands on
+/// curve, and the memory clock's row, which is one of <see cref="Limits"/> and stands on
 /// that page instead of the Limits page. The curve's offsets are one more value of the GPU's
 /// tuning, as the fans' setting is: the page's pending offsets go out with Apply in the same
 /// apply as every other page's (<see cref="Sending"/>, <see cref="VfSending"/>), Put back, the
@@ -21,7 +21,7 @@ public sealed partial class TuningViewModel
     /// <summary>True while the selected GPU has a Clocks page.</summary>
     public bool HasClocks => Clocks.IsShown;
 
-    /// <summary>What Apply sends of the curve: the page's pending shape or points; null while the curve was not changed.</summary>
+    /// <summary>What Apply sends of the curve: what is set on the page; null while the curve was not changed.</summary>
     private VfSetting? VfSending() => Clocks.Moved ? Clocks.Pending : null;
 
     /// <summary>
@@ -37,6 +37,7 @@ public sealed partial class TuningViewModel
         var control = load?.Kind == TuningLoadKind.Loaded ? load.VfCurve : null;
         var shownBefore = Clocks.IsShown;
         Clocks.Show(control, load, MemClock, HasTrial);
+        Clocks.Observe(_gpu is { } gpu && _samples.TryGetValue(gpu, out var sample) ? sample : null);
         if (shownBefore != Clocks.IsShown) Raise(nameof(HasClocks));
     }
 }

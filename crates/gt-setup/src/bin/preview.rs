@@ -14,6 +14,11 @@
 //!   `<path>`: which file was loaded and whether each function was found.
 //!   Exit code 0 only when all were found, 1 otherwise, 3 for arguments it
 //!   does not take (it has no console to say so).
+//! - `--finish <folder>`: what the setup does with an app that is open, without
+//!   an install: shows the page of the work, asks the app's windows that run
+//!   from `<folder>` to close, waits for them, and ends the dialog by itself.
+//!   Exit code 0 when a window was open and all closed, 1 when one stayed, 2
+//!   when none was open.
 
 #![windows_subsystem = "windows"]
 
@@ -25,6 +30,11 @@ fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
         return ExitCode::from(gt_setup::app::run_preview(narrowed));
+    }
+    if let [finish, folder] = args.as_slice() {
+        if finish == "--finish" {
+            return ExitCode::from(gt_setup::app::run_finish(narrowed, &PathBuf::from(folder)));
+        }
     }
     let out = match args.as_slice() {
         [check, flag, path] if check == "--check" && flag == "--out" => PathBuf::from(path),

@@ -116,6 +116,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         BudgetCard.CpuCap = CpuCapCard;
         PowerCard.RatingStored += (_, _) => BudgetCard.ReadAfterRating();
         TuningCard.PropertyChanged += OnTuningCardChanged;
+        // The Tests page tests what the Tuning card says is applied.
+        TestsCard = new TestsViewModel(TuningCard)
+        {
+            ListedChanged = () =>
+            {
+                Raise(nameof(HasTestsPage));
+                if (!HasTestsPage && SelectedPage == TestsPageIndex) SelectedPage = LimitsPageIndex;
+            },
+        };
         Overview = new OverviewViewModel(this);
     }
 
@@ -263,11 +272,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>The Clocks page, listed after Limits and before Fans, and only while the GPU has the page.</summary>
     public const int ClocksPageIndex = 5;
 
+    /// <summary>The Tests page's place among the pages; listed after Profiles.</summary>
+    public const int TestsPageIndex = 6;
+
     /// <summary>True while the selected GPU has a Fans page: its control <c>fans</c> is listed and not unavailable.</summary>
     public bool HasFansPage => TuningCard.HasFans;
 
     /// <summary>True while the selected GPU has a Clocks page: its V/F curve or memory clock offset is listed and not unavailable.</summary>
     public bool HasClocksPage => TuningCard.HasClocks;
+
+    /// <summary>The Tests page: the test of what is applied to the selected GPU.</summary>
+    public TestsViewModel TestsCard { get; }
+
+    /// <summary>True while the Tests page is listed: the service knows tests.</summary>
+    public bool HasTestsPage => TestsCard.IsListed;
 
     /// <summary>The Fans or the Clocks page went while it was shown: the window shows Limits in its place.</summary>
     private void OnTuningCardChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -301,6 +319,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (!Set(ref _selectedGpu, value)) return;
             PowerCard.SetGpuPower(value?.PowerMw, value?.State ?? GpuState.Awake);
             TuningCard.SetGpu(value?.Id);
+            TestsCard.SetGpu(value?.Id, value?.Versions ?? new TestVersions(null, null));
             PowerLimitsCard.SetGpu(value?.Id);
             OverrideCard.SetGpu(value?.Id);
         }

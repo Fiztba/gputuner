@@ -42,6 +42,7 @@ pub mod telemetry;
 pub mod text;
 pub mod thermal_rule;
 pub mod tuning;
+pub mod validation;
 pub mod vf;
 
 pub use backend::{BackendDescription, BackendHealth, GpuBackend, ItemError, Partial};

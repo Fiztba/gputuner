@@ -312,6 +312,21 @@ public sealed partial class TuningViewModel : ObservableObject
     private TuningLoad? Selected() =>
         _gpu is { } gpu && _loads.TryGetValue(gpu, out var load) ? load : null;
 
+    /// <summary>The selected GPU's answer, for the Tests page.</summary>
+    internal TuningLoad? SelectedLoad => Selected();
+
+    /// <summary>Told after every change of what the card shows: the Tests page tests what is applied.</summary>
+    internal Action? Rendered { get; set; }
+
+    /// <summary>The versions a profile's pass has to be of; null while the service knows no tests.</summary>
+    internal Func<TestVersions?>? TestVersions { get; set; }
+
+    /// <summary>Shows everything again without a call: something the rows say has changed elsewhere.</summary>
+    internal void RenderAgain() => Render();
+
+    /// <summary>Values in short, as a profile's row on the selected GPU has them.</summary>
+    internal string ShortValuesOf(TuningValues values) => ShortProfileValues(values, Controls(Selected()));
+
     /// <summary>For Overview's state word: the service says values of this app are in force on the selected GPU.</summary>
     internal bool SelectedIsApplied => Selected()?.IsApplied == true;
 
@@ -350,6 +365,7 @@ public sealed partial class TuningViewModel : ObservableObject
         Raise(nameof(HasTrial));
         Raise(nameof(ApplyIsPrimary));
         Raise(nameof(TrialTitle));
+        Rendered?.Invoke();
     }
 
     /// <summary>Shows the selected GPU's answer, whole. Makes no call.</summary>

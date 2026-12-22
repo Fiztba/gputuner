@@ -117,9 +117,9 @@ fn bad_tune_arguments_are_usage_errors() {
     said(&["tune", "--gpu="], "--gpu needs a GPU id");
     said(&["tune", "--gpu", "g1", "--gpu", "g2"], "--gpu was given more than once");
     said(&["tune", "--gpu=g1", "revert", "--gpu", "g1"], "--gpu was given more than once");
-    said(&["status", "--gpu", "g1"], "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands");
-    said(&["adapter", "set", "330", "--gpu=g1"], "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands");
-    said(&["service", "status", "--gpu", "g1"], "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands");
+    said(&["status", "--gpu", "g1"], "--gpu applies only to the 'tune', 'profile', 'policies', 'override' and 'test' commands");
+    said(&["adapter", "set", "330", "--gpu=g1"], "--gpu applies only to the 'tune', 'profile', 'policies', 'override' and 'test' commands");
+    said(&["service", "status", "--gpu", "g1"], "--gpu applies only to the 'tune', 'profile', 'policies', 'override' and 'test' commands");
     // `tune` is a command of its own, not an argument of another one.
     said(&["status", "tune"], "too many arguments");
 }

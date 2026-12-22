@@ -320,6 +320,7 @@ impl Source for Direct {
             // comes from the machine settings, and the numbers' file lies
             // beside them in the data folder: where the settings could not
             // be read, that is an error here, never "not stored".
+            Method::GetTest => json!({ "state": engine.test_state() }),
             Method::GetBudget => match engine.settings_failures().first() {
                 None => json!({ "state": engine.budget_state() }),
                 Some(failure) if failure.needs_administrator_rights() => {

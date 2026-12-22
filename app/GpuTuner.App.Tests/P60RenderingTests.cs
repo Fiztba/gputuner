@@ -3,8 +3,8 @@ using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
+using GpuTuner.App.Controls;
 using GpuTuner.App.Themes;
 using GpuTuner.App.ViewModels;
 using GpuTuner.Ipc;
@@ -13,8 +13,8 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The memory clock offset's row, on the Clocks page since local/briefs/p62-vf-b.md (the Limits
-/// page before), as the window really builds it: set to an exact value with the keyboard, and laid
+/// The memory clock's row, on the Clocks page since local/briefs/p62-vf-b.md (the Limits
+/// page before), as the window really builds it: set to an exact value and stepped with the keyboard, and laid
 /// out in the window's real frame, light and dark, at the window's smallest and usual sizes, at 0
 /// and on trial at +150 MHz on the Clocks page, and unavailable, on the Limits page, which then
 /// says nothing of it anywhere: the design's
@@ -28,10 +28,10 @@ namespace GpuTuner.App.Tests;
 [Collection(ThemedCollection.Name)]
 public sealed class P60RenderingTests
 {
-    private const string RowName = "Memory clock offset";
+    private const string RowName = "Memory clock";
 
     private const string UnavailableLine =
-        "Memory clock offset: not available on this GPU: the graphics driver does not offer clock offsets.";
+        "Memory clock: not available on this GPU: the graphics driver does not offer clock offsets.";
 
     private static readonly Size[] Sizes = [LaidOutPages.Smallest, LaidOutPages.Usual];
 
@@ -50,77 +50,34 @@ public sealed class P60RenderingTests
 
     // The keyboard.
 
-    /// <summary>
-    /// What a key does on <paramref name="slider"/>: the command the slider's own key bindings
-    /// give that key (the arrows move by SmallChange, Page Up and Page Down by LargeChange, Home
-    /// and End go to the ends; learn.microsoft.com, "Slider Class", and "Slider.IncreaseSmall"
-    /// and the commands beside it).
-    /// </summary>
-    /// <remarks>
-    /// The command is carried out directly. A key event raised here would be matched against the
-    /// modifier keys of the machine's real keyboard, so the test would depend on what the person
-    /// at the machine is holding down. This test failed once in fourteen runs of the suite while
-    /// it raised key events; that this was why is likely and was not shown.
-    /// </remarks>
-    private static void Press(Slider slider, Key key, int times = 1)
-    {
-        var command = key switch
-        {
-            Key.Right or Key.Up => Slider.IncreaseSmall,
-            Key.Left or Key.Down => Slider.DecreaseSmall,
-            Key.PageUp => Slider.IncreaseLarge,
-            Key.PageDown => Slider.DecreaseLarge,
-            Key.Home => Slider.MinimizeValue,
-            Key.End => Slider.MaximizeValue,
-            _ => throw new ArgumentOutOfRangeException(nameof(key), key, "no slider command for this key"),
-        };
-        for (var i = 0; i < times; i++)
-        {
-            command.Execute(null, slider);
-        }
-    }
-
-    /// <summary>Every visual below <paramref name="root"/>.</summary>
-    private static IEnumerable<DependencyObject> Visuals(DependencyObject root)
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            yield return child;
-            foreach (var below in Visuals(child)) yield return below;
-        }
-    }
-
     [Fact]
     public async Task AnExactValueIsSetWithTheKeyboard()
     {
-        // The row is on the Clocks page now (local/briefs/p62-vf-b.md), the same row as on the Limits page before.
         await using var session = await TuningSession.StartAsync(s => s.Tuning.ServeLimits(), ui: WpfHost.Ui, page: MainViewModel.ClocksPageIndex);
-        var (board, slider) = await session.Ui.RunAsync(async () =>
+        var (board, row) = await session.Ui.RunAsync(async () =>
         {
             var board = await LayOut(session.Window, LaidOutPages.Usual, null);
-            var row = (FrameworkElement)board.View.ClocksViewPage.FindName("MemClockRow");
-            return (board, Visuals(row).OfType<Slider>().Single());
+            return (board, (StepRowView)board.View.ClocksViewPage.FindName("MemoryClockRow"));
         });
 
-        string Value() => session.Card.Limits.Single(r => r.Id == ControlId.MemClockOffset).ValueText;
         await session.Ui.Run(() =>
         {
-            Assert.True(slider.IsEnabled);
-            Assert.Equal((-2000000d, 6000000d, 0d), (slider.Minimum, slider.Maximum, slider.Value));
-            Assert.Equal((1000d, 10000d), (slider.SmallChange, slider.LargeChange));
+            var box = (TextBox)row.FindName("ValueBox");
+            var slider = (ZeroSlider)row.FindName("ValueSlider");
+            Assert.True(slider.IsEnabled && box.IsEnabled);
+            Assert.Equal((-1000000d, 2000000d, 0d, 0d), (slider.Minimum, slider.Maximum, slider.Value, slider.Zero));
 
-            // Page Up ten steps at a time, the arrows one: any whole MHz is reached exactly.
-            Press(slider, Key.PageUp, 15);
-            Assert.Equal("+150 MHz", Value());
-            Press(slider, Key.Right, 3);
-            Assert.Equal("+153 MHz", Value());
-            Press(slider, Key.Left, 4);
-            Assert.Equal("+149 MHz", Value());
-            Press(slider, Key.Up);
-            Press(slider, Key.Down, 2);
-            Assert.Equal("+148 MHz", Value());
-            Assert.Equal(148000, slider.Value);
+            // The slider's and the box's keys: Page Up five steps of 50 MHz, the arrows one; any other key is left alone.
+            for (var i = 0; i < 3; i++) Assert.True(row.Press(Key.PageUp));
+            Assert.Equal("+750 MHz", box.Text);
+            Assert.True(row.Press(Key.Right) && row.Press(Key.Up) && row.Press(Key.Left));
+            Assert.Equal(("+800 MHz", 800000d), (box.Text, slider.Value));
+            Assert.False(row.Press(Key.Home) || row.Press(Key.Tab));
+
+            // Any whole MHz is typed.
+            box.Text = "148";
+            row.Commit();
+            Assert.Equal(("+148 MHz", 148000d), (box.Text, slider.Value));
         });
 
         await session.ApplyAsync();
@@ -131,18 +88,21 @@ public sealed class P60RenderingTests
         await session.Ui.RunAsync(async () =>
         {
             await Idle();
-            // Below zero, and the ends.
-            Press(slider, Key.PageDown, 35);
-            Press(slider, Key.Left, 2);
-            Assert.Equal("-204 MHz", Value());
-            Press(slider, Key.Home);
-            Assert.Equal("-2000 MHz", Value());
-            Press(slider, Key.End);
-            Assert.Equal("+6000 MHz", Value());
-            Press(slider, Key.PageDown);
-            Assert.Equal("+5990 MHz", Value());
+            // Below zero, and beyond what the slider spans at first: it grows to the control's own ends.
+            var box = (TextBox)row.FindName("ValueBox");
+            var slider = (ZeroSlider)row.FindName("ValueSlider");
+            box.Text = "-204 MHz";
+            row.Commit();
+            Assert.Equal(("-204 MHz", -204000d), (box.Text, slider.Value));
+            box.Text = "5990";
+            row.Commit();
+            Assert.Equal((-2000000d, 6000000d, 5990000d), (slider.Minimum, slider.Maximum, slider.Value));
+            Slider.MinimizeValue.Execute(null, slider);
+            Assert.Equal("-2000 MHz", box.Text);
+            Slider.MaximizeValue.Execute(null, slider);
+            Assert.Equal("+6000 MHz", box.Text);
             board.Layout();
-            Assert.Contains("+5990 MHz", board.ShownTexts());
+            Assert.Equal(["+6000 MHz"], LaidOutPages.BoxesUnder(board.PageRoot));
             Assert.Equal(MainViewModel.ClocksPageIndex, board.Strip.SelectedIndex);
         });
     }
@@ -215,7 +175,7 @@ public sealed class P60RenderingTests
                 var shot = await Render(session.Window, theme, size, null, $"{PageName(state)}-{state}-{themeName}-{Name(size)}", PageOf(state));
                 Assert.True(shot.Broken.Count == 0, $"{at}: {string.Join("; ", shot.Broken)}");
                 Assert.True(shot.Problems.Count == 0, $"{at}: {string.Join("; ", shot.Problems)}");
-                Expect(state, shot.Texts, at);
+                Expect(state, shot.Texts, shot.Boxes, at);
                 noted.Add($"[{themeName}-{Name(size)}]");
                 noted.AddRange(shot.Texts.Select(t => "  " + t));
             }
@@ -242,7 +202,7 @@ public sealed class P60RenderingTests
         }
     }
 
-    private static void Expect(string state, List<string> texts, string at)
+    private static void Expect(string state, List<string> texts, List<string> boxes, string at)
     {
         void Has(string text) => Assert.True(texts.Contains(text), $"{at}: \"{text}\" is not shown: {string.Join(" | ", texts)}");
         void HasNot(string text) => Assert.False(texts.Contains(text), $"{at}: \"{text}\" is shown");
@@ -251,7 +211,7 @@ public sealed class P60RenderingTests
             case "a-at-zero":
                 Has(VfText.Page);
                 Has(RowName);
-                Has("0 MHz");
+                Assert.Equal(["+0 MHz"], boxes);
                 Has(TuningViewModel.NotTunedWord);
                 Has(TuningViewModel.FirstChangeShort);
                 // On a page of its own: none of the Limits page's rows.
@@ -259,8 +219,7 @@ public sealed class P60RenderingTests
                 break;
             case "b-on-trial":
                 Has(RowName);
-                Has("+150 MHz");
-                Has("Applied · before 0 MHz");
+                Assert.Equal(["+150 MHz"], boxes);
                 Has(TuningViewModel.OnTrialWord);
                 Has("Keep the profile Fast memory? " + TuningViewModel.TrialMessage);
                 break;
@@ -277,7 +236,7 @@ public sealed class P60RenderingTests
 
     // Laying out.
 
-    private sealed record Rendered(List<string> Broken, List<string> Problems, List<string> Texts, List<string> All);
+    private sealed record Rendered(List<string> Broken, List<string> Problems, List<string> Texts, List<string> All, List<string> Boxes);
 
     private static IEnumerable<DependencyObject> Logical(DependencyObject root)
     {
@@ -319,7 +278,7 @@ public sealed class P60RenderingTests
                 var texts = DesignRules.Texts(pages.PageRoot);
                 var all = LaidOutPages.TextsUnder(pages.PageRoot);
                 if (Folder is { } folder) pages.SavePage(folder, name, size.Width);
-                return new Rendered(broken, problems, texts, all);
+                return new Rendered(broken, problems, texts, all, LaidOutPages.BoxesUnder(pages.PageRoot));
             }
             finally
             {

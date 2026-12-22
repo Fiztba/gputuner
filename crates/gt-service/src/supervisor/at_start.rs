@@ -125,6 +125,9 @@ pub fn recover_tuning(engine: &Engine, slot: &EngineSlot, stop: &Stop) -> Vec<St
         let mut lines = engine.cpu_cap_at_start();
         lines.extend(engine.budget_at_start());
         lines.extend(engine.recover_tuning_at_start());
+        // A test the machine went down under: its profile is failed before
+        // anything is applied at start.
+        lines.extend(engine.test_at_start());
         // The hold first, as soon as the GPU answers: a raised maximum is
         // in force as soon as the driver has loaded, and after a reload of
         // this app's the check is made at once.

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, Security, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS};
 use gt_platform::{
-    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME,
+    CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME,
     WINDOW_LIBRARY_NAMES,
 };
 use gt_svcctl::State;
@@ -107,7 +107,12 @@ fn all_sorted() -> Vec<String> {
     names
 }
 
-/// The four programs, the window among them, as `names_in` sorts them.
+/// `names` as an earlier install of these tests has them: without the load.
+fn before_the_load(names: Vec<String>) -> Vec<String> {
+    names.into_iter().filter(|name| name != LOAD_EXE_NAME).collect()
+}
+
+/// The five programs, the window among them, as `names_in` sorts them.
 fn programs_sorted() -> Vec<String> {
     let mut names: Vec<String> = programs::ALL_PROGRAM_NAMES.map(str::to_owned).to_vec();
     names.sort();
@@ -173,24 +178,27 @@ fn a_build_holds_the_window_with_all_its_libraries_the_window_alone_or_no_window
          all five of its libraries, the window alone, or no window."
     );
 
-    // The libraries move first, then the window, the remove program, the
-    // command line program, the service program; a window alone takes the
+    // The libraries move first, then the window, the remove program,
+    // the load, the command line program, the service program; a window alone takes the
     // libraries away first.
     let libraries = WINDOW_LIBRARY_NAMES.to_vec();
-    let programs = vec![WINDOW_EXE_NAME, REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
+    let programs = vec![WINDOW_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
     let with = Build::WindowWithLibraries;
     assert_eq!(with.move_order(), [libraries.clone(), programs.clone()].concat());
     assert_eq!(with.touched(), with.move_order());
     assert!(with.takes_away().is_empty());
     assert_eq!(
         with.files(),
-        [vec![SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME], libraries.clone()]
+        [vec![SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, WINDOW_EXE_NAME], libraries.clone()]
             .concat()
     );
     assert_eq!(Build::WindowAlone.move_order(), programs);
     assert_eq!(Build::WindowAlone.takes_away(), WINDOW_LIBRARY_NAMES);
     assert_eq!(Build::WindowAlone.touched(), [libraries, programs].concat());
-    assert_eq!(Build::NoWindow.touched(), [REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]);
+    assert_eq!(
+        Build::NoWindow.touched(),
+        [REMOVE_EXE_NAME, LOAD_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]
+    );
     // Each library gets the window's access list.
     for name in WINDOW_LIBRARY_NAMES {
         assert_eq!(programs::program_kind(name), programs::program_kind(WINDOW_EXE_NAME));
@@ -267,7 +275,7 @@ fn a_build_with_the_libraries_is_staged_hashed_installed_reported_and_uninstalle
     let said = machine.said();
     for (index, name) in WINDOW_LIBRARY_NAMES.into_iter().enumerate() {
         let bytes = new_library(name);
-        let file = &staged.files[4 + index];
+        let file = &staged.files[5 + index];
         assert_eq!(file.path, dir.join(name));
         assert_eq!(file.size, bytes.len() as u64);
         assert_eq!(file.sha256, sha256_hex(&bytes).unwrap());
@@ -277,20 +285,20 @@ fn a_build_with_the_libraries_is_staged_hashed_installed_reported_and_uninstalle
         assert!(said.contains(&line), "{line:?} missing from:\n{said}");
     }
     for part in [
-        "These nine files are what install will put in the program folder",
+        "These ten files are what install will put in the program folder",
         "and the window's five libraries, which the window loads",
-        "compare the nine SHA-256 values",
+        "compare the ten SHA-256 values",
     ] {
         assert!(said.contains(part), "{part:?} missing from:\n{said}");
     }
     let value = stage_json(&staged);
     assert_eq!(value["window_libraries_in_build"], json!(true));
-    assert_eq!(value["files"].as_array().unwrap().len(), 9);
-    assert_eq!(value["files"][8]["name"], WINDOW_LIBRARY_NAMES[4]);
-    assert_eq!(value["files"][8]["sha256"], sha256_hex(&new_library(WINDOW_LIBRARY_NAMES[4])).unwrap());
+    assert_eq!(value["files"].as_array().unwrap().len(), 10);
+    assert_eq!(value["files"][9]["name"], WINDOW_LIBRARY_NAMES[4]);
+    assert_eq!(value["files"][9]["sha256"], sha256_hex(&new_library(WINDOW_LIBRARY_NAMES[4])).unwrap());
     assert!(value["note"].as_str().unwrap().contains("the window's libraries"));
 
-    // Installed from the staging folder: all nine, each library with the
+    // Installed from the staging folder: all ten, each library with the
     // window's list (Users read and run it), the Users entry its own.
     machine.own_exe = dir.join(CLI_EXE_NAME);
     machine.hooks.said.borrow_mut().clear();
@@ -308,8 +316,8 @@ fn a_build_with_the_libraries_is_staged_hashed_installed_reported_and_uninstalle
     }
     let said = machine.said();
     let copied = format!(
-        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe, gputuner-window.exe, {} \
-         from {} to {}.",
+        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe, gputuner-load.exe, \
+         gputuner-window.exe, {} from {} to {}.",
         programs::names_in_words(&WINDOW_LIBRARY_NAMES),
         dir.display(),
         machine.program_dir.display()
@@ -336,8 +344,8 @@ fn a_build_with_the_libraries_is_staged_hashed_installed_reported_and_uninstalle
     assert_eq!(list[1]["exists"], json!(true));
     assert!(list.iter().all(|library| library["optional"] == json!(true)), "{list:#?}");
     assert_eq!(list[1]["path"], machine.program_dir.join(WINDOW_LIBRARY_NAMES[1]).display().to_string());
-    // The programs' list stays the four programs.
-    assert_eq!(value["programs"].as_array().unwrap().len(), 4);
+    // The programs' list stays the five programs.
+    assert_eq!(value["programs"].as_array().unwrap().len(), 5);
 
     // Two of them gone: said in the same one line.
     for name in [WINDOW_LIBRARY_NAMES[0], WINDOW_LIBRARY_NAMES[3]] {
@@ -370,7 +378,7 @@ fn a_build_with_the_libraries_is_staged_hashed_installed_reported_and_uninstalle
 #[test]
 fn step_5_moves_the_libraries_before_the_window_and_writes_everything_before_it_moves() {
     // The window held after step 2 looked: the five libraries are replaced,
-    // the window and the three programs are not.
+    // the window and the other programs are not.
     let machine = with_libraries_in_build(with_old_libraries(
         Machine::new("liborder").with_old_install(State::Stopped),
     ));
@@ -404,7 +412,7 @@ fn step_5_moves_the_libraries_before_the_window_and_writes_everything_before_it_
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), b"command line program, old build");
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), b"service program, old build");
-    assert_eq!(Machine::names_in(&machine.program_dir), all_sorted());
+    assert_eq!(Machine::names_in(&machine.program_dir), before_the_load(all_sorted()));
 
     // The last `.new` cannot be written (a folder stands under its name):
     // nothing was moved or replaced, and the `.new` files written are gone.
@@ -428,7 +436,7 @@ fn step_5_moves_the_libraries_before_the_window_and_writes_everything_before_it_
         assert_eq!(installed(&machine, name), old_library(name));
     }
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
-    let mut expected = all_sorted();
+    let mut expected = before_the_load(all_sorted());
     expected.push(last);
     expected.sort();
     assert_eq!(Machine::names_in(&machine.program_dir), expected);
@@ -466,7 +474,7 @@ fn a_library_held_open_without_sharing_stops_install_in_step_2_with_nothing_chan
     let (step, _, _) = failure(install(&machine.env()).unwrap_err());
     drop(held);
     assert_eq!(step, "Step 2 (program folder)");
-    assert_eq!(Machine::names_in(&machine.program_dir), all_sorted());
+    assert_eq!(Machine::names_in(&machine.program_dir), before_the_load(all_sorted()));
 }
 
 #[test]
@@ -611,7 +619,7 @@ fn a_restage_without_the_libraries_takes_the_earlier_ones_away() {
     machine.hooks.said.borrow_mut().clear();
     let staged = staged(&machine);
     assert!(staged.window && !staged.libraries && staged.replaced);
-    assert_eq!(staged.files.len(), 4);
+    assert_eq!(staged.files.len(), 5);
     assert_eq!(Machine::names_in(&dir), programs_sorted());
     let line = format!(
         "This build holds none of the window's libraries, so those an earlier stage put in {} \
@@ -620,7 +628,7 @@ fn a_restage_without_the_libraries_takes_the_earlier_ones_away() {
         programs::names_in_words(&WINDOW_LIBRARY_NAMES)
     );
     assert!(staged.report.lines.contains(&line), "{:#?}", staged.report.lines);
-    assert!(machine.said().contains("These four files are what install will put"));
+    assert!(machine.said().contains("These five files are what install will put"));
     assert_eq!(stage_json(&staged)["window_libraries_in_build"], json!(false));
 }
 
@@ -727,7 +735,7 @@ fn a_take_away_that_fails_partway_says_the_window_lacks_its_libraries_and_names_
         "{message}"
     );
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
-    assert_eq!(Machine::names_in(&machine.program_dir), programs_sorted());
+    assert_eq!(Machine::names_in(&machine.program_dir), before_the_load(programs_sorted()));
 }
 
 #[test]

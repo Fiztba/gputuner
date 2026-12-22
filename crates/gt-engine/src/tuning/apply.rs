@@ -49,6 +49,10 @@ pub(crate) struct Request<'p> {
     pub level: ApplyLevel,
 }
 
+/// Why nothing is applied to a GPU during a comparison.
+const COMPARED: &str = "a comparison is under way on this GPU, which switches what is applied \
+                        off and on; stop it first, then apply";
+
 impl<'p> Request<'p> {
     /// Values a client with `level` named directly.
     pub(crate) fn manual(values: &TuningValues, level: ApplyLevel) -> Self {
@@ -351,7 +355,7 @@ fn temps_for(
 /// anything is written, when it would lie above the platform power budget
 /// or above the maximum the driver reports for the power limit now
 /// ([`raise_refused`]).
-fn plan_target(
+pub(super) fn plan_target(
     target: &Target<'_>,
     seen: &[Seen],
     read: &Partial<Vec<ControlReading>>,
@@ -499,7 +503,7 @@ impl Tuning {
         // What could not be looked at is not shown as applied, and nothing
         // is applied on top of it.
         let not_seen = mem.unknown_because(target.id).map(|why| held_back(&why.detail));
-        let applied = entry.filter(|entry| not_seen.is_none() && entry.phase == Phase::Applied);
+        let applied = entry.filter(|entry| not_seen.is_none() && mem.in_force(entry));
         let (pci, branch) = (target.pci.as_ref(), target.driver_branch.as_deref());
         // Why this engine cannot apply anything, if it cannot: it has no
         // folder for its journal, the journal cannot be read, or the newest
@@ -667,6 +671,10 @@ impl Tuning {
         let target = &target();
         if request.profile.is_some_and(|profile| target.pci != Some(profile.gpu_model)) {
             return Err(TuningError::GpuMismatch(GPU_MISMATCH.to_owned()));
+        }
+        // Half of the time the values it would build on are switched off.
+        if self.validation.compares(target.id) {
+            return Err(TuningError::NotAvailable(COMPARED.to_owned()));
         }
         if self.is_unknown(target.id) {
             let why = self.state(target.id).last_incident.map(|incident| incident.detail);

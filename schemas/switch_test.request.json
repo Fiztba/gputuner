@@ -1,0 +1,9 @@
+{
+  "id": 140,
+  "method": "switch_test",
+  "params": {
+    "id": 1762791000,
+    "piece": 1,
+    "side": "own"
+  }
+}

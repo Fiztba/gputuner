@@ -30,9 +30,7 @@ name = "gt-engine"
 version = "0.1.0"
 dependencies = [
  "gt-core",
- "gt-gpu-amd",
  "gt-gpu-generic",
- "gt-gpu-intel",
  "gt-gpu-nvidia",
  "gt-platform",
  "serde",

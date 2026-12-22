@@ -32,6 +32,7 @@
 //! the in-process engine and never connect as an ordinary client.
 
 mod budget;
+mod validate;
 mod ceiling;
 mod commands;
 mod cpu_cap;
@@ -45,6 +46,7 @@ mod source;
 mod tune;
 mod usage_text;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use windows::Win32::System::LibraryLoader::{
@@ -69,6 +71,7 @@ pub enum Command {
     Override(ceiling::Override),
     CpuCap(cpu_cap::Action),
     Budget(budget::Action),
+    Test(validate::Test),
 }
 
 /// What `adapter` should do.
@@ -117,6 +120,9 @@ impl Command {
             }
             Self::Budget(action) if action.changes_something() => {
                 Some(CliError::BudgetNeedsService(action.command()))
+            }
+            Self::Test(test) if test.action.changes_something() => {
+                Some(CliError::TestNeedsService(test.action.command()))
             }
             _ if self.needs_configure() => {
                 Some(CliError::NeedsService(source::SETTINGS_COMMANDS.to_owned()))
@@ -358,6 +364,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     // `--yes` belongs to `budget calibrate` too: `budget` takes it and says
     // itself where it does not belong.
     let budget_yes = words.first() == Some(&"budget") && plan.take_yes();
+    let test_yes = words.first() == Some(&"test") && plan.take_yes();
     // The options of `override plan` and `override apply` belong to them
     // alone; `override` itself says so for its other actions.
     if words.first().is_some_and(|first| *first != "override") {
@@ -383,9 +390,11 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
         ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),
         ["override", rest @ ..] => Command::Override(ceiling::parse(rest, gpu, &plan)?),
+        ["test", rest @ ..] => Command::Test(validate::parse(rest, gpu, test_yes)?),
         _ if gpu.is_some() => {
             return Err(usage(
-                "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands",
+                "--gpu applies only to the 'tune', 'profile', 'policies', 'override' and 'test' \
+                 commands",
             ))
         }
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
@@ -492,8 +501,8 @@ fn check_rights(
 /// `override image`, `override apply`, `override remove`, `override
 /// remove-foreign`, `override keep`, `override allow-unvalidated`, `cpu-cap
 /// set`, `cpu-cap clear`, `budget calibrate --yes`, `budget cancel`,
-/// `budget reserve`, `budget on`, `budget off`, `budget limit`) never falls
-/// back:
+/// `budget reserve`, `budget on`, `budget off`, `budget limit`, `test
+/// stability --yes`, `test compare --yes`, `test cancel`) never falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
 /// impersonation level only for such a command, which needs `configure`,
@@ -568,7 +577,9 @@ fn run(args: &[String]) -> Result<u8, CliError> {
         Invocation::Client(args) => args,
     };
     let (output, complete) = run_client(&args, &ceiling::offline::real::RealMachine, open)?;
-    print!("{output}");
+    // Not `print!`: a test the window started may have outlived the window.
+    let _ = write!(std::io::stdout(), "{output}");
+    let _ = std::io::stdout().flush();
     if !complete {
         return Err(CliError::OfflineIncomplete);
     }
@@ -595,6 +606,11 @@ fn run_client(
     // needs neither the service nor the in-process engine.
     if let Command::Budget(action) = &args.command {
         if let Some(text) = budget::without_source(*action, args.json) {
+            return Ok((text, true));
+        }
+    }
+    if let Command::Test(test) = &args.command {
+        if let Some(text) = validate::without_source(test, args.json) {
             return Ok((text, true));
         }
     }
@@ -651,9 +667,13 @@ fn main() -> ExitCode {
                 // A reload that did not end where it was meant to: its
                 // report, the state included, goes where every report goes.
                 CliError::ReloadUnfinished { report, why }
-                | CliError::CalibrationUnfinished { report, why } => {
-                    print!("{report}");
-                    eprintln!("gputuner: {why}");
+                | CliError::CalibrationUnfinished { report, why }
+                | CliError::TestUnfinished { report, why } => {
+                    // Not `print!` and `eprintln!`: whoever started the
+                    // command may be gone by now, and the exit code still
+                    // has to say what it came to.
+                    let _ = write!(std::io::stdout(), "{report}");
+                    let _ = writeln!(std::io::stderr(), "gputuner: {why}");
                 }
                 other => eprintln!("gputuner: {other}"),
             }

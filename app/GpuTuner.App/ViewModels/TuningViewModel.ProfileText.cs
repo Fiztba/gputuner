@@ -6,8 +6,8 @@ public sealed partial class TuningViewModel
 {
     /// <summary>The muted line under the list of profiles: the rule for "Apply when Windows starts".</summary>
     public const string AtStartNote =
-        "Only kept profiles whose values cannot make the GPU unstable are applied when Windows " +
-        "starts, and a start that did not survive two minutes turns it off.";
+        "Only kept profiles are applied when Windows starts, and one that changes a clock only " +
+        "after it passed the stability test. A start that did not survive two minutes turns it off.";
 
     internal const string NoProfiles = "No profile is stored for this GPU model yet.";
 

@@ -27,6 +27,8 @@
 //! - `tuning` holds the controls, apply, revert and the watch on what is
 //!   applied.
 //! - `profiles` holds the stored profiles, keeping one, and start-up apply.
+//! - `validation` holds the test of a tune under way (see
+//!   [`crate::validation`]).
 //! - `ceiling` holds the power-ceiling override's state, takes a firmware
 //!   image and plans an override; `override_write` writes one (the
 //!   registry, journal first) and `override_remove` removes it;
@@ -95,6 +97,7 @@ mod safeguard;
 mod settings;
 mod start;
 mod tuning;
+mod validation;
 
 pub use close::{CloseReport, EngineCloser, ADAPTER_RESTARTING};
 pub use override_after::{OverrideTick, OVERRIDE_CHECK_AFTER};
@@ -527,6 +530,8 @@ mod tests_ceiling_path;
 #[cfg(test)]
 mod tests_ceiling_store;
 #[cfg(test)]
+mod tests_compare;
+#[cfg(test)]
 mod tests_hold;
 #[cfg(test)]
 mod tests_current;
@@ -560,6 +565,8 @@ mod tests_plan;
 mod tests_safe_mode;
 #[cfg(test)]
 mod tests_mem_clock;
+#[cfg(test)]
+mod tests_validation;
 #[cfg(test)]
 mod tests_fans;
 #[cfg(test)]

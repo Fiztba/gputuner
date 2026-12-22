@@ -81,6 +81,7 @@ use crate::profiles::{Profiles, StartUp};
 
 mod above;
 mod apply;
+pub(crate) mod aside;
 mod behind;
 pub mod boot;
 mod fan_loop;
@@ -218,6 +219,10 @@ pub(crate) struct Target<'a> {
     pub pci: Option<PciIds>,
     /// The branch of the driver that serves it now.
     pub driver_branch: Option<String>,
+    /// The version of that driver.
+    pub driver_version: Option<String>,
+    /// The version of its firmware.
+    pub vbios_version: Option<String>,
     /// The backend that reads and writes it.
     pub backend: &'a dyn GpuBackend,
     /// Its baseline, when one is needed and there is one.
@@ -300,6 +305,9 @@ struct Mem {
     /// that says why. Their entry is kept, and what is applied to them is
     /// not known.
     unknown: Vec<(GpuId, TuningIncident)>,
+    /// The GPU whose applied values are switched off for a moment
+    /// ([`aside`]): its entry is `pending`, and clients see it as applied.
+    aside: Option<GpuId>,
 }
 
 impl Mem {
@@ -343,6 +351,10 @@ pub(crate) struct Tuning {
     /// way, so that a loop goes on in the engine that replaces another
     /// after an adapter's restart.
     pub(crate) fan_loops: fan_loop::FanLoops,
+    /// The test of a tune under way and the newest results of the same
+    /// folder: shared the same way, so that a test goes on in the engine
+    /// that replaces another.
+    pub(crate) validation: crate::validation::Validation,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -352,7 +364,13 @@ pub(crate) fn unix_now() -> u64 {
 /// The state clients see for `gpu`, from a journal. `unknown` is why the
 /// entry of this GPU could not be looked at when the service started, when
 /// it could not.
-fn state_from(journal: &Journal, gpu: &GpuId, unknown: Option<&TuningIncident>) -> TuningState {
+/// `aside` says that its values are only laid aside ([`aside`]).
+fn state_from(
+    journal: &Journal,
+    gpu: &GpuId,
+    unknown: Option<&TuningIncident>,
+    aside: bool,
+) -> TuningState {
     let mut state = TuningState::none(gpu.clone());
     state.last_incident = journal.incident(gpu).cloned();
     let Some(entry) = journal.entry(gpu) else { return state };
@@ -367,7 +385,7 @@ fn state_from(journal: &Journal, gpu: &GpuId, unknown: Option<&TuningIncident>) 
     }
     // An entry that is still pending has not been read back: it is not
     // reported as applied.
-    if entry.phase == Phase::Applied {
+    if entry.phase == Phase::Applied || aside {
         state.status = TuningStatus::Applied;
         state.applied = Some(entry.applied);
         state.before = Some(entry.before);
@@ -419,6 +437,7 @@ impl Tuning {
             generation: 0,
             leftover,
             unknown: Vec::new(),
+            aside: None,
         };
         Self {
             op: Mutex::new(()),
@@ -431,6 +450,7 @@ impl Tuning {
             cpu_cap: crate::cpu_cap::CpuCap::load(store),
             budget: crate::budget::Budget::load(store),
             fan_loops: fan_loop::FanLoops::default(),
+            validation: crate::validation::Validation::load(store),
         }
     }
 
@@ -481,7 +501,10 @@ impl Tuning {
     pub(crate) fn state(&self, gpu: &GpuId) -> TuningState {
         let mem = self.mem();
         match &mem.journal {
-            Ok(journal) => state_from(journal, gpu, mem.unknown_because(gpu)),
+            Ok(journal) => {
+                let aside = mem.aside.as_ref() == Some(gpu);
+                state_from(journal, gpu, mem.unknown_because(gpu), aside)
+            }
             Err(unreadable) => {
                 let mut state = TuningState::none(gpu.clone());
                 state.status = TuningStatus::Unknown;

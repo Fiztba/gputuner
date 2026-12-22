@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::control::TuningValues;
 use crate::identity::{GpuId, PciIds};
+use crate::validation::ProfileTests;
 
 /// The most characters a profile's name may have, after trimming.
 pub const PROFILE_NAME_MAX_CHARS: usize = 64;
@@ -36,7 +37,7 @@ pub enum ProfileState {
     /// The user confirmed it after using it.
     Kept,
     /// The machine or the driver went down, or the values were lost, while
-    /// it was on trial.
+    /// it was on trial; or a test of it failed.
     Failed,
     /// It was left applied with nobody watching it, or a start-up apply of
     /// it did not end in an orderly way. It has to be applied and kept again
@@ -71,11 +72,13 @@ pub enum ProfileEvent {
     /// The boot guard found that the last start-up apply of it did not end
     /// in an orderly way.
     BootGuardTripped,
+    /// A test of it failed.
+    TestFailed,
 }
 
 impl ProfileEvent {
     /// Every event, for tests of the whole table.
-    pub const ALL: [ProfileEvent; 9] = [
+    pub const ALL: [ProfileEvent; 10] = [
         ProfileEvent::Applied,
         ProfileEvent::Kept,
         ProfileEvent::ValuesChanged,
@@ -85,6 +88,7 @@ impl ProfileEvent {
         ProfileEvent::ReplacedAtStart,
         ProfileEvent::StillThereAtStart,
         ProfileEvent::BootGuardTripped,
+        ProfileEvent::TestFailed,
     ];
 }
 
@@ -120,7 +124,8 @@ impl ProfileState {
     ///   replaced when the service started) make it failed; a kept profile
     ///   stays kept;
     /// - values left applied with nobody watching, and a tripped boot
-    ///   guard, make it suspect whatever it was.
+    ///   guard, make it suspect whatever it was;
+    /// - a test that failed makes it failed whatever it was, kept as well.
     pub const fn after(self, event: ProfileEvent) -> ProfileState {
         use ProfileState::{Failed, Kept, OnTrial, Suspect, Untested};
         match (event, self) {
@@ -128,6 +133,7 @@ impl ProfileState {
             (ProfileEvent::Applied, _) => OnTrial,
             (ProfileEvent::Kept, _) => Kept,
             (ProfileEvent::ValuesChanged, _) => Untested,
+            (ProfileEvent::TestFailed, _) => Failed,
             (ProfileEvent::PutBack, OnTrial) => Untested,
             (
                 ProfileEvent::Dropped | ProfileEvent::LostAtStart | ProfileEvent::ReplacedAtStart,
@@ -167,17 +173,21 @@ pub struct Profile {
     /// Whether it is applied when the service starts. At most one profile
     /// per GPU model is.
     pub apply_at_start: bool,
-    /// Whether the kinds of its values allow the mark "apply at start" at
-    /// all: every value in it is of a kind that may be applied at start
-    /// ([`TuningValues::safe_for_start_up`]). Worked out from the values,
-    /// never taken from a client or from the file. It says nothing of the
+    /// Whether its values allow the mark "apply at start" at all: every
+    /// value in it is of a kind that may be applied at start
+    /// ([`TuningValues::safe_for_start_up`]), or its newest stability test
+    /// was passed. Worked out from the values and the results, never taken
+    /// from a client or from the file. A profile that needs its test also has
+    /// to be `kept` to be marked, and is applied at start only while the
+    /// graphics driver and the firmware are those it was tested on. It says nothing of the
     /// factory maximum, which this crate does not know: for a profile that
     /// holds a limit above it, the service allows the mark only when the
     /// profile is `kept` and the client holds the `override` level, and
     /// refuses it otherwise (`access_denied` for the level, `invalid_params`
     /// for a profile not kept), whatever this says.
     pub can_apply_at_start: bool,
-    /// How far it has been proven.
+    /// How far it has been proven: the user's word and what happened to it.
+    /// What its tests came to is `tests`; a pass does not change the state.
     pub state: ProfileState,
     /// Why it is `failed` or `suspect`, as a plain sentence; or, while it
     /// is `untested`, why the start mark a change asked for was not given
@@ -189,13 +199,25 @@ pub struct Profile {
     pub updated_at_unix_s: u64,
     /// When it was last applied; `None` when it never was.
     pub last_applied_at_unix_s: Option<u64>,
+    /// The newest result of each test, for the values it holds now: changed
+    /// values remove them. Left out on the wire and in the file when there
+    /// is none.
+    #[serde(default, skip_serializing_if = "ProfileTests::is_empty")]
+    pub tests: ProfileTests,
 }
 
 impl Profile {
-    /// Works out `can_apply_at_start` from the values, and clears an "apply
-    /// at start" mark the values do not allow.
+    /// Whether it may be applied at start only because it passed its
+    /// stability test: it holds a value that can make the GPU unstable.
+    pub fn needs_its_test(&self) -> bool {
+        !self.values.safe_for_start_up()
+    }
+
+    /// Works out `can_apply_at_start` from the values and the results, and
+    /// clears an "apply at start" mark they do not allow.
     pub fn refresh_computed(&mut self) {
-        self.can_apply_at_start = self.values.safe_for_start_up();
+        self.can_apply_at_start =
+            !self.values.is_empty() && (!self.needs_its_test() || self.tests.stability_passed());
         self.apply_at_start &= self.can_apply_at_start;
     }
 

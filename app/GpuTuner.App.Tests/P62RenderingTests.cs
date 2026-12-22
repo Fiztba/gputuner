@@ -14,28 +14,26 @@ using Xunit;
 namespace GpuTuner.App.Tests;
 
 /// <summary>
-/// The Clocks page (local/briefs/p62-vf-b.md, as P63-B changed it: offsets in the GPU's steps,
-/// a shape sent from the shape mode) as the window really builds it, laid out in the window's real
-/// frame, light and dark, at the window's smallest and usual sizes, with the development laptop's
-/// real curve, its step of 15 MHz and its range of -990 to +990 MHz, and the memory clock offset of
-/// the <c>get_controls</c> example: the GPU's own curve; +90 MHz pending; +90 MHz with a voltage
-/// limit of 900 mV, applied from that shape, and on trial; the points mode with a point selected;
-/// the curve read-only; and the Limits page without the memory clock offset's row. The design's
-/// rules (<see cref="DesignRules"/>), the contrast check and the layout check. Nothing is shown;
-/// every call goes to the fake service.
+/// The Clocks page (contract, "The owner on the Clocks page") as the window really builds it, laid
+/// out in the window's real frame, light and dark, at the window's smallest and usual sizes, with
+/// the development laptop's real curve, its step of 15 MHz and its range of -990 to +990 MHz, and
+/// the memory clock of the <c>get_controls</c> example: the GPU's own curve; an undervolt set and
+/// not applied; +90 MHz with a voltage limit of 900 mV, applied, and on trial; a point pulled by
+/// hand; the curve read-only; and the Limits page without the memory clock's row. The design's
+/// rules (<see cref="DesignRules"/>), the contrast check and the layout check; the curve taken and
+/// pulled with the pointer; the rows' boxes and buttons. Nothing is shown; every call goes to the
+/// fake service.
 /// </summary>
 /// <remarks>
 /// Set the environment variable GPUTUNER_TEST_SHOTS to a folder to have every rendering saved in
-/// its subfolder "p63" (P62-B's own are kept in "p62"), with "main-level-STATE.txt" listing what
-/// each state's main level says.
-/// Two of the design's rules are set aside here, each for one reason: a voltage in mV is what the
-/// page is about (the brief asks for mV; the rule names mV as a unit people do not read), and "0
-/// MHz" may stand both as the curve's offset and as the memory clock offset's, two rows' values.
+/// its subfolder "p69" (the page with its two modes is in "p63"), with "main-level-STATE.txt"
+/// listing what each state's main level says.
+/// One of the design's rules is set aside here: a voltage in mV is what the page is about (the rule
+/// names mV as a unit people do not read).
 /// </remarks>
 [Collection(ThemedCollection.Name)]
 public sealed partial class P62RenderingTests
 {
-    private const string MemRow = "Memory clock offset";
 
     private static readonly Size[] Sizes = [LaidOutPages.Smallest, LaidOutPages.Usual];
 
@@ -46,7 +44,7 @@ public sealed partial class P62RenderingTests
     private static readonly (ThemeChoice Theme, string Name)[] Themes = [(Light, "light"), (Dark, "dark")];
 
     private static string? Folder =>
-        Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder ? Path.Combine(folder, "p63") : null;
+        Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder ? Path.Combine(folder, "p69") : null;
 
     private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
@@ -56,8 +54,12 @@ public sealed partial class P62RenderingTests
 
     public static TheoryData<string> States() =>
     [
-        "a-own", "b-offset-pending", "c-limit-applied", "d-limit-on-trial", "e-points-selected", "f-read-only",
+        "a-own", "b-undervolt-pending", "c-limit-applied", "d-limit-on-trial", "e-pulled-by-hand", "f-read-only",
     ];
+
+    /// <summary>A reading of the GPU at that voltage and that core clock.</summary>
+    private static TelemetrySample Working(long uv, long khz) => JsonSerializer.Deserialize<TelemetrySample>(
+        $"{{\"core_voltage_uv\":{uv},\"core_clock_khz\":{khz}}}", JsonOptions.Wire)!;
 
     /// <summary>+90 MHz, flat above 900 mV, as the wire has it: the shape.</summary>
     private static JsonNode Undervolt() =>
@@ -84,19 +86,32 @@ public sealed partial class P62RenderingTests
                     s.Tuning.AddProfile("Undervolt", new JsonObject { [FakeTuning.VfKey] = Undervolt() });
                     s.Tuning.ApplyProfileElsewhere("Undervolt");
                     break;
-                case "e-points-selected":
-                    s.Tuning.ApplyElsewhere(new JsonObject
-                    {
-                        [FakeTuning.VfKey] = FakeTuning.RealOffsets(0, (index, _) => index == 72 ? 15000 : 0),
-                    });
-                    break;
             }
         }, ui: WpfHost.Ui, page: page);
         try
         {
             await session.Settled();
             await session.Ui.Run(() => session.Window.IsElevated = () => false);
-            if (state == "b-offset-pending") await session.Ui.Run(() => session.Card.Clocks.OffsetSteps = 6);
+            await session.Ui.Run(() =>
+            {
+                var clocks = session.Card.Clocks;
+                if (state == "b-undervolt-pending")
+                {
+                    clocks.CoreClock.Type("90");
+                    clocks.VoltageLimit.Type("900");
+                    clocks.MemoryClock.Type("600");
+                }
+
+                if (state == "e-pulled-by-hand")
+                {
+                    clocks.CoreClock.Type("45");
+                    clocks.Curve.Selected = clocks.Curve.Nearest(850);
+                    clocks.Curve.PullTo(2250);
+                }
+
+                // The GPU works on its curve: 840 mV at 2040 MHz.
+                clocks.Observe(Working(840_000, 2_040_000));
+            });
             return session;
         }
         catch
@@ -121,6 +136,7 @@ public sealed partial class P62RenderingTests
                 Assert.True(shot.Broken.Count == 0, $"{at}: {string.Join("; ", shot.Broken)}");
                 Assert.True(shot.Problems.Count == 0, $"{at}: {string.Join("; ", shot.Problems)}");
                 Expect(state, shot.Texts, at);
+                Assert.Equal(BoxesOf(state), shot.Boxes);
                 noted.Add($"[{themeName}-{Name(size)}]");
                 noted.AddRange(shot.Texts.Select(t => "  " + t));
             }
@@ -129,52 +145,62 @@ public sealed partial class P62RenderingTests
         await Note(state, noted);
     }
 
+    /// <summary>The three rows' values in their boxes.</summary>
+    private static string[] BoxesOf(string state) => state switch
+    {
+        "b-undervolt-pending" => ["+90 MHz", "900 mV", "+600 MHz"],
+        "c-limit-applied" or "d-limit-on-trial" => ["+90 MHz", "900 mV", "+0 MHz"],
+        "e-pulled-by-hand" => ["+45 MHz", VfText.NoLimit, "+0 MHz"],
+        _ => ["+0 MHz", VfText.NoLimit, "+0 MHz"],
+    };
+
     private static void Expect(string state, List<string> texts, string at)
     {
         void Has(string text) => Assert.True(texts.Contains(text), $"{at}: \"{text}\" is not shown: {string.Join(" | ", texts)}");
         void HasNot(string text) => Assert.False(texts.Contains(text), $"{at}: \"{text}\" is shown");
         Has(VfText.Page);
-        Has(MemRow);
+        Has(VfText.MemoryClock);
         Has("2000 MHz");
+        Has(VfText.GpusOwn);
+        Has(VfText.GpuNow);
+        Has(VfText.CoreClock);
+        Has(VfText.VoltageLimit);
+        // The words the owner does not want, and the service's own, are nowhere.
+        Assert.DoesNotContain(texts, t => t.Contains("offset", StringComparison.OrdinalIgnoreCase) || t is "Shape" or "Points");
         // Nothing of the Limits page, and no words added beyond the page's labels.
         HasNot("Power limit");
         switch (state)
         {
             case "a-own":
-                Has(VfText.Offset);
-                Has(VfText.VoltageLimit);
-                Has(VfText.NoLimit);
+                HasNot(VfText.YourCurve);
                 Has(TuningViewModel.NotTunedWord);
                 break;
-            case "b-offset-pending":
-                Has("+90 MHz");
-                Has(VfText.NoLimit);
-                Has("Now the GPU's own");
+            case "b-undervolt-pending":
+                Has("900 mV, 2340 MHz");
+                Has(VfText.YourCurve);
+                Has(VfText.NotAppliedYet);
                 break;
             case "c-limit-applied":
-                Has("+90 MHz");
-                Has("900 mV");
+                Has("900 mV, 2340 MHz");
                 Has(TuningViewModel.AppliedWord);
-                Has("Applied · before the GPU's own");
                 break;
             case "d-limit-on-trial":
-                Has("900 mV");
                 Has(TuningViewModel.OnTrialWord);
                 Has("Keep the profile Undervolt? " + TuningViewModel.TrialMessage);
                 break;
-            case "e-points-selected":
-                Has("900 mV, 2250 MHz, +15 MHz");
-                HasNot(VfText.Offset);
-                HasNot(VfText.VoltageLimit);
+            case "e-pulled-by-hand":
+                Has("850 mV, 2250 MHz");
+                Has(VfText.Custom);
                 break;
             case "f-read-only":
                 Has("Read-only: " + ReadOnlyReason + ".");
+                HasNot(VfText.YourCurve);
                 break;
         }
     }
 
     [Fact]
-    public async Task TheLimitsPageHasNoMemoryClockOffset()
+    public async Task TheLimitsPageHasNoMemoryClock()
     {
         await using var session = await Start("a-own", MainViewModel.LimitsPageIndex);
         await session.Ui.Until(
@@ -190,7 +216,7 @@ public sealed partial class P62RenderingTests
                 Assert.True(shot.Broken.Count == 0, $"{at}: {string.Join("; ", shot.Broken)}");
                 Assert.True(shot.Problems.Count == 0, $"{at}: {string.Join("; ", shot.Problems)}");
                 Assert.Contains("Power limit", shot.Texts);
-                Assert.DoesNotContain(shot.All, t => t.StartsWith(MemRow, StringComparison.Ordinal));
+                Assert.DoesNotContain(shot.All, t => t.StartsWith(VfText.MemoryClock, StringComparison.Ordinal));
                 Assert.DoesNotContain(shot.All, t => t.Contains("V/F", StringComparison.Ordinal));
                 noted.Add($"[{themeName}-{Name(size)}]");
                 noted.AddRange(shot.Texts.Select(t => "  " + t));
@@ -201,69 +227,165 @@ public sealed partial class P62RenderingTests
     }
 
     [Fact]
-    public async Task TheCurveIsDrawnAsLinesAndTheSelectedPointOnIt()
+    public async Task TheCurveIsTakenAndPulledWhereItIsDrawn()
     {
-        await using var session = await Start("e-points-selected");
+        await using var session = await Start("a-own");
+        await WpfHost.Ui.RunAsync(async () =>
+        {
+            var pages = await LayOut(session.Window, LaidOutPages.Usual);
+            var clocks = session.Card.Clocks;
+            var editor = (VfCurveEditor)pages.View.ClocksViewPage.FindName("CurveEditor");
+            // One line while nothing is changed, through the points from 600 to 1100 mV; the ring where the GPU is.
+            var drawn = clocks.Curve.Stock.Count(p => p.Mv is >= 600 and <= 1100);
+            Assert.Equal((drawn, 0), editor.LinePoints);
+            Assert.Equal(editor.At(840, 2040), editor.NowAt!.Value);
+            Assert.Null(editor.SelectedAt);
+            Assert.True(editor.Focusable);
+            Assert.Equal(VfText.Name, System.Windows.Automation.AutomationProperties.GetName(editor));
+
+            // The pointer over the curve, a little beside it: the nearest point is named, and nothing changes.
+            editor.MoveTo(editor.At(901, 2250) + new Vector(0, 12));
+            Assert.Equal("900 mV, 2250 MHz", editor.BubbleText);
+            Assert.False(clocks.Moved);
+
+            // Taken there and pulled up, it goes by as much as the pointer does, not to where the pointer is.
+            var at = editor.At(900, 2250) + new Vector(0, 12);
+            editor.Take(at);
+            Assert.Equal(-1, clocks.Curve.Offsets.Points.ToList().FindIndex(p => p.OffsetKhz != 0));
+            editor.MoveTo(at + (editor.At(900, 2340) - editor.At(900, 2250)));
+            Assert.Equal(("900 mV, 2340 MHz", 90000L), (editor.BubbleText, clocks.Curve.OffsetAt(71)));
+            Assert.Equal(editor.At(900, 2340), editor.SelectedAt!.Value);
+            Assert.Equal((drawn, drawn), editor.LinePoints);
+            Assert.True(clocks.Plan.IsCustom);
+            // Back down in the same drag, and what came along went back with it.
+            editor.MoveTo(at);
+            Assert.False(clocks.Plan.IsCustom);
+            Assert.False(clocks.Moved);
+
+            // Far above the plot, it stops at the plane's end, and the plane grows only once it is let go.
+            var axes = clocks.Curve.Axes;
+            editor.MoveTo(new Point(at.X, -500));
+            Assert.Equal(axes, clocks.Curve.Axes);
+            Assert.InRange(clocks.Curve.MhzAt(71), axes.MaxMhz - 15, axes.MaxMhz + 15);
+            editor.Release();
+            Assert.True(clocks.Curve.Axes.MaxMhz > axes.MaxMhz);
+            clocks.CoreClock.Reset();
+
+            // A press beside the curve takes nothing and lets go of the point.
+            editor.Take(editor.At(700, 2400));
+            editor.MoveTo(editor.At(700, 2000));
+            editor.Release();
+            Assert.Equal((-1, false), (clocks.Curve.Selected, clocks.Moved));
+
+            // The limit waits at the right edge; pulled in, the curve is flat from there. Its line stays with the pointer.
+            editor.Take(editor.At(1100, 1500));
+            editor.MoveTo(editor.At(902, 1700));
+            Assert.Equal(("900 mV", "900 mV, 2250 MHz"), (clocks.VoltageLimit.ValueText, editor.BubbleText));
+            editor.MoveTo(editor.At(300, 1700));
+            Assert.Equal("720 mV", clocks.VoltageLimit.ValueText);
+            editor.MoveTo(editor.At(1100, 1700));
+            Assert.Equal((VfText.NoLimit, VfText.NoLimit), (clocks.VoltageLimit.ValueText, editor.BubbleText));
+            editor.MoveTo(editor.At(900, 1700));
+            editor.Release();
+            Assert.Equal("900 mV", clocks.VoltageLimit.ValueText);
+
+            // The flat part hangs on the limit's own point: pulled up anywhere on it, all of it rises.
+            editor.Take(editor.At(1000, 2250));
+            editor.MoveTo(editor.At(1000, 2310));
+            editor.Release();
+            Assert.Equal((71, 2310d), (clocks.Curve.Selected, clocks.Curve.LimitMhz));
+        });
+    }
+
+    [Fact]
+    public async Task ACurveThatCannotBeChangedIsDrawnAndNotTaken()
+    {
+        await using var session = await Start("f-read-only");
         await WpfHost.Ui.RunAsync(async () =>
         {
             var pages = await LayOut(session.Window, LaidOutPages.Usual);
             var editor = (VfCurveEditor)pages.View.ClocksViewPage.FindName("CurveEditor");
-            // Two lines through all 127 points each: the GPU's own, and the curve as set.
-            Assert.Equal((127, 127), editor.LinePoints);
-            var first = editor.SelectedAt!.Value;
-            Assert.InRange(first.X, 0, editor.ActualWidth);
-            Assert.InRange(first.Y, 0, editor.ActualHeight);
-            Assert.Equal("900 mV, 2250 MHz, +15 MHz", System.Windows.Automation.AutomationProperties.GetName(editor));
-            Assert.True(editor.Focusable);
-
-            // The keys move the dot: right along the voltage, up with the offset.
-            session.Card.Clocks.Curve.Press(System.Windows.Input.Key.Right);
-            var right = editor.SelectedAt!.Value;
-            Assert.True(right.X > first.X, $"{right.X} after {first.X}");
-            session.Card.Clocks.Curve.Press(System.Windows.Input.Key.PageUp);
-            Assert.True(editor.SelectedAt!.Value.Y < right.Y);
-
-            // In the shape mode there is no dot, and the keys are the sliders'.
-            session.Card.Clocks.Options[0].IsChecked = true;
-            await Idle();
-            Assert.Null(editor.SelectedAt);
+            Assert.True(editor.LinePoints.Stock > 50);
             Assert.False(editor.Focusable);
-            Assert.Equal((127, 127), editor.LinePoints);
+            editor.Take(editor.At(900, 2250));
+            editor.MoveTo(editor.At(900, 2400));
+            editor.Release();
+            Assert.Equal((-1, false), (session.Card.Clocks.Curve.Selected, session.Card.Clocks.Curve.IsChanged));
         });
     }
 
-    [Theory]
-    [InlineData(15000, 66d, "+90 MHz", "-990 MHz")]
-    [InlineData(1000, 1000d, "+6 MHz", "-1000 MHz")]
-    public async Task TheSlidersStepByTheControlsStepAndByPoints(long step, double end, string sixSteps, string bottom)
+    [Fact]
+    public async Task ARowsBoxButtonsAndSliderSayTheSameValue()
     {
-        await using var session = await TuningSession.StartAsync(s =>
-        {
-            s.Tuning.ServeLimits();
-            s.Tuning.ServeVfCurve(stepKhz: step);
-        }, ui: WpfHost.Ui, page: MainViewModel.ClocksPageIndex);
-        await session.Settled();
+        await using var session = await Start("a-own");
         await WpfHost.Ui.RunAsync(async () =>
         {
             var pages = await LayOut(session.Window, LaidOutPages.Usual);
-            var offset = (Slider)pages.View.ClocksViewPage.FindName("OffsetSlider");
-            var limit = (Slider)pages.View.ClocksViewPage.FindName("LimitSlider");
-            // The offset's slider is in steps of the curve: its ends are the control's range in steps.
-            Assert.Equal((-end, end, 0d, 1d, 5d), (offset.Minimum, offset.Maximum, offset.Value, offset.SmallChange, offset.LargeChange));
-            Assert.Equal((0d, 125d, 125d, 1d), (limit.Minimum, limit.Maximum, limit.Value, limit.SmallChange));
+            var clocks = session.Card.Clocks;
+            var row = (StepRowView)pages.View.ClocksViewPage.FindName("CoreClockRow");
+            var box = (TextBox)row.FindName("ValueBox");
+            var slider = (ZeroSlider)row.FindName("ValueSlider");
+            var reset = (Button)row.FindName("ResetButton");
+            Assert.Equal(("+0 MHz", 0d, 0d, Visibility.Collapsed), (box.Text, slider.Value, slider.Zero, reset.Visibility));
 
-            // The commands the keys give (P60RenderingTests.Press): the arrows one step, Page Up five.
-            Slider.IncreaseLarge.Execute(null, offset);
-            Slider.IncreaseSmall.Execute(null, offset);
-            Assert.Equal(sixSteps, session.Card.Clocks.OffsetText);
-            Slider.MinimizeValue.Execute(null, offset);
-            Assert.Equal(bottom, session.Card.Clocks.OffsetText);
-            Slider.DecreaseSmall.Execute(null, limit);
-            Assert.Equal("1235 mV", session.Card.Clocks.LimitText);
-            Slider.MaximizeValue.Execute(null, limit);
-            Assert.Equal(VfText.NoLimit, session.Card.Clocks.LimitText);
+            // Typed: taken at once, so that Apply can be pressed, while the box stays as it was typed
+            // until it is left or Enter is pressed.
+            box.Text = "";
+            box.Text = "-";
+            Assert.False(clocks.Moved);
+            box.Text = "100";
+            Assert.Equal(("100", 7d, true), (box.Text, slider.Value, session.Card.CanApplyPending));
+            // What the service sends meanwhile does not disturb it.
+            clocks.CoreClock.Refresh();
+            Assert.Equal("100", box.Text);
+            row.Commit();
+            Assert.Equal(("+105 MHz", 7d, Visibility.Visible), (box.Text, slider.Value, reset.Visibility));
+            // No number: the box shows what is there again.
+            box.Text = "fast";
+            row.Commit();
+            Assert.Equal("+105 MHz", box.Text);
+            // Escape: the value from before the typing.
+            box.Text = "30";
+            Assert.Equal(2d, slider.Value);
+            row.Cancel();
+            Assert.Equal(("+105 MHz", 7d), (box.Text, slider.Value));
+            // The value changed elsewhere while something was typed: that counts.
+            box.Text = "30";
+            clocks.CoreClock.Step(1);
+            Assert.Equal(("+45 MHz", 3d), (box.Text, slider.Value));
+            // Left as it is, nothing is taken for a change.
+            clocks.CoreClock.Reset();
+            row.Commit();
+            Assert.Equal(("+0 MHz", false), (box.Text, clocks.Moved));
+
+            // The slider lands on steps; the buttons go one each.
+            slider.Value = 2.4;
+            Assert.Equal(("+30 MHz", 2d), (box.Text, clocks.CoreClock.Position));
+            Press((System.Windows.Controls.Primitives.RepeatButton)row.FindName("UpButton"));
+            Assert.Equal(("+45 MHz", 3d), (box.Text, slider.Value));
+            Press((System.Windows.Controls.Primitives.RepeatButton)row.FindName("DownButton"));
+            Press(reset);
+            Assert.Equal(("+0 MHz", 0d, Visibility.Collapsed), (box.Text, slider.Value, reset.Visibility));
+
+            // The voltage limit's slider is filled from its right end, where there is none.
+            var limit = (ZeroSlider)((StepRowView)pages.View.ClocksViewPage.FindName("VoltageLimitRow")).FindName("ValueSlider");
+            Assert.Equal((100d, 100d, 100d), (limit.Value, limit.Zero, limit.Maximum));
+            limit.Value = 71.3;
+            Assert.Equal("900 mV", clocks.VoltageLimit.ValueText);
+            limit.Value = limit.Maximum;
+            Assert.Equal(VfText.NoLimit, clocks.VoltageLimit.ValueText);
         });
     }
+
+    private static void Press(System.Windows.Controls.Primitives.ButtonBase button) =>
+        button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(50, 150)]
+    [InlineData(100, 290)]
+    [InlineData(-20, 10)]
+    public void TheFillGoesToWhereTheThumbIs(double value, double at) => Assert.Equal(at, ZeroFill.At(value, 0, 100, 300));
 
     [Fact]
     public async Task TheClocksEntryStandsAfterLimitsAndBeforeFans()
@@ -297,7 +419,7 @@ public sealed partial class P62RenderingTests
 
     // Laying out.
 
-    private sealed record Rendered(List<string> Broken, List<string> Problems, List<string> Texts, List<string> All);
+    private sealed record Rendered(List<string> Broken, List<string> Problems, List<string> Texts, List<string> All, List<string> Boxes);
 
     private static async Task<LaidOutPages> LayOut(MainViewModel window, Size size)
     {
@@ -315,12 +437,10 @@ public sealed partial class P62RenderingTests
     private static partial Regex Millivolts();
 
     /// <summary>
-    /// A rule broken only because a voltage is in mV, which this page is about, or because "0 MHz"
-    /// stands as the values of two rows, the curve's offset and the memory clock offset.
+    /// A rule broken only because a voltage is in mV, which this page is about.
     /// </summary>
     private static bool SetAside(string broken)
     {
-        if (broken == "said twice: \"0 MHz\"") return true;
         const string Internal = "an internal outside Details: \"";
         if (!broken.StartsWith(Internal, StringComparison.Ordinal)) return false;
         var text = broken[Internal.Length..^1];
@@ -342,7 +462,7 @@ public sealed partial class P62RenderingTests
                 var texts = DesignRules.Texts(pages.PageRoot);
                 var all = LaidOutPages.TextsUnder(pages.PageRoot);
                 if (Folder is { } folder) pages.SavePage(folder, name, size.Width);
-                return new Rendered(broken, problems, texts, all);
+                return new Rendered(broken, problems, texts, all, LaidOutPages.BoxesUnder(pages.PageRoot));
             }
             finally
             {

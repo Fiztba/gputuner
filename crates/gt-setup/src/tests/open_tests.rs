@@ -1,13 +1,14 @@
 //! "Open GPUTuner" at the end of the setup: offered only when install
 //! succeeded and the build holds the window; the steps ask the machine
 //! (the desktop's shell) to open the installed window and never start it
-//! themselves; a failure gets one more end page.
+//! themselves; a failure gets one more end page. An app that was open is
+//! asked to close before install and opened again after it.
 
 use gt_platform::WINDOW_EXE_NAME;
 
 use super::{
     cabinet, payload_of, required_programs, sample_bytes, FakeClock, FakeDialog, FakeMachine, Plan,
-    Temp, VERSION,
+    Shown, Temp, VERSION,
 };
 use crate::steps::{run, Ending, Exit, Setup, INSTALL_LIMIT, POLL};
 use crate::words::{self, CLOSE, OPEN};
@@ -159,4 +160,129 @@ fn a_failed_install_offers_nothing_to_open() {
     assert_eq!(dialog.end().title, "GPUTuner was not installed");
     assert!(!dialog.end().buttons.iter().any(|button| button.id == OPEN));
     assert!(machine.opened.borrow().is_empty());
+}
+
+#[test]
+fn an_open_app_is_closed_before_install_and_comes_back_without_a_page() {
+    let temp = Temp::new("reopen");
+    let mut machine = FakeMachine::new(&temp);
+    // Two programs open: one closes at once, the other a look later.
+    machine.open = vec![(2, 2), (1, 1), (0, 0)];
+    let (exit, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(exit, Exit::Installed);
+    assert_eq!(machine.asked_at_start.get(), 3, "closed before install is started");
+    assert_eq!(*machine.opened.borrow(), vec![machine.program_dir().join(WINDOW_EXE_NAME)]);
+    // Nothing to say: the dialog ends by itself.
+    assert!(dialog.ends().is_empty(), "{:?}", dialog.shown);
+    assert_eq!(dialog.shown.last(), Some(&Shown::Finished));
+}
+
+#[test]
+fn an_app_that_was_not_open_is_not_opened() {
+    let temp = Temp::new("reopen-none");
+    let machine = FakeMachine::new(&temp);
+    let (_, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(machine.asked.get(), 1);
+    assert!(machine.opened.borrow().is_empty());
+    assert_eq!(buttons(dialog.end()), ["Open GPUTuner", "Close"]);
+}
+
+#[test]
+fn an_app_that_does_not_close_holds_nothing_up_and_is_not_opened_twice() {
+    let temp = Temp::new("reopen-stays");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open = vec![(1, 1)];
+    let (exit, dialog) = run_open_with(&machine, true, Ending::Closed, true);
+    assert_eq!(exit, Exit::Installed);
+    // Ten seconds of looks, four a second, and the first asking.
+    assert_eq!(machine.asked_at_start.get(), 41);
+    // Its window says itself that it is from before; the page is as ever.
+    assert!(machine.opened.borrow().is_empty());
+    let page = dialog.end();
+    assert_eq!(buttons(page), ["Open GPUTuner", "Close"]);
+    let details = page.details.clone().unwrap();
+    assert!(details.contains("had not closed after 10 seconds"), "{details}");
+}
+
+#[test]
+fn a_program_left_without_its_window_counts_as_closed_after_three_seconds() {
+    let temp = Temp::new("reopen-ghost");
+    let mut machine = FakeMachine::new(&temp);
+    // The window goes at the third look; its program stays.
+    machine.open = vec![(1, 1), (1, 1), (0, 1)];
+    let (exit, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(exit, Exit::Installed);
+    // Two looks with the window, then three seconds of four looks each and the last.
+    assert_eq!(machine.asked_at_start.get(), 2 + 12 + 1);
+    assert_eq!(machine.opened.borrow().len(), 1);
+    assert!(dialog.ends().is_empty(), "{:?}", dialog.shown);
+}
+
+#[test]
+fn what_did_not_go_as_intended_is_said_before_the_app_comes_back() {
+    let temp = Temp::new("reopen-warned");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open = vec![(1, 1), (0, 0)];
+    machine.plan = Plan::Ends {
+        code: 0,
+        output: "Warning: The staging folder could not be removed.\n".into(),
+        after: 0,
+    };
+    let (exit, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(exit, Exit::Installed);
+    let page = dialog.end();
+    assert_eq!(page.lines[1], words::WARNINGS_LINE);
+    // It comes back by itself: nothing to offer.
+    assert_eq!(buttons(page), ["Copy details", "Close"]);
+    assert_eq!(page.default_button, CLOSE);
+    assert_eq!(machine.opened.borrow().len(), 1);
+}
+
+#[test]
+fn an_app_that_does_not_come_back_is_said() {
+    let temp = Temp::new("reopen-fails");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open = vec![(1, 1), (0, 0)];
+    machine.open_result = Err("IShellWindows::FindWindowSW gave nothing".into());
+    let (exit, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(exit, Exit::Installed);
+    assert_eq!(dialog.end().lines, ["It could not be opened from here. Open it from the Start menu."]);
+}
+
+#[test]
+fn after_a_failed_install_the_app_stays_closed_and_the_page_says_so_in_its_details() {
+    let temp = Temp::new("reopen-failed");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open = vec![(1, 1), (0, 0)];
+    machine.plan = Plan::Ends { code: 1, output: "no\n".into(), after: 0 };
+    let (exit, dialog) = run_open(&machine, true, Ending::Closed);
+    assert_eq!(exit, Exit::Failed);
+    assert!(machine.opened.borrow().is_empty());
+    assert!(dialog.end().details.as_ref().unwrap().contains("Closed GPUTuner, which was open."));
+}
+
+#[test]
+fn a_payload_that_fails_its_check_closes_nothing() {
+    let temp = Temp::new("reopen-damaged");
+    let mut machine = FakeMachine::new(&temp);
+    machine.open = vec![(1, 1), (0, 0)];
+    let mut payload = payload_of(&required_programs());
+    let last = payload.len() - 1;
+    payload[last - 10] ^= 0xff;
+    let codec = cabinet();
+    let clock = FakeClock::default();
+    let setup = Setup {
+        machine: &machine,
+        clock: &clock,
+        codec: &codec,
+        trust: machine.trust.clone(),
+        payload: Some(&payload[..]),
+        version: VERSION,
+        install_limit: INSTALL_LIMIT,
+        poll: POLL,
+        details: false,
+    };
+    let mut dialog = FakeDialog::answering(true);
+    assert_eq!(run(&setup, &mut dialog), Exit::Failed);
+    assert_eq!(machine.asked.get(), 0);
 }

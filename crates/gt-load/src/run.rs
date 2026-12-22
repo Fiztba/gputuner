@@ -3,6 +3,7 @@
 //! the device end it; nothing is ever tried again, because Windows stops the
 //! machine when its driver has to be reset too often in a minute.
 
+pub mod compare;
 mod memory;
 
 use std::collections::{HashMap, VecDeque};
@@ -87,6 +88,8 @@ pub struct Tally {
     pub submissions: u64,
     /// Groups whose answers were judged.
     pub groups: u64,
+    /// What those groups did: rounds of arithmetic, or bytes of memory.
+    pub work: u64,
     /// How long the GPU worked on them, by its own clock.
     pub gpu_ms: f64,
 }
@@ -127,6 +130,12 @@ impl Totals {
             Kernel::MemoryWrite => &mut self.memory_written,
             Kernel::MemoryCheck => &mut self.memory_read,
         }
+    }
+
+    /// How many answers were checked: one for each group of arithmetic, and
+    /// one for each group of memory read back.
+    pub fn checks(&self) -> u64 {
+        [self.integers, self.floats, self.narrow, self.memory_read].iter().map(|t| t.groups).sum()
     }
 
     /// Whether every kind of work of `plan` was checked at least once.
@@ -247,13 +256,17 @@ impl<'a> Run<'a> {
     /// least one buffer.
     pub fn go(mut self, plan: &Plan) -> (Outcome, Totals) {
         let ended = self.phases(plan);
-        let outcome = match ended {
+        let outcome = self.outcome(ended);
+        (outcome, self.totals)
+    }
+
+    fn outcome(&self, ended: Result<(), Halt>) -> Outcome {
+        match ended {
             Err(Halt::Wrong(wrong)) => Outcome::Wrong(wrong),
             Err(Halt::Trouble(trouble)) => Outcome::Trouble(trouble),
             Ok(()) if self.stopped() => Outcome::Stopped,
             Ok(()) => Outcome::Clean,
-        };
-        (outcome, self.totals)
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -281,11 +294,7 @@ impl<'a> Run<'a> {
             self.bursts = self.bursts.wrapping_add(1);
             let until = stretch.map_or(ends, |(work, _)| ends.min(now + work));
             while self.clock.now_ms() < until && !self.stopped() {
-                while self.under_way.len() < depth {
-                    let ask = self.next(phase.work)?;
-                    self.device.submit(&ask)?;
-                    self.under_way.push_back(ask);
-                }
+                self.fill(phase.work, depth)?;
                 self.settle()?;
                 self.tell(phase);
             }
@@ -295,6 +304,16 @@ impl<'a> Run<'a> {
                 self.tell(phase);
             }
         }
+    }
+
+    /// Hands the GPU work until `depth` submissions are under way.
+    fn fill(&mut self, work: Work, depth: usize) -> Result<(), Halt> {
+        while self.under_way.len() < depth {
+            let ask = self.next(work)?;
+            self.device.submit(&ask)?;
+            self.under_way.push_back(ask);
+        }
+        Ok(())
     }
 
     fn tell(&mut self, phase: &Phase) {
@@ -396,6 +415,11 @@ impl<'a> Run<'a> {
         let tally = self.totals.of(ask.kernel);
         tally.submissions += 1;
         tally.groups += u64::from(groups);
+        tally.work += u64::from(groups)
+            * match ask.kernel {
+                Kernel::MemoryWrite | Kernel::MemoryCheck => GROUP_BYTES,
+                Kernel::Integers | Kernel::Floats | Kernel::Narrow => u64::from(ask.rounds),
+            };
         tally.gpu_ms += found.took_ms;
         if ask.kernel == Kernel::Narrow {
             self.fit_narrow(ask.rounds, found.took_ms);

@@ -203,7 +203,7 @@ public sealed partial class TuningViewModel
     /// What a new profile stores: what the GPU would hold after Apply. The temperature limit's
     /// slider where it can be set; the limits this app has applied now; the moved sliders,
     /// whose value wins. The fans as the Fans page would send them, else as this app applied them;
-    /// the V/F curve as the Clocks page would send it (a shape from Shape, points from Points), else
+    /// the V/F curve as the Clocks page would send it (its two numbers, or the points of a custom curve), else
     /// as this app applied it was asked (the shape it was made from, else its points).
     /// </summary>
     private TuningValues ProfileValues()

@@ -149,11 +149,26 @@ pub enum Method {
     /// again and reads its key: what puts a written override in force, and
     /// takes a removed one away, without a restart of Windows.
     ReloadDriver,
+    /// The test of a tune under way, and the newest results.
+    GetTest,
+    /// Announce a test of what is applied to one GPU, or of its own
+    /// settings: the client then runs the load.
+    StartTest,
+    /// Say how far the load of the test under way is.
+    ReportTest,
+    /// Have the settings in force that the next piece of a comparison
+    /// measures: the tune, or what was there before it.
+    SwitchTest,
+    /// Say how the load of the test under way ended. A failure puts back
+    /// what is applied.
+    EndTest,
+    /// Have the test under way stopped.
+    CancelTest,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 39] = [
+    pub const ALL: [Method; 45] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -193,6 +208,12 @@ impl Method {
         Method::SetAllowUnvalidatedOverrides,
         Method::RemoveForeignOverride,
         Method::ReloadDriver,
+        Method::GetTest,
+        Method::StartTest,
+        Method::ReportTest,
+        Method::SwitchTest,
+        Method::EndTest,
+        Method::CancelTest,
     ];
 
     /// The name used in the request's `method` field.
@@ -237,6 +258,12 @@ impl Method {
             Method::SetAllowUnvalidatedOverrides => SetAllowUnvalidatedOverrides::NAME,
             Method::RemoveForeignOverride => RemoveForeignOverride::NAME,
             Method::ReloadDriver => ReloadDriver::NAME,
+            Method::GetTest => GetTest::NAME,
+            Method::StartTest => StartTest::NAME,
+            Method::ReportTest => ReportTest::NAME,
+            Method::SwitchTest => SwitchTest::NAME,
+            Method::EndTest => EndTest::NAME,
+            Method::CancelTest => CancelTest::NAME,
         }
     }
 
@@ -261,7 +288,8 @@ impl Method {
             | Method::ListProfiles
             | Method::GetPowerPolicies
             | Method::GetOverride
-            | Method::PlanOverride => Access::Read,
+            | Method::PlanOverride
+            | Method::GetTest => Access::Read,
             Method::SetAdapterRating
             | Method::StartCalibration
             | Method::CancelCalibration
@@ -274,7 +302,12 @@ impl Method {
             | Method::DeleteProfile
             | Method::Keep
             | Method::SetCpuCap
-            | Method::ClearCpuCap => Access::Tune,
+            | Method::ClearCpuCap
+            | Method::StartTest
+            | Method::ReportTest
+            | Method::SwitchTest
+            | Method::EndTest
+            | Method::CancelTest => Access::Tune,
             Method::PutFirmwareImage
             | Method::ReadFirmwareImage
             | Method::ApplyOverride
@@ -337,6 +370,7 @@ mod cpu_cap;
 mod power;
 mod profiles;
 mod tuning;
+mod validation;
 
 pub use ceiling::{
     ApplyOverride, ApplyOverrideParams, ApplyOverrideResult, GetOverride, GetOverrideParams,
@@ -374,6 +408,12 @@ pub use tuning::{
     Apply, ApplyParams, ApplyResult, ApplyWhat, GetControls, GetControlsParams,
     GetControlsResult, GetTuningState, GetTuningStateParams, GetTuningStateResult, Revert,
     RevertParams, RevertResult, TuningEvent, TUNING_EVENT,
+};
+pub use validation::{
+    CancelTest, CancelTestParams, CancelTestResult, EndTest, EndTestParams, EndTestResult,
+    GetTest, GetTestParams, GetTestResult, ReportTest, ReportTestParams, ReportTestResult,
+    SwitchTest, SwitchTestParams, SwitchTestResult,
+    StartTest, StartTestParams, StartTestResult, TestEvent, TEST_EVENT,
 };
 
 method_spec!(/** `hello`. */ Hello, "hello", HelloParams, HelloResult);

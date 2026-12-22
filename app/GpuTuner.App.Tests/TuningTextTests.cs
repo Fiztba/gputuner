@@ -171,19 +171,19 @@ public sealed class TuningTextTests
         Assert.Equal(
             "Put back: the values from before this app's first change are in force again.",
             TuningViewModel.RestoredMessage(new RevertResult(State(), OtherValues())));
-        // The memory clock offset, in MHz with its sign, applied and put back.
+        // The memory clock, in MHz with its sign, applied and put back.
         Assert.Equal(
-            "Applied and read back: the memory clock offset is now -200 MHz. " +
+            "Applied and read back: the memory clock is now -200 MHz. " +
             "This is the first confirmed change on this GPU and driver.",
             TuningViewModel.AppliedMessage(
                 new ApplyResult(State(TuningStatus.Applied, Offset(-200000), Offset(0)), [ControlId.MemClockOffset]),
                 [LimitKinds.MemClockOffset]));
         Assert.Equal(
-            "Applied and read back: the memory clock offset is now +150 MHz.",
+            "Applied and read back: the memory clock is now +150 MHz.",
             TuningViewModel.AppliedMessage(
                 new ApplyResult(State(TuningStatus.Applied, Offset(150000), Offset(0)), []), [LimitKinds.MemClockOffset]));
         Assert.Equal(
-            "Put back: the memory clock offset is 0 MHz again, as it was before this app's first change.",
+            "Put back: the memory clock is +0 MHz again, as it was before this app's first change.",
             TuningViewModel.RestoredMessage(new RevertResult(State(), Offset(0))));
         Assert.Equal(TuningViewModel.NothingToPutBack, TuningViewModel.RestoredMessage(new RevertResult(State(), null)));
         Assert.Equal(

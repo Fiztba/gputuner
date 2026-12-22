@@ -74,7 +74,8 @@ fn at_start_words(profile: &Value) -> String {
         (true, _) => "yes, once it is kept".to_owned(),
         (false, true) => "no".to_owned(),
         (false, false) => {
-            "no (it sets a value of a kind that is never applied at start)".to_owned()
+            "no (it changes a clock or the V/F curve, so it has to pass the stability test first)"
+                .to_owned()
         }
     }
 }
@@ -187,6 +188,9 @@ pub fn list(combined: &Value, raised: &[String]) -> String {
                     out,
                     "{indent}    It holds a limit above the factory maximum. {BRING_BACK}"
                 );
+            }
+            if let Some(test) = crate::validate::text::of_profile(&profile["tests"]) {
+                let _ = writeln!(out, "{indent}  stability test: {test}");
             }
             let at_start = at_start_words(profile);
             let _ = writeln!(out, "{indent}  applies when Windows starts: {at_start}");

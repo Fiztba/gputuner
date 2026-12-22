@@ -10,7 +10,7 @@ use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{
     self, Security, Trust, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS, USERS_SERVICE_PROGRAM_RIGHTS,
 };
-use gt_platform::{CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME};
 use gt_svcctl::State;
 use serde_json::json;
 
@@ -38,8 +38,8 @@ const OPEN_OR_WRITE: u32 = 0x0001 | 0x0020 | secure_dir::WRITE_RIGHTS;
 /// `INHERITED_ACE`: the entry came down from the parent.
 const INHERITED: u8 = 0x10;
 
-/// The four programs as `names_in` sorts them.
-const FOUR_SORTED: [&str; 4] = [REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, CLI_EXE_NAME];
+/// The five programs as `names_in` sorts them.
+const FIVE_SORTED: [&str; 5] = [LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, CLI_EXE_NAME];
 
 /// Puts a window into the folder the build was unpacked to.
 fn with_window_in_build(machine: Machine) -> Machine {
@@ -117,17 +117,20 @@ fn icacls(path: &Path, args: &[&str]) {
 }
 
 #[test]
-fn the_window_moves_first_then_the_remove_program_the_command_line_program_and_the_service() {
+fn the_window_moves_first_then_the_remove_program_the_load_the_command_line_program_and_the_service() {
     assert_eq!(
         move_order(true),
-        [WINDOW_EXE_NAME, REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]
+        [WINDOW_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]
     );
-    assert_eq!(move_order(false), [REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]);
+    assert_eq!(
+        move_order(false),
+        [REMOVE_EXE_NAME, LOAD_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME]
+    );
     assert_eq!(
         programs::build_programs(true),
-        [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME]
+        [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, WINDOW_EXE_NAME]
     );
-    assert_eq!(programs::build_programs(false), [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME]);
+    assert_eq!(programs::build_programs(false), [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME]);
     assert_eq!(programs::names_in_words(&["a"]), "a");
     assert_eq!(programs::names_in_words(&["a", "b"]), "a and b");
     assert_eq!(programs::names_in_words(&["a", "b", "c"]), "a, b and c");
@@ -135,26 +138,27 @@ fn the_window_moves_first_then_the_remove_program_the_command_line_program_and_t
     // remove program's.
     assert_eq!(programs::program_kind(WINDOW_EXE_NAME), programs::program_kind(CLI_EXE_NAME));
     assert_eq!(programs::program_kind(REMOVE_EXE_NAME), programs::program_kind(CLI_EXE_NAME));
+    assert_eq!(programs::program_kind(LOAD_EXE_NAME), programs::program_kind(CLI_EXE_NAME));
 }
 
 #[test]
-fn a_build_with_a_window_is_staged_installed_reported_and_uninstalled_as_four_files() {
+fn a_build_with_a_window_is_staged_installed_reported_and_uninstalled_as_five_files() {
     let mut machine = with_window_in_build(Machine::new("winall"));
     let staged = staged(&machine);
     let dir = staging_of(&machine);
 
-    // Staged: four files, each byte for byte, passing the file check, and
-    // closed to everyone outside the trust, as the other three are.
+    // Staged: five files, each byte for byte, passing the file check, and
+    // closed to everyone outside the trust, as the other four are.
     assert!(staged.window);
-    assert_eq!(Machine::names_in(&dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&dir), FIVE_SORTED);
     let names: Vec<&str> = staged.files.iter().map(|file| file.name).collect();
-    assert_eq!(names, [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME]);
-    let window = &staged.files[3];
+    assert_eq!(names, [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, WINDOW_EXE_NAME]);
+    let window = &staged.files[4];
     assert_eq!(window.path, dir.join(WINDOW_EXE_NAME));
     assert_eq!(window.size, NEW_WINDOW_BYTES.len() as u64);
     assert_eq!(window.sha256, sha256_hex(NEW_WINDOW_BYTES).unwrap());
     assert_eq!(std::fs::read(dir.join(WINDOW_EXE_NAME)).unwrap(), NEW_WINDOW_BYTES);
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, WINDOW_EXE_NAME] {
         secure_dir::check_file(&dir.join(name), &machine.trust).unwrap();
         closed_to_others(&dir.join(name), &machine.trust);
     }
@@ -175,31 +179,31 @@ fn a_build_with_a_window_is_staged_installed_reported_and_uninstalled_as_four_fi
             NEW_WINDOW_BYTES.len(),
             sha256_hex(NEW_WINDOW_BYTES).unwrap()
         ),
-        "These four files are what install will put in the program folder".to_owned(),
-        "compare the four SHA-256 values".to_owned(),
+        "These five files are what install will put in the program folder".to_owned(),
+        "compare the five SHA-256 values".to_owned(),
     ] {
         assert!(said.contains(&part), "{part:?} missing from:\n{said}");
     }
     assert!(!said.contains("No window in this build"), "{said}");
     let value = stage_json(&staged);
     assert_eq!(value["window_in_build"], json!(true));
-    assert_eq!(value["files"][3]["name"], WINDOW_EXE_NAME);
-    assert_eq!(value["files"][3]["sha256"], sha256_hex(NEW_WINDOW_BYTES).unwrap());
+    assert_eq!(value["files"][4]["name"], WINDOW_EXE_NAME);
+    assert_eq!(value["files"][4]["sha256"], sha256_hex(NEW_WINDOW_BYTES).unwrap());
     assert!(value["note"].as_str().unwrap().contains("compare the SHA-256 values"));
 
-    // Installed from the staging folder: the four, with their lists.
+    // Installed from the staging folder: the five, with their lists.
     machine.own_exe = dir.join(CLI_EXE_NAME);
     machine.hooks.said.borrow_mut().clear();
     let report = install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), NEW_SERVICE_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), NEW_CLI_BYTES);
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), NEW_WINDOW_BYTES);
     four_lists_are_the_new_ones(&machine);
     let said = machine.said();
     let copied = format!(
-        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe and gputuner-window.exe \
-         from {} to {}.",
+        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe, gputuner-load.exe and \
+         gputuner-window.exe from {} to {}.",
         dir.display(),
         machine.program_dir.display()
     );
@@ -216,28 +220,28 @@ fn a_build_with_a_window_is_staged_installed_reported_and_uninstalled_as_four_fi
         ]
     );
 
-    // Status shows it like the other three.
+    // Status shows it like the other four.
     let report = status(&machine.env());
-    assert_eq!(report.programs.len(), 4);
-    assert_eq!(report.programs[3].name, WINDOW_EXE_NAME);
-    assert!(report.programs[3].optional && !report.programs[2].optional);
+    assert_eq!(report.programs.len(), 5);
+    assert_eq!(report.programs[4].name, WINDOW_EXE_NAME);
+    assert!(report.programs[4].optional && !report.programs[3].optional);
     assert!(report.programs.iter().all(|program| program.check == Judged::Passes));
     let text = to_text(&report);
     assert!(
         text.contains(
             "  gputuner.exe: passes the file check\n  gputuner-remove.exe: passes the file check\n  \
-             gputuner-window.exe: passes the file check\n"
+             gputuner-load.exe: passes the file check\n  gputuner-window.exe: passes the file check\n"
         ),
         "{text}"
     );
     let value = status_json(&report);
-    assert_eq!(value["programs"][3]["name"], WINDOW_EXE_NAME);
-    assert_eq!(value["programs"][3]["passes_file_check"], json!(true));
-    assert_eq!(value["programs"][3]["optional"], json!(true));
+    assert_eq!(value["programs"][4]["name"], WINDOW_EXE_NAME);
+    assert_eq!(value["programs"][4]["passes_file_check"], json!(true));
+    assert_eq!(value["programs"][4]["optional"], json!(true));
     assert_eq!(value["programs"][0]["optional"], json!(false));
     assert_eq!(value["programs"][2]["optional"], json!(false));
     assert_eq!(
-        value["programs"][3]["path"],
+        value["programs"][4]["path"],
         machine.program_dir.join(WINDOW_EXE_NAME).display().to_string()
     );
 
@@ -272,18 +276,18 @@ fn step_5_moves_the_window_first() {
     drop(held);
     assert!(
         message.ends_with(
-            "Already replaced: gputuner-window.exe, gputuner-remove.exe, gputuner.exe; not \
-             replaced: gputuner-service.exe."
+            "Already replaced: gputuner-window.exe, gputuner-remove.exe, gputuner-load.exe, \
+             gputuner.exe; not replaced: gputuner-service.exe."
         ),
         "{message}"
     );
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), NEW_WINDOW_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), NEW_CLI_BYTES);
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), b"service program, old build");
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
 
-    // The command line program held: the window and the remove program
-    // were replaced.
+    // The command line program held: the window, the remove program and
+    // the load were replaced.
     let machine = with_window_in_build(with_old_window(
         Machine::new("winordercli").with_old_install(State::Stopped),
     ));
@@ -297,8 +301,8 @@ fn step_5_moves_the_window_first() {
     drop(held);
     assert!(
         message.ends_with(
-            "Already replaced: gputuner-window.exe, gputuner-remove.exe; not replaced: \
-             gputuner.exe."
+            "Already replaced: gputuner-window.exe, gputuner-remove.exe, gputuner-load.exe; not \
+             replaced: gputuner.exe."
         ),
         "{message}"
     );
@@ -323,7 +327,7 @@ fn step_5_moves_the_window_first() {
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), b"command line program, old build");
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), b"service program, old build");
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED[1..]);
 }
 
 #[test]
@@ -347,7 +351,8 @@ fn a_window_held_open_without_sharing_stops_install_in_step_2_with_nothing_chang
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), b"command line program, old build");
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), b"service program, old build");
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    // The earlier install, which had no load, as it was.
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED[1..]);
 
     // A build without a window does not replace it, so a window held open
     // does not stand in its way.
@@ -385,7 +390,7 @@ fn a_window_that_is_running_is_renamed_aside_and_removed_by_the_next_install() {
     drop(held);
     machine.control.service.borrow_mut().as_mut().unwrap().1 = super::status(State::Stopped, None);
     install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
 }
 
 #[test]
@@ -396,7 +401,7 @@ fn a_build_without_a_window_leaves_the_window_of_an_earlier_install_and_says_so(
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), OLD_WINDOW_BYTES);
     assert_eq!(installed(&machine, SERVICE_EXE_NAME), NEW_SERVICE_BYTES);
     assert_eq!(installed(&machine, CLI_EXE_NAME), NEW_CLI_BYTES);
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
     let line = format!(
         "No window in this build: {} holds no gputuner-window.exe; the window {} is from an \
          earlier install and was left where it is, and it may not match the service.",
@@ -408,7 +413,7 @@ fn a_build_without_a_window_leaves_the_window_of_an_earlier_install_and_says_so(
     assert_eq!(lines.iter().filter(|said| **said == line).count(), 1, "{lines:#?}");
     assert!(lines
         .iter()
-        .any(|said| said.starts_with("Copied gputuner-service.exe, gputuner.exe and gputuner-remove.exe")));
+        .any(|said| said.starts_with("Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe and gputuner-load.exe")));
     assert_eq!(
         lines[lines.len() - 2],
         format!(
@@ -438,13 +443,13 @@ fn a_build_without_a_window_is_staged_without_one_and_an_earlier_staged_window_g
     let machine = with_window_in_build(Machine::new("winrestage"));
     staged(&machine);
     let dir = staging_of(&machine);
-    assert_eq!(Machine::names_in(&dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&dir), FIVE_SORTED);
     // Then a build without one: the staging folder holds one build.
     std::fs::remove_file(machine.source_dir.join(WINDOW_EXE_NAME)).unwrap();
     machine.hooks.said.borrow_mut().clear();
     let staged = staged(&machine);
     assert!(!staged.window && staged.replaced);
-    assert_eq!(staged.files.len(), 3);
+    assert_eq!(staged.files.len(), 4);
     assert_eq!(Machine::names_in(&dir), super::PROGRAMS_SORTED);
     let window = dir.join(WINDOW_EXE_NAME);
     let line = format!(
@@ -455,7 +460,7 @@ fn a_build_without_a_window_is_staged_without_one_and_an_earlier_staged_window_g
     );
     let lines = &staged.report.lines;
     assert_eq!(lines.iter().filter(|said| **said == line).count(), 1, "{lines:#?}");
-    assert!(machine.said().contains("These three files are what install will put in the program folder"));
+    assert!(machine.said().contains("These four files are what install will put in the program folder"));
     assert_eq!(stage_json(&staged)["window_in_build"], json!(false));
 
     // Staged again without one: nothing to remove, the plain line.
@@ -516,7 +521,7 @@ fn the_program_folder_knows_the_window_and_its_leftovers_and_still_refuses_a_str
         std::fs::write(machine.program_dir.join(name), b"left behind").unwrap();
     }
     install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
     assert!(machine.said().contains("Removed leftovers of an earlier install"));
 
     // An entry beside the four is still refused, with nothing changed.
@@ -536,8 +541,8 @@ fn status_without_a_window_says_none_is_installed_and_that_this_is_not_a_fault()
     let machine = Machine::new("winstatusnone");
     install(&machine.env()).unwrap();
     let report = status(&machine.env());
-    assert_eq!(report.programs[3].name, WINDOW_EXE_NAME);
-    assert_eq!(report.programs[3].check, Judged::Missing);
+    assert_eq!(report.programs[4].name, WINDOW_EXE_NAME);
+    assert_eq!(report.programs[4].check, Judged::Missing);
     let text = to_text(&report);
     assert!(
         text.contains(
@@ -547,9 +552,9 @@ fn status_without_a_window_says_none_is_installed_and_that_this_is_not_a_fault()
         "{text}"
     );
     let value = status_json(&report);
-    assert_eq!(value["programs"][3]["exists"], json!(false));
-    assert_eq!(value["programs"][3]["optional"], json!(true));
-    assert_eq!(value["programs"][3]["problem"], serde_json::Value::Null);
+    assert_eq!(value["programs"][4]["exists"], json!(false));
+    assert_eq!(value["programs"][4]["optional"], json!(true));
+    assert_eq!(value["programs"][4]["problem"], serde_json::Value::Null);
 }
 
 #[test]
@@ -562,16 +567,17 @@ fn an_upgrade_from_an_install_before_the_window_installs_it_with_the_new_list() 
         icacls(&machine.program_dir.join(name), &["/inheritance:d"]);
     }
     install(&machine.env()).unwrap();
-    assert_eq!(Machine::names_in(&machine.program_dir), FOUR_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), FIVE_SORTED);
     assert_eq!(installed(&machine, WINDOW_EXE_NAME), NEW_WINDOW_BYTES);
     four_lists_are_the_new_ones(&machine);
     let said = machine.said();
-    // The folder is narrowed; the four programs are new files with the new
+    // The folder is narrowed; the five programs are new files with the new
     // lists, so nothing else is.
     assert_eq!(said.matches("Narrowed").count(), 1, "{said}");
     assert!(said.contains("Narrowed the access list of the program folder"), "{said}");
     assert!(said.contains(
-        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe and gputuner-window.exe"
+        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe, gputuner-load.exe and \
+         gputuner-window.exe"
     ));
     assert_eq!(machine.control.state(), Some(State::Running));
 

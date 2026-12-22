@@ -19,6 +19,7 @@ public sealed partial class GpuViewModel : ObservableObject
     {
         var id = gpu.Identity;
         Id = id.Id;
+        Versions = new TestVersions(id.Driver?.Version, id.VbiosVersion);
         Name = id.Name;
         Vendor = Format.Vendor(id.Vendor);
         Vbios = Format.Text(id.VbiosVersion);
@@ -73,6 +74,10 @@ public sealed partial class GpuViewModel : ObservableObject
     };
 
     public string Id { get; }
+
+    /// <summary>The versions a stability test's pass counts on, as the service gives them.</summary>
+    internal TestVersions Versions { get; }
+
     public string Name { get; }
     public string Vendor { get; }
     public string Vbios { get; }

@@ -1,13 +1,14 @@
 //! Step 5 of install: putting the programs into the program folder, and
 //! the look in step 2 at whether they can be replaced at all.
 //!
-//! A build holds the three programs every install needs (the service
-//! program, the command line program and the remove program,
-//! `gputuner-remove.exe`, which Windows starts from "Installed apps") and,
-//! optionally, the window (`gputuner-window.exe`). The remove program and,
-//! where it is there, the window are treated in every step exactly as the
-//! command line program is: the same source checks, the same read, the same
-//! access list (Users read and run it).
+//! A build holds the four programs every install needs (the service
+//! program, the command line program, the remove program,
+//! `gputuner-remove.exe`, which Windows starts from "Installed apps", and
+//! the load, `gputuner-load.exe`, which the command line starts to test a
+//! tune) and, optionally, the window (`gputuner-window.exe`). The remove
+//! program, the load and, where it is there, the window are treated in every
+//! step exactly as the command line program is: the same source checks, the
+//! same read, the same access list (Users read and run it).
 //!
 //! Each program is read once into memory, through the file check, from the
 //! folder install runs from. It is written to a new file `<name>.new` in the
@@ -15,9 +16,9 @@
 //! it becomes, see [`program_kind`], and with no sharing), flushed, and read
 //! back. Only when all are written is each moved over the old file, in
 //! [`MOVE_ORDER`]: the window first, then the remove program, then the
-//! command line program, then the service program. The first three are the
-//! ones an ordinary user can still hold open (the window is the one most
-//! likely to be running), and when one of those stops the move the service
+//! load, then the command line program, then the service program. All but
+//! the last are ones an ordinary user can still hold open (the window is the
+//! one most likely to be running), and when one of those stops the move the service
 //! program has not been replaced yet. A file that
 //! is in use is first renamed aside to `<name>.old.<unix ms>`. Nothing is
 //! ever copied by Windows itself, so a file keeps the security it was
@@ -50,7 +51,8 @@ use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
 use gt_platform::{
-    CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+    CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME,
+    WINDOW_LIBRARY_NAMES,
 };
 
 use super::env::Env;
@@ -60,31 +62,33 @@ use super::{winfile, Progress};
 pub const STEP: &str = "Step 5 (programs)";
 
 /// The programs every build holds, the service first: the service program,
-/// the command line program and the remove program.
-pub const REQUIRED_PROGRAM_NAMES: [&str; 3] = [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME];
+/// the command line program, the remove program and the load.
+pub const REQUIRED_PROGRAM_NAMES: [&str; 4] =
+    [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME];
 
-/// Every program the program folder may hold: the three of every build and
+/// Every program the program folder may hold: the four of every build and
 /// the window, which a build may come without. The service first.
-pub const ALL_PROGRAM_NAMES: [&str; 4] =
-    [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, WINDOW_EXE_NAME];
+pub const ALL_PROGRAM_NAMES: [&str; 5] =
+    [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, WINDOW_EXE_NAME];
 
 /// The order in which the programs are moved into place: the window first,
-/// then the remove program, then the command line program, then the service
-/// program. An ordinary user may hold the first three open (Users may read
+/// then the remove program, then the load, then the command line program,
+/// then the service program. An ordinary user may hold the first four open (Users may read
 /// and run them; the window is the one most likely to be running) and so
 /// keep them from being replaced; when that happens the service program has
 /// not been touched yet. The service program, which ordinary users cannot
 /// open, comes last.
-pub const MOVE_ORDER: [&str; 4] = [WINDOW_EXE_NAME, REMOVE_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
+pub const MOVE_ORDER: [&str; 5] =
+    [WINDOW_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, CLI_EXE_NAME, SERVICE_EXE_NAME];
 
-/// The programs of a build in [`MOVE_ORDER`]: all four when it holds a
-/// window, the three others when it does not. Pure.
+/// The programs of a build in [`MOVE_ORDER`]: all five when it holds a
+/// window, the four others when it does not. Pure.
 pub fn move_order(window: bool) -> Vec<&'static str> {
     MOVE_ORDER.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
 
-/// The programs of a build, the service first: all four when it holds a
-/// window, the three others when it does not. Pure.
+/// The programs of a build, the service first: all five when it holds a
+/// window, the four others when it does not. Pure.
 pub fn build_programs(window: bool) -> Vec<&'static str> {
     ALL_PROGRAM_NAMES.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
@@ -102,7 +106,7 @@ pub fn is_library(name: &str) -> bool {
     WINDOW_LIBRARY_NAMES.iter().any(|library| library.eq_ignore_ascii_case(name))
 }
 
-/// What a build holds besides the three programs every build has.
+/// What a build holds besides the four programs every build has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Build {
     /// No window, and so none of its libraries.

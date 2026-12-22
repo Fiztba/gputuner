@@ -57,7 +57,8 @@ use std::path::{Path, PathBuf};
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::{
-    dirs, CLI_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
+    dirs, CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME,
+    WINDOW_LIBRARY_NAMES,
 };
 use serde_json::{json, Value};
 use windows::Win32::Foundation::HANDLE;
@@ -387,7 +388,7 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     stage_from(env, None)
 }
 
-/// Stages the build (the three programs, and the window with its libraries
+/// Stages the build (the four programs, and the window with its libraries
 /// where the build holds them) from `from`, or from the folder this program is
 /// in when there is none.
 ///
@@ -457,7 +458,7 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     let mut contents: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut hashes = Vec::new();
     // The window and its libraries are optional in a build; where they are
-    // there, they are read and judged as the three programs are.
+    // there, they are read and judged as the four programs are.
     for name in installed_names() {
         let path = source_dir.join(name);
         let read = if name == WINDOW_EXE_NAME || is_library(name) {
@@ -596,9 +597,9 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
 fn trust_note(build: Build) -> String {
     let count = count_in_words(build.files().len());
     let run_by_administrators = if build.window() {
-        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME} and {WINDOW_EXE_NAME}")
+        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME}, {LOAD_EXE_NAME} and {WINDOW_EXE_NAME}")
     } else {
-        format!("{CLI_EXE_NAME} and {REMOVE_EXE_NAME}")
+        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME} and {LOAD_EXE_NAME}")
     };
     let libraries = if build.libraries() {
         format!(

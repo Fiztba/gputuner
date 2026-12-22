@@ -31,6 +31,7 @@ pub mod dialog_state;
 pub mod icon;
 pub mod launch;
 pub mod loader;
+pub mod open_windows;
 pub mod pack;
 pub mod payload;
 pub mod process;

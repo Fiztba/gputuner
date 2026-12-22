@@ -54,11 +54,13 @@ public sealed partial class TuningViewModel
         StartFansPoll();
     }
 
-    /// <summary>A GPU's latest live sample: the page's speed, RPM and temperature, and the curve's mark.</summary>
+    /// <summary>A GPU's latest live sample: the Fans page's speed, RPM and temperature, and the marks on both curves.</summary>
     internal void ObserveSample(string gpu, TelemetrySample? sample)
     {
         _samples[gpu] = sample;
-        if (string.Equals(gpu, _gpu, StringComparison.Ordinal)) Fans.ShowSample(sample);
+        if (!string.Equals(gpu, _gpu, StringComparison.Ordinal)) return;
+        Fans.ShowSample(sample);
+        Clocks.Observe(sample);
     }
 
     /// <summary>Shows the selected GPU's fans, whole. Makes no call.</summary>

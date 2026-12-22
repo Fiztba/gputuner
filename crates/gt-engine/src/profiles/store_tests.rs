@@ -38,6 +38,7 @@ fn profile(number: u64, name: &str) -> Profile {
         created_at_unix_s: 10,
         updated_at_unix_s: 20,
         last_applied_at_unix_s: Some(15),
+        tests: gt_core::validation::ProfileTests::default(),
     }
 }
 

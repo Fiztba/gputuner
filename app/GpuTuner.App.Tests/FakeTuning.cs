@@ -178,6 +178,11 @@ internal sealed partial class FakeTuning
             lock (_gate) return AnswerAboutProfilesLocked(method, request["params"]!);
         }
 
+        if (method is Methods.GetTest or Methods.CancelTest)
+        {
+            lock (_gate) return AnswerAboutTestsLocked(method);
+        }
+
         // The override's state decides how far the Limits page's sliders reach above factory
         // (TuningViewModel.Raise.cs). Unless a test stages one, the read is refused: the state is
         // not known, and the sliders reach what the controls report, as before the raise
@@ -405,7 +410,7 @@ internal sealed partial class FakeTuning
     public const string MemClockOffsetKey = "mem_clock_offset_khz";
 
     /// <summary>A value of kHz in signed MHz, as the service writes it in its sentences.</summary>
-    private static string Mhz(long khz) => Format.SignedMegahertz(khz);
+    private static string Mhz(long khz) => VfShapes.OffsetText(khz);
 
     /// <summary>A whole number of a node, whether it was read from the wire or put there by a test.</summary>
     private static long Long(JsonNode node) => long.Parse(node.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture);

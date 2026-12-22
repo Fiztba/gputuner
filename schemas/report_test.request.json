@@ -1,0 +1,10 @@
+{
+  "id": 92,
+  "method": "report_test",
+  "params": {
+    "id": 1762791000,
+    "phase": "memory",
+    "checks": 921442304,
+    "memory_bytes": 12806520832
+  }
+}

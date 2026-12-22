@@ -1,0 +1,65 @@
+{
+  "id": 141,
+  "method": "end_test",
+  "params": {
+    "id": 1762791000,
+    "end": "clean",
+    "detail": null,
+    "every_kind_checked": true,
+    "checks": 2210034112,
+    "measured": {
+      "warm_up_ms": 180000,
+      "settled": true,
+      "pieces": [
+        {
+          "side": "own",
+          "full": 6908000000,
+          "narrow": 1690500000,
+          "memory": 533900000000
+        },
+        {
+          "side": "tune",
+          "full": 7035000000,
+          "narrow": 1712000000,
+          "memory": 533700000000
+        },
+        {
+          "side": "tune",
+          "full": 7033000000,
+          "narrow": 1712100000,
+          "memory": 534000000000
+        },
+        {
+          "side": "own",
+          "full": 6910000000,
+          "narrow": 1690600000,
+          "memory": 533800000000
+        },
+        {
+          "side": "tune",
+          "full": 7034000000,
+          "narrow": 1711900000,
+          "memory": 533900000000
+        },
+        {
+          "side": "own",
+          "full": 6909000000,
+          "narrow": 1690400000,
+          "memory": 533700000000
+        },
+        {
+          "side": "own",
+          "full": 6907000000,
+          "narrow": 1690500000,
+          "memory": 534000000000
+        },
+        {
+          "side": "tune",
+          "full": 7036000000,
+          "narrow": 1712000000,
+          "memory": 533800000000
+        }
+      ]
+    }
+  }
+}

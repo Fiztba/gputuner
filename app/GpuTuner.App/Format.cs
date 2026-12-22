@@ -44,13 +44,14 @@ public static class Format
     public static string Megahertz(long? kilohertz) => Scaled(kilohertz, 1000.0, "0", "MHz");
 
     /// <summary>
-    /// A clock offset from kilohertz, in MHz with its sign, as the service and the command line
-    /// show it: "+150 MHz", "-200 MHz", "0 MHz"; a value that is not whole MHz keeps its digits
-    /// ("+150.5 MHz").
+    /// What a clock is changed by, from kilohertz, in MHz with its sign: "+150 MHz", "-200 MHz";
+    /// a value that is not whole MHz keeps its digits ("+150.5 MHz"). No change has its sign too,
+    /// "+0 MHz", as other tuning programs show it: the window does not say "offset", and a clock of
+    /// "0 MHz" would be one that stands still.
     /// </summary>
     public static string SignedMegahertz(long? kilohertz) =>
         kilohertz is not { } khz ? NotAvailable
-        : ((decimal)khz / 1000m).ToString("+0.###;-0.###;0", Inv) + " MHz";
+        : ((decimal)khz / 1000m).ToString("+0.###;-0.###;+0", Inv) + " MHz";
 
     public static string Volts(long? microvolts) => Scaled(microvolts, 1_000_000.0, "0.000", "V");
 

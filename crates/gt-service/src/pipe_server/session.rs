@@ -399,6 +399,8 @@ impl Session {
                 Method::StartCalibration,
                 Method::CancelCalibration,
                 Method::SetBudgetEnabled,
+                Method::StartTest,
+                Method::CancelTest,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);

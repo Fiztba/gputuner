@@ -157,7 +157,16 @@ pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Opt
         EngineEvent::Override { state } => override_event(state, filter),
         EngineEvent::CpuCap { state } => cpu_cap_event(state),
         EngineEvent::Budget { state } => budget_event(state),
+        EngineEvent::Test { state } => test_event(state),
     }
+}
+
+/// The `test` event a subscriber is sent when a test of a tune began, went
+/// on or ended (see `schemas/test.event.json`). It is not an event of one
+/// GPU, so no GPU filter holds it back.
+pub fn test_event(state: gt_core::validation::TestState) -> Option<Event> {
+    let data = serde_json::to_value(m::TestEvent { state }).ok()?;
+    Some(Event::new(m::TEST_EVENT, data))
 }
 
 /// The `budget` event a subscriber is sent when the adapter power budget's

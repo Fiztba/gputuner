@@ -25,6 +25,7 @@ fn profile(state: ProfileState) -> Profile {
         created_at_unix_s: 1_762_790_000,
         updated_at_unix_s: 1_762_790_401,
         last_applied_at_unix_s: Some(1_762_790_401),
+        tests: crate::validation::ProfileTests::default(),
     }
 }
 
@@ -54,6 +55,8 @@ fn every_transition_of_the_contract() {
         // user has to apply and keep it again, kept or not.
         assert_eq!(state.after(E::StillThereAtStart), Suspect, "{state}");
         assert_eq!(state.after(E::BootGuardTripped), Suspect, "{state}");
+        // A test found it wanting: failed, kept or not.
+        assert_eq!(state.after(E::TestFailed), Failed, "{state}");
     }
     // Taken away on purpose while on trial: untested again.
     assert_eq!(OnTrial.after(E::PutBack), Untested);

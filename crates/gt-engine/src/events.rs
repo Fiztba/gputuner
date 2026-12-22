@@ -24,6 +24,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gt_core::budget::BudgetState;
 use gt_core::cpu_cap::CpuCapState;
+use gt_core::validation::TestState;
 use gt_core::{OverrideState, Profile, TuningState};
 
 use crate::sampler::{SampleEvent, SUBSCRIBER_QUEUE};
@@ -67,6 +68,12 @@ pub enum EngineEvent {
     Budget {
         /// The state after the change, as `get_budget` gives it.
         state: BudgetState,
+    },
+    /// A test of a tune began, went on or ended. It is not an event of one
+    /// GPU: every listener is told.
+    Test {
+        /// The state after the change, as `get_test` gives it.
+        state: TestState,
     },
 }
 
@@ -112,6 +119,11 @@ impl Subscribers {
         if !lock(&self.events).is_empty() {
             send_to_all(&self.events, &EngineEvent::Sample(event.clone()));
         }
+    }
+
+    /// Tells the listeners about a test of a tune.
+    pub(crate) fn publish_test(&self, state: &TestState) {
+        send_to_all(&self.events, &EngineEvent::Test { state: state.clone() });
     }
 
     /// Tells the listeners for tuning changes about a GPU's new state.

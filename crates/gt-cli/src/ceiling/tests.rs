@@ -86,7 +86,7 @@ fn the_command_line_is_read() {
     assert_eq!(error(&["override", "nope"]), unknown);
     assert_eq!(
         error(&["status", "--gpu", "g1"]),
-        "--gpu applies only to the 'tune', 'profile', 'policies' and 'override' commands"
+        "--gpu applies only to the 'tune', 'profile', 'policies', 'override' and 'test' commands"
     );
     // Showing only reads; handing an image over needs the service, at the
     // `override` level, unless --direct takes it.

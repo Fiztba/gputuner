@@ -58,6 +58,11 @@
 //!   the power plan** when the active plan changed; a stop and a Windows
 //!   shutdown put it back, first of all ([`cpu_cap`]).
 //!
+//! - **A test of a tune.** On every wait the same thread hands the engine
+//!   the samples and has it look at a test under way ([`feed_test`]), which
+//!   may end it; one that failed **puts back what is applied**, through the
+//!   gate for changes. A stop and a shutdown end it ([`validation`]).
+//!
 //! All of them ask the driver, and a driver call can hang. So they run on
 //! threads of their own, where they hold up neither the accept loop nor the
 //! stop beyond its limit.
@@ -79,11 +84,13 @@ mod brakes;
 mod calibration;
 mod closed;
 mod cpu_cap;
+mod validation;
 
 pub use brakes::{feed_brakes, Samples};
 pub use calibration::feed_calibration;
 pub use cpu_cap::cap_look;
 use closed::settle_while_closed;
+pub use validation::feed_test;
 
 /// How often what is applied is read back while the service runs.
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
@@ -329,6 +336,7 @@ impl Watch {
             since_start: Duration::ZERO,
             samples: Samples::default(),
             calibrating: Samples::default(),
+            testing: Samples::default(),
             panicked: false,
         };
         while !self.stop.is_set() {
@@ -357,6 +365,7 @@ impl Watch {
         if let Some(engine) = self.slot.get() {
             feed_brakes(&engine, &self.slot, turn.samples.of(&engine));
             feed_calibration(&engine, &self.slot, turn.calibrating.of(&engine));
+            feed_test(&engine, &self.slot, turn.testing.of(&engine));
             // Every change of a GPU's state, one line each.
             crate::idle::log_idle_lines(&engine);
         }
@@ -412,6 +421,7 @@ struct Turn {
     since_start: Duration,
     samples: Samples,
     calibrating: Samples,
+    testing: Samples,
     /// Whether the last turn panicked.
     panicked: bool,
 }
@@ -507,6 +517,7 @@ fn settle_first_runs_at_shutdown(engine: &Engine, stopping: Stopping) {
 /// meanwhile; [`settle_at_stop`] looks again once it has the gate.
 fn settle_before_the_gate(engine: &Engine, stopping: Stopping) -> Settled {
     calibration::calibration_at_stop(engine, stopping);
+    validation::test_at_stop(engine, stopping);
     cpu_cap::cap_at_stop(engine, stopping);
     let settled = Settled {
         calibrating: engine.calibration_under_way(),
@@ -543,6 +554,9 @@ struct Settled {
 fn settle_again_after_the_gate(engine: &Engine, stopping: Stopping, settled: &Settled) {
     if engine.calibration_under_way() && !settled.calibrating {
         calibration::calibration_at_stop(engine, stopping);
+    }
+    if engine.test_under_way() {
+        validation::test_at_stop(engine, stopping);
     }
     let cap = engine.cpu_cap_entry();
     if cap.is_some() && cap != settled.cap {

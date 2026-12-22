@@ -6,7 +6,8 @@ namespace GpuTuner.Ipc;
 /// A named set of values for one GPU model, as the service stores it. <see cref="GpuModel"/>
 /// is the PCI ids of the model it was made for; the service never applies it to another.
 /// <see cref="CanApplyAtStart"/> is the service's judgement that every value in it is of the
-/// kind that cannot make the GPU unstable, which is what <see cref="ApplyAtStart"/> needs.
+/// kind that cannot make the GPU unstable, or that its newest stability test was passed, which is
+/// what <see cref="ApplyAtStart"/> needs. <see cref="Tests"/> is null when it has no test result.
 /// <see cref="StateDetail"/> is the service's sentence about the state, for example why a
 /// profile failed; null when it has none. The three times are null when the service gives
 /// none, never zero. The state and the two "at start" answers have no value that could stand
@@ -23,7 +24,8 @@ public sealed record Profile(
     string? StateDetail,
     long? CreatedAtUnixS,
     long? UpdatedAtUnixS,
-    long? LastAppliedAtUnixS)
+    long? LastAppliedAtUnixS,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProfileTests? Tests = null)
 {
     /// <summary>
     /// True when the service gave everything a profile cannot be listed or sent back without:

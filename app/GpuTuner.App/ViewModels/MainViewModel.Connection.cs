@@ -134,6 +134,7 @@ public sealed partial class MainViewModel
         OverrideCard.SetClient(null);
         BudgetCard.SetClient(null);
         CpuCapCard.SetClient(null);
+        TestsCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsStale = false;
@@ -155,6 +156,7 @@ public sealed partial class MainViewModel
         OverrideCard.SetClient(null);
         BudgetCard.SetClient(null);
         CpuCapCard.SetClient(null);
+        TestsCard.SetClient(null);
         Status = reason;
         IsStale = false;
         IsConnected = false;
@@ -204,6 +206,9 @@ public sealed partial class MainViewModel
         // the battery guard's hold, or an incident, shows on the Limits page as it comes.
         EventHandler<CpuCapEvent> onCpuCap = (_, e) => PostEvent(() => CpuCapCard.OnCpuCapEvent(e.State));
         client.CpuCapChanged += onCpuCap;
+        // A test's state comes whole with its event, once a second while one runs.
+        EventHandler<TestEvent> onTest = (_, e) => PostEvent(() => TestsCard.OnTestEvent(e.State));
+        client.TestChanged += onTest;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -230,6 +235,9 @@ public sealed partial class MainViewModel
             // The CPU limits are read now; an unanswered read or call ends the session in the
             // same way.
             CpuCapCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The tests are read now, and any call of the page that goes unanswered ends the
+            // session in the same way.
+            TestsCard.SetClient(client, ex => lost.TrySetResult(ex));
             // The window's own calls (the compatibility report) end the session in the same way.
             _dropSession = ex => lost.TrySetResult(ex);
             ServiceVersion = data.Hello.Build is null
@@ -279,6 +287,7 @@ public sealed partial class MainViewModel
             client.OverrideChanged -= onOverride;
             client.BudgetChanged -= onBudget;
             client.CpuCapChanged -= onCpuCap;
+            client.TestChanged -= onTest;
             _client = null;
             _dropSession = null;
             PowerCard.SetClient(null);
@@ -287,6 +296,7 @@ public sealed partial class MainViewModel
             OverrideCard.SetClient(null);
             BudgetCard.SetClient(null);
             CpuCapCard.SetClient(null);
+            TestsCard.SetClient(null);
         }
     }
 
@@ -296,6 +306,7 @@ public sealed partial class MainViewModel
         if (e?.Sample is not { } sample) return;
         PowerCard.ApplyEvent(sample);
         BudgetCard.ObserveSystem(sample);
+        TestsCard.ObserveSystem(sample);
     }
 
     /// <summary>A pushed GPU sample, for the GPU it names.</summary>
@@ -309,6 +320,7 @@ public sealed partial class MainViewModel
             if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw, gpu.State);
             TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             TuningCard.ObserveSample(gpu.Id, gpu.LatestSample);
+            TestsCard.ObserveSample(gpu.Id, gpu.LatestSample);
             return;
         }
     }

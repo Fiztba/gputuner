@@ -322,7 +322,7 @@ public sealed class ProfileActionTests
         var fast = await session.Row("Fast");
         Assert.False(fast.CanSetAtStart);
         Assert.False(fast.AtStart);
-        Assert.Equal("GPU temperature limit 85 °C, memory clock offset +250 MHz", fast.Values);
+        Assert.Equal("GPU temperature limit 85 °C, memory clock +250 MHz", fast.Values);
         Assert.True((await session.Row("Quiet")).CanSetAtStart);
 
         // Clicking the box anyway sends nothing.

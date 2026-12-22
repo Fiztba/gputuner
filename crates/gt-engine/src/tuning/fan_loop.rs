@@ -50,7 +50,7 @@ use gt_core::{
 };
 
 use super::revert::settled_out;
-use super::store::{JournalEntry, Phase};
+use super::store::JournalEntry;
 use super::watch::{gone, DROPPED_ON_TRIAL};
 use super::write::{named, write_and_verify, Failure, Stopped};
 use super::{unix_now, Home, Target, Tuning};
@@ -336,7 +336,7 @@ impl Tuning {
             return None;
         }
         let journal = mem.journal.as_ref().ok()?;
-        let entry = journal.entry(gpu).filter(|entry| entry.phase == Phase::Applied)?;
+        let entry = journal.entry(gpu).filter(|entry| mem.in_force(entry))?;
         entry.applied.fans.filter(FanSetting::guarded)?;
         Some(entry.clone())
     }

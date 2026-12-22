@@ -50,6 +50,8 @@ pub struct Exchange<T> {
     pub answer: Option<bool>,
     /// Open GPUTuner was what closed the end page.
     pub open: bool,
+    /// The steps want the dialog to end without an end page.
+    pub finish: bool,
     /// The dialog has ended (or never started).
     pub closed: bool,
     /// Why the dialog could not be shown, when it could not. Kept across
@@ -59,7 +61,14 @@ pub struct Exchange<T> {
 
 impl<T> Default for Exchange<T> {
     fn default() -> Self {
-        Self { requests: VecDeque::new(), answer: None, open: false, closed: false, error: None }
+        Self {
+            requests: VecDeque::new(),
+            answer: None,
+            open: false,
+            finish: false,
+            closed: false,
+            error: None,
+        }
     }
 }
 
@@ -123,6 +132,8 @@ pub struct DialogState {
     answered: bool,
     /// The preview: every click closes, nothing is answered.
     preview: bool,
+    /// The dialog is ending from the page that shows while the setup works.
+    finishing: bool,
 }
 
 impl DialogState {
@@ -137,6 +148,7 @@ impl DialogState {
             pending: Some(0),
             answered: false,
             preview,
+            finishing: false,
         }
     }
 
@@ -184,12 +196,26 @@ impl DialogState {
         Some((index, page))
     }
 
+    /// The steps are done and want the dialog to end without an end page.
+    /// `true` when it may end now: the page that shows while the setup works
+    /// is on screen and no move is under way; the click that closes it then
+    /// counts. `false` otherwise, and nothing changes.
+    pub fn finish(&mut self) -> bool {
+        if !self.may_move() || self.shown_kind() != Some(PageKind::Working) {
+            return false;
+        }
+        self.finishing = true;
+        true
+    }
+
     /// What a click on the button `id` does, judged by the page on screen.
     pub fn on_click(&mut self, id: i32) -> Click {
         if self.preview {
             return Click::Close;
         }
         match self.shown_kind() {
+            // The steps are done: the dialog's own click ends it.
+            Some(PageKind::Working) if self.finishing => Click::Close,
             // Nothing on screen yet, or the page that shows while the setup
             // works: nothing closes the dialog.
             None | Some(PageKind::Working) => Click::Refuse,
@@ -243,6 +269,22 @@ mod tests {
         for id in [CLOSE, CANCEL, PROCEED, COPY_DETAILS, 0, 9999] {
             assert_eq!(state.on_click(id), Click::Refuse, "{id}");
         }
+    }
+
+    #[test]
+    fn the_dialog_ends_from_the_working_page_only_once_the_steps_are_done() {
+        let mut state = showing(PageKind::Question);
+        // Not from the question, and not while the working page is on its way.
+        assert!(!state.finish());
+        assert_eq!(state.on_click(PROCEED), Click::Proceed);
+        state.take_next(&mut kinds(&[PageKind::Working]), |kind| *kind);
+        assert!(!state.finish());
+        state.on_shown();
+        assert_eq!(state.on_click(CLOSE), Click::Refuse);
+        assert!(state.finish());
+        assert_eq!(state.on_click(CLOSE), Click::Close);
+        // An end page is left by the person.
+        assert!(!showing(PageKind::End).finish());
     }
 
     #[test]
@@ -309,7 +351,7 @@ mod tests {
 
     /// The shape of the setup's last page when the build has the window.
     fn done_with_open() -> Shape {
-        Shape::of(&crate::words::done(String::new(), &[], Installed::WithShortcut, false))
+        Shape::of(&crate::words::done(String::new(), &[], Installed::WithShortcut, false, false))
     }
 
     #[test]
@@ -326,13 +368,13 @@ mod tests {
 
     #[test]
     fn open_is_refused_on_a_page_that_does_not_offer_it() {
-        let without = crate::words::done(String::new(), &[], Installed::WithoutWindow, true);
+        let without = crate::words::done(String::new(), &[], Installed::WithoutWindow, true, false);
         assert!(!Shape::of(&without).offers_open);
         // A missing shortcut, or warnings, add Copy details; Open stays.
         let missing = Installed::WithoutShortcut { missing: "not there".into() };
-        assert!(Shape::of(&crate::words::done(String::new(), &[], missing, false)).offers_open);
+        assert!(Shape::of(&crate::words::done(String::new(), &[], missing, false, false)).offers_open);
         let warned = ["a warning".to_owned()];
-        let warned = crate::words::done(String::new(), &warned, Installed::WithShortcut, false);
+        let warned = crate::words::done(String::new(), &warned, Installed::WithShortcut, false, false);
         assert!(Shape::of(&warned).offers_open);
         assert!(!Shape::of(&crate::words::failed(String::new())).offers_open);
         let mut state = showing(PageKind::End);
@@ -372,6 +414,7 @@ mod tests {
         let mut exchange: Exchange<PageKind> = Exchange::default();
         exchange.answer = Some(true);
         exchange.open = true;
+        exchange.finish = true;
         exchange.closed = true;
         exchange.requests.push_back(PageKind::End);
         assert_eq!(exchange.ending(), Ending::Open);

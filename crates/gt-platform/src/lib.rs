@@ -85,6 +85,11 @@ pub const CLI_EXE_NAME: &str = "gputuner.exe";
 /// second slice" in docs/ARCHITECTURE.md).
 pub const REMOVE_EXE_NAME: &str = "gputuner-remove.exe";
 
+/// File name of the load in the program folder: what keeps a GPU busy with
+/// work whose answers are known while a tune is tested. The command line
+/// starts it from its own folder. Every build holds it.
+pub const LOAD_EXE_NAME: &str = "gputuner-load.exe";
+
 /// The name under which the app is listed in Windows' "Installed apps", and
 /// its product name in the programs' version resources.
 pub const PRODUCT_NAME: &str = "GPUTuner";

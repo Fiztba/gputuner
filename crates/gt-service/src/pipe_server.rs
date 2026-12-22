@@ -87,6 +87,7 @@ mod image;
 mod pace;
 mod pipe;
 mod power;
+mod validation;
 mod profiles;
 mod security;
 mod session;
@@ -388,6 +389,8 @@ mod tuning_fault_tests;
 mod tuning_fans_tests;
 #[cfg(test)]
 mod tuning_mem_clock_tests;
+#[cfg(test)]
+mod validation_tests;
 #[cfg(test)]
 mod tuning_vf_curve_tests;
 #[cfg(test)]

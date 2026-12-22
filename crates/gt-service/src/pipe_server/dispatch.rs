@@ -12,7 +12,9 @@
 //! `set_allow_unvalidated_overrides` in `ceiling`, and `get_cpu_cap`,
 //! `set_cpu_cap` and `clear_cpu_cap` in `cpu_cap`, and `get_budget`,
 //! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
-//! `set_budget_enabled` and `set_total_draw_limit` in `budget`.
+//! `set_budget_enabled` and `set_total_draw_limit` in `budget`, and
+//! `get_test`, `start_test`, `report_test`, `end_test` and `cancel_test` in
+//! `validation`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -27,6 +29,7 @@ use super::history::{fit_history, history_cap, system_history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
 use super::session::{Failure, Session};
+use super::validation::get_test;
 use super::STARTING_MESSAGE;
 use crate::access;
 use crate::log::Throttle;
@@ -187,6 +190,15 @@ impl Session {
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
             | Method::SetTotalDrawLimit => self.budget_write(method, params),
+            // Reached only by a client found to hold `tune`. They write the
+            // record of tests; two **write to hardware**: `end_test` of a test
+            // that failed puts back what is applied, and `switch_test` switches
+            // it off and on for a comparison.
+            Method::StartTest
+            | Method::ReportTest
+            | Method::SwitchTest
+            | Method::EndTest
+            | Method::CancelTest => self.test_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -322,6 +334,8 @@ impl Session {
             Method::GetCpuCap => get_cpu_cap(engine, params),
             // From memory, on or off.
             Method::GetBudget => get_budget(engine, params),
+            // From memory.
+            Method::GetTest => get_test(engine, params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating
@@ -344,7 +358,12 @@ impl Session {
             | Method::CancelCalibration
             | Method::SetSystemReserve
             | Method::SetBudgetEnabled
-            | Method::SetTotalDrawLimit => {
+            | Method::SetTotalDrawLimit
+            | Method::StartTest
+            | Method::ReportTest
+            | Method::SwitchTest
+            | Method::EndTest
+            | Method::CancelTest => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

@@ -145,10 +145,12 @@ public sealed partial class MainViewModel
         {
             TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             TuningCard.ObserveSample(gpu.Id, gpu.LatestSample);
+            TestsCard.ObserveSample(gpu.Id, gpu.LatestSample);
         }
         PowerCard.SetGpuPower(SelectedGpu?.PowerMw, SelectedGpu?.State ?? GpuState.Awake);
         PowerCard.ShowSample(data.Snapshot.System);
         BudgetCard.ObserveSystem(data.Snapshot.System);
+        TestsCard.ObserveSystem(data.Snapshot.System);
         PowerCard.ApplySettings(data.Settings);
         PowerCard.SeedHistory(data.AssistHistory);
     }

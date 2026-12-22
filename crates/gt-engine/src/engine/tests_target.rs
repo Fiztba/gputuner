@@ -24,14 +24,14 @@ use crate::tuning::store::{load_journal, JournalEntry};
 use crate::tuning::TuningError;
 use crate::ApplyLevel::{Override, Tune};
 
-fn power_limit(mw: u32) -> TuningValues {
+pub(super) fn power_limit(mw: u32) -> TuningValues {
     TuningValues { power_limit_mw: Some(mw), ..TuningValues::default() }
 }
 
 /// A laptop whose controller's target reads 175 W, the factory maximum,
 /// with a ceiling of 200 W on trial and the hold at 175 W; nothing written
 /// to the controller so far is remembered.
-fn laptop(tag: &str) -> (Machine, FakePlatform) {
+pub(super) fn laptop(tag: &str) -> (Machine, FakePlatform) {
     let mut machine = Machine::with_controller(tag, 175_000);
     machine.ceiling_on_trial();
     let platform = machine.platform.clone().expect("a controller");

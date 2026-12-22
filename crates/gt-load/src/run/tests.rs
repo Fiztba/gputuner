@@ -4,6 +4,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use std::sync::atomic::AtomicU32;
+
+use super::compare::{Compared, Side, Speeds, Word, ORDER};
 use super::*;
 
 /// The run's clock, moved by the fake GPU's work and by the rests.
@@ -272,4 +275,132 @@ fn a_run_too_short_for_a_kind_of_work_does_not_cover_it() {
     let run = ran(&plan, Fault::None);
     assert_eq!(run.outcome, Outcome::Clean);
     assert!(!run.totals.covers(&plan));
+}
+
+/// A comparison on a GPU that does `faster` times its usual work while the
+/// tune is in force and slows down by heat as `heat` says at a moment.
+fn compared(
+    faster: f64,
+    heat: fn(u64) -> f64,
+    fault: Fault,
+    answers: bool,
+) -> (Outcome, Compared, Vec<Word>, u64) {
+    /// The fake GPU, whose speed follows the settings and the heat.
+    struct Warm {
+        gpu: FakeGpu,
+        side: Rc<Cell<Side>>,
+        faster: f64,
+        heat: fn(u64) -> f64,
+    }
+    impl Device for Warm {
+        fn buffers(&self) -> &[u32] {
+            self.gpu.buffers()
+        }
+        fn depth(&self) -> usize {
+            self.gpu.depth()
+        }
+        fn submit(&mut self, ask: &Ask) -> Result<(), Trouble> {
+            self.gpu.submit(ask)
+        }
+        fn collect(&mut self) -> Result<Found, Trouble> {
+            let tuned = if self.side.get() == Side::Tune { self.faster } else { 1.0 };
+            self.gpu.per_ms = 200.0 * tuned * (self.heat)(self.gpu.clock.now_ms());
+            self.gpu.collect()
+        }
+    }
+    let clock = FakeClock::default();
+    let side = Rc::new(Cell::new(Side::Tune));
+    let gpu = FakeGpu::new(&clock, fault);
+    let mut gpu = Warm { gpu, side: Rc::clone(&side), faster, heat };
+    let (stop, go) = (AtomicBool::new(false), AtomicU32::new(0));
+    // Without an answer it goes on with the full load until it is stopped.
+    let mut say = |progress: Progress<'_>| {
+        if !answers && progress.at_ms > 400_000 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut words = Vec::new();
+    let mut word = |word: Word| {
+        words.push(word);
+        if let (true, Word::Asks { side: next, .. }) = (answers, word) {
+            side.set(next);
+            go.fetch_add(1, Ordering::Release);
+        }
+    };
+    let (outcome, _, compared) =
+        Run::new(&mut gpu, &clock, &mut say, &stop).compare(&go, &mut word);
+    (outcome, compared, words, clock.now_ms())
+}
+
+/// The tune's speed against the GPU's own, by the means of their pieces.
+fn found(compared: &Compared, of: fn(&Speeds) -> u64) -> f64 {
+    let mean = |side: Side| {
+        let all: Vec<f64> = compared
+            .pieces
+            .iter()
+            .filter(|piece| piece.side == side)
+            .map(|piece| of(&piece.speeds) as f64)
+            .collect();
+        assert_eq!(all.len(), 4);
+        all.iter().sum::<f64>() / 4.0
+    };
+    mean(Side::Tune) / mean(Side::Own)
+}
+
+#[test]
+fn a_comparison_finds_a_small_difference_and_says_what_it_needs() {
+    let (outcome, compared, words, took_ms) = compared(1.02, |_| 1.0, Fault::None, true);
+    assert_eq!(outcome, Outcome::Clean);
+    // A GPU that does not warm up is ready after two stretches.
+    assert!(compared.settled);
+    assert!((60_000..61_000).contains(&compared.warm_up_ms), "{}", compared.warm_up_ms);
+    assert!((204_000..206_000).contains(&took_ms), "{took_ms}");
+    assert_eq!(compared.pieces.iter().map(|piece| piece.side).collect::<Vec<_>>(), ORDER);
+    for of in [|s: &Speeds| s.full, |s: &Speeds| s.memory] {
+        let ratio = found(&compared, of);
+        assert!((ratio - 1.02).abs() < 0.001, "{ratio}");
+    }
+    assert!(compared.pieces.iter().all(|piece| piece.speeds.narrow > 0));
+    // It asks, and then says what it measured, eight times.
+    assert_eq!(words.len(), 16);
+    for (pair, side) in words.chunks(2).zip(ORDER) {
+        assert!(matches!(pair[0], Word::Asks { side: asked, .. } if asked == side));
+        assert!(matches!(pair[1], Word::Measured { side: ran, .. } if ran == side));
+    }
+}
+
+#[test]
+fn the_heat_of_a_gpu_that_warms_up_is_not_taken_for_the_tune() {
+    // 12 % faster while it is cold, as the laptop was, levelling off.
+    let heat = |ms: u64| 1.0 + 0.12 * (-(ms as f64) / 45_000.0).exp();
+    let (outcome, compared, ..) = compared(1.0, heat, Fault::None, true);
+    assert_eq!(outcome, Outcome::Clean);
+    assert!(compared.settled && compared.warm_up_ms > 90_000, "{}", compared.warm_up_ms);
+    let ratio = found(&compared, |s| s.full);
+    assert!((ratio - 1.0).abs() < 0.0005, "{ratio}");
+}
+
+#[test]
+fn a_gpu_that_never_settles_is_measured_after_five_minutes_and_that_is_said() {
+    let (outcome, compared, ..) = compared(1.0, |ms| 1.5 - ms as f64 / 2e6, Fault::None, true);
+    assert_eq!(outcome, Outcome::Clean);
+    assert!(!compared.settled);
+    assert!((300_000..301_000).contains(&compared.warm_up_ms), "{}", compared.warm_up_ms);
+    let ratio = found(&compared, |s| s.full);
+    assert!((ratio - 1.0).abs() < 0.0005, "an even drift falls on both alike: {ratio}");
+}
+
+#[test]
+fn a_comparison_waits_at_full_load_until_the_setting_is_in_force() {
+    let (outcome, compared, words, _) = compared(1.0, |_| 1.0, Fault::None, false);
+    assert_eq!(outcome, Outcome::Stopped);
+    assert_eq!(words, [Word::Asks { number: 1, side: Side::Own }]);
+    assert!(compared.pieces.is_empty());
+}
+
+#[test]
+fn a_wrong_answer_ends_a_comparison_too() {
+    let (outcome, compared, ..) = compared(1.0, |_| 1.0, Fault::Wrong(Kernel::MemoryCheck, 0), true);
+    assert!(matches!(outcome, Outcome::Wrong(Wrong { work: Work::Memory, .. })), "{outcome:?}");
+    assert!(compared.pieces.is_empty());
 }

@@ -103,7 +103,7 @@ fn uninstall_without_rights_refuses_and_touches_nothing() {
     assert!(error.to_string().ends_with(" service uninstall"), "{error}");
     assert!(machine.events().is_empty());
     assert_eq!(machine.control.state(), Some(State::Running));
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
     type Run = for<'a, 'b> fn(&'a Env<'b>) -> Result<Report, ActionError>;
     let others: [(&str, Run); 2] = [("start", start), ("stop", stop)];
     for (action, run) in others {
@@ -158,7 +158,7 @@ fn uninstall_leaves_a_service_of_that_name_that_is_not_this_apps_alone() {
     // not stopped, not deleted, and the programs are where they were.
     assert_eq!(machine.events(), ["probe"]);
     assert_eq!(machine.control.state(), Some(State::Running));
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn uninstall_deletes_nothing_in_a_program_folder_that_is_not_trusted_or_not_its_
     Machine::let_users_write(&machine.program_dir);
     uninstall(&machine.env()).unwrap();
     assert!(machine.control.registration().is_none(), "the registration is still removed");
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
     let said = machine.said();
     let untrusted = format!(
         "{WARNING_PREFIX}The program folder {} is not trusted (it can be written by S-1-5-32-545",
@@ -264,7 +264,7 @@ fn uninstall_deletes_nothing_in_a_program_folder_that_is_not_trusted_or_not_its_
         Some(Box::new(move || Machine::let_users_write(&folder)));
     uninstall(&machine.env()).unwrap();
     assert!(machine.control.registration().is_none());
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
     assert!(machine.said().contains("so nothing in it was deleted"), "{}", machine.said());
 
     // Files install did not put there are never removed, so the folder
@@ -286,7 +286,7 @@ fn uninstall_that_cannot_stop_the_service_says_what_state_it_is_left_in() {
     assert!(text.contains("left disabled and registered"), "{text}");
     assert!(!machine.events().contains(&"delete".to_owned()));
     // Nothing was removed while the service might still be running.
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn start_starts_a_stopped_service_and_reports_the_process() {
     assert_eq!(machine.events(), ["start"]);
     assert_eq!(machine.said(), format!("The GPUTuner service is running, process id {NEW_PID}."));
     // The lock was taken and released.
-    assert_eq!(Machine::names_in(&machine.program_dir), super::PROGRAMS_SORTED);
+    assert_eq!(Machine::names_in(&machine.program_dir), super::OLD_PROGRAMS_SORTED);
 
     // Already running: nothing is asked of Windows.
     machine.events.borrow_mut().clear();

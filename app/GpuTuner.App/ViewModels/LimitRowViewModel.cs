@@ -46,7 +46,10 @@ public sealed partial class LimitRowViewModel : ObservableObject
     /// <summary>The range the slider offers; null when the service gave none that is usable.</summary>
     internal LimitRange? Range => _range;
 
-    /// <summary>True when the user moved the slider since it last rested on what the service reports.</summary>
+    /// <summary>
+    /// True when the user moved the slider since it last rested on what the service reports. The
+    /// memory clock moved back to where it rests is not moved: its page says what is not applied.
+    /// </summary>
     internal bool Moved { get; private set; }
 
     /// <summary>The value the slider is on, in the control's unit; meaningful only while there is a range.</summary>
@@ -106,7 +109,7 @@ public sealed partial class LimitRowViewModel : ObservableObject
             }
 
             _value = snapped;
-            Moved = true;
+            Moved = !Kind.IsOffset || snapped != Resting;
             RaisePosition();
             _moved();
         }
@@ -301,6 +304,9 @@ public sealed partial class LimitRowViewModel : ObservableObject
     /// <summary>True when the service lists the control as one that is there: not unavailable.</summary>
     internal bool IsListed => _control is not null && !IsUnavailable;
 
+    /// <summary>What the slider rests on: what this app applied, else the value now, else the control's neutral value.</summary>
+    private long? Resting => _control?.Applied ?? _control?.Current ?? Kind.Neutral;
+
     /// <summary>
     /// Shows <paramref name="control"/> (this row's control, as the service sent it now), and
     /// <paramref name="before"/>, its value from before this app's first change.
@@ -321,9 +327,8 @@ public sealed partial class LimitRowViewModel : ObservableObject
         {
             // With nothing known, a control with a neutral value (an offset's 0) rests there;
             // a limit rests at its factory maximum, the end that changes least.
-            var resting = control.Applied ?? control.Current ?? Kind.Neutral;
             _value = Moved && _canChange ? offered.Snap(_value)
-                : resting is { } value ? offered.Snap(value)
+                : Resting is { } value ? offered.Snap(value)
                 : offered.Max;
         }
 

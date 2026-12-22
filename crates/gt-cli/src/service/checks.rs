@@ -43,10 +43,10 @@ pub enum Source {
     Folder {
         /// The folder.
         dir: PathBuf,
-        /// What the folder holds besides the three programs every build
+        /// What the folder holds besides the four programs every build
         /// has: the window (`gputuner-window.exe`) with or without its
         /// libraries, or no window. What is there passed the same checks as
-        /// the three programs.
+        /// the four programs.
         build: programs::Build,
     },
 }
@@ -210,7 +210,7 @@ fn staging_folder_untrusted(dir: &Path, found: &str) -> String {
 
 /// The folder install runs from, compared with the program folder by file
 /// identity, not by the text of the paths. Unless it is the program folder
-/// itself, that folder and the three programs in it (and the window and its
+/// itself, that folder and the four programs in it (and the window and its
 /// libraries, when the build holds them) must be real (not a junction or
 /// symbolic link), and pass the same trust as the program folder
 /// (`env.trust`: owned by SYSTEM or Administrators and writable by nobody

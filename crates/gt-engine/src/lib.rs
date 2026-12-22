@@ -34,6 +34,7 @@ pub mod sampler;
 pub mod settings_store;
 mod trusted;
 pub mod tuning;
+pub mod validation;
 
 pub use baseline_store::{BaselineStore, JournalFinding, StoreError};
 pub use ceiling::{
@@ -59,6 +60,7 @@ pub use sampler::{
     SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
 pub use tuning::{ApplyLevel, FanStep, TuningError, TuningStoreError};
+pub use validation::{LoadSaid, TestBegun, TestChange, TestError};
 
 /// Fake backends for tests: this crate's own, and (with the `testing`
 /// feature) those of the crates that run this engine. They touch no

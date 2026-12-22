@@ -334,6 +334,8 @@ impl Tuning {
             id: gpu,
             pci: target.pci,
             driver_branch: target.driver_branch.clone(),
+            driver_version: target.driver_version.clone(),
+            vbios_version: target.vbios_version.clone(),
             backend: target.backend,
             baseline: target.baseline.clone(),
             map: no_map(),

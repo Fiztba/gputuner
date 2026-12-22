@@ -30,7 +30,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-pub use adapters::{list, software, with_luid, Adapter};
+pub use adapters::{list, software, with_ids, with_luid, Adapter};
 
 use crate::device::{Ask, Device, Found, Kernel, Trouble, GROUP_BYTES};
 use slot::Slot;

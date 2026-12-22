@@ -1,0 +1,130 @@
+//! The engine's calls for a test of a tune. Thin: the rules are in
+//! [`crate::validation`]. Two of them write to hardware: a test that failed
+//! puts back what is applied, and a comparison switches it off and on.
+
+use gt_core::validation::{Side, TestKind, TestResult, TestState};
+use gt_core::GpuId;
+
+use super::Engine;
+use crate::sampler::SampleEvent;
+use crate::validation::{LoadSaid, TestBegun, TestChange, TestError};
+
+impl Engine {
+    /// The test under way, and the newest results. From memory.
+    pub fn test_state(&self) -> TestState {
+        self.tuning.validation.state()
+    }
+
+    /// Whether a test is under way. From memory.
+    pub fn test_under_way(&self) -> bool {
+        self.tuning.validation.under_way()
+    }
+
+    /// Begins a test of what is applied to `gpu` now, or of its own settings
+    /// when nothing is. The client then runs the load. Writes the record of
+    /// tests and nothing else.
+    ///
+    /// Refused, with a sentence that says what to do: on battery, while a
+    /// calibration or another test is under way, while the adapter restarts,
+    /// while what is applied is not known, and for an engine that keeps no
+    /// record.
+    pub fn start_test(
+        &self,
+        gpu: &GpuId,
+        kind: TestKind,
+        load_version: &str,
+    ) -> Result<TestBegun, TestError> {
+        let found = self.gpus.iter().find(|candidate| &candidate.identity.id == gpu);
+        let found = found.ok_or_else(|| TestError::UnknownGpu(gpu.clone()))?;
+        let why_not = if self.is_closed() {
+            Some(crate::ADAPTER_RESTARTING.to_owned())
+        } else if self.on_battery() {
+            Some("a test needs the power adapter: plug it in and start again".to_owned())
+        } else if self.calibration_under_way() {
+            Some("a calibration of the adapter budget is under way; start the test after it".to_owned())
+        } else {
+            None
+        };
+        let (home, target) = (self.tuning_home(), self.tuning_target(found));
+        let session = (self.boot_session)();
+        self.tuning.begin_test(&home, &target, kind, load_version, session, why_not)
+    }
+
+    /// Takes a report of the test `id`; whether its load is to stop.
+    pub fn report_test(
+        &self,
+        id: u64,
+        phase: &str,
+        checks: u64,
+        memory_bytes: Option<u64>,
+    ) -> Result<bool, TestError> {
+        self.tuning.report_test(&self.tuning_home(), id, phase, checks, memory_bytes)
+    }
+
+    /// Has the settings in force that `piece` of the comparison `id`
+    /// measures, and answers whether its load is to stop instead. **Writes to
+    /// hardware**: what is applied, or what was there before it.
+    pub fn switch_test(
+        &self,
+        id: u64,
+        piece: u32,
+        side: Side,
+    ) -> Result<(bool, TestChange), TestError> {
+        self.tuning.switch_test(&self.tuning_home(), &self.tuning_targets(), id, piece, side)
+    }
+
+    /// Ends the test `id` as the client that ran its load says, and answers
+    /// what it came to. **A failure puts back what is applied**, which
+    /// writes to hardware, and makes its profile `failed`.
+    pub fn end_test(&self, id: u64, said: LoadSaid) -> Result<(TestResult, TestChange), TestError> {
+        self.tuning.end_test_as_reported(&self.tuning_home(), &self.tuning_targets(), id, said)
+    }
+
+    /// Has the test under way stopped, for the client `who`.
+    pub fn cancel_test(&self, who: &str) -> Result<TestChange, TestError> {
+        let cancelled = self.tuning.cancel_test(&self.tuning_home(), who);
+        cancelled.ok_or_else(|| TestError::NotAvailable("no test is under way".to_owned()))
+    }
+
+    /// Hands a test under way one of the sampler's samples.
+    pub fn test_sample(&self, event: &SampleEvent) {
+        if let SampleEvent::Gpu { gpu, sample } = event {
+            self.tuning.sample_test(gpu, sample);
+        }
+    }
+
+    /// One look at a test under way, which may end it. **One that failed
+    /// puts back what is applied**, which writes to hardware. Returns the
+    /// lines for the log. With none under way it costs one look at memory.
+    pub fn test_tick(&self) -> Vec<String> {
+        if !self.test_under_way() {
+            return Vec::new();
+        }
+        self.tuning.tick_test(&self.tuning_home(), &self.tuning_targets(), self.on_battery())
+    }
+
+    /// Ends a test under way for a stop of the service or a shutdown of
+    /// Windows; `why` in the words of the log. Files only.
+    pub fn end_test_for_stop(&self, why: &str) -> Vec<String> {
+        self.tuning.end_test_for_stop(&self.tuning_home(), why)
+    }
+
+    /// What a start of the service finds of a test that did not end: after
+    /// the recovery of what is applied, before anything is applied at start.
+    /// Files only. Returns the lines for the log.
+    pub fn test_at_start(&self) -> Vec<String> {
+        self.tuning.test_at_start(&self.tuning_home(), (self.boot_session)())
+    }
+
+    /// Whether the newest system sample says that the machine runs on its
+    /// battery.
+    fn on_battery(&self) -> bool {
+        self.latest_system().is_some_and(|sample| sample.on_ac == Some(false))
+    }
+
+    /// Gives the tests a clock of their own, for a test.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn use_test_clock(&self, clock: crate::validation::TestClock) {
+        self.tuning.validation.use_clock(clock);
+    }
+}

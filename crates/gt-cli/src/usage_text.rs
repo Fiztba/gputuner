@@ -180,13 +180,25 @@ Commands:
                      enter the system reserve, such as 35.5 (needs the service)
   budget reserve clear
                      forget the stored reserve (needs the service)
+  test               a test under way, and the newest results
+  test stability [--gpu <id>] [--yes]
+                     keep the GPU at full load for 10 minutes and check its answers, with what is
+                     applied now; a tune that fails is put back. Without --yes it only says what
+                     it does. Ctrl+C stops it (needs the service)
+  test compare [--gpu <id>] [--yes]
+                     measure how much faster what is applied now makes the GPU: warm it up
+                     (1 to 5 minutes), then switch it off and on in turn and measure each
+                     (about 3 minutes). Without --yes it only says what it does. Ctrl+C
+                     stops it (needs the service)
+  test cancel        stop the test under way (needs the service)
 
 The Windows service (all but status need an administrator terminal):
   service status     the registration, whether it is registered for Safe Mode, the state,
                      who serves the pipe, whether the folders and the installed programs
                      pass the trust check, and whether a staging folder is there (--json)
   service stage [--from <folder>]
-                     copy gputuner.exe, gputuner-remove.exe and gputuner-service.exe (and
+                     copy gputuner.exe, gputuner-remove.exe, gputuner-load.exe and
+                     gputuner-service.exe (and
                      the window, where the build has one) to the staging folder
                      beside the program folder, which only administrators can change, and
                      print their SHA-256 values to compare with the published ones before

@@ -52,6 +52,9 @@ public static class Protocol
     /// <summary>Sent at every change of the adapter budget's numbers or of a calibration.</summary>
     public const string BudgetEvent = "budget";
 
+    /// <summary>Sent when a test of a tune began, went on or ended.</summary>
+    public const string TestEvent = "test";
+
     /// <summary>
     /// The longest firmware image file the service takes, in bytes (2 MiB). Must match
     /// <c>gt_core::FIRMWARE_IMAGE_MAX_BYTES</c>.
@@ -165,4 +168,22 @@ public static class Methods
 
     /// <summary>The machine switch "allow unvalidated overrides" (<c>override</c> level).</summary>
     public const string SetAllowUnvalidatedOverrides = "set_allow_unvalidated_overrides";
+
+    /// <summary>The test of a tune under way and the newest results. Open to every client.</summary>
+    public const string GetTest = "get_test";
+
+    /// <summary>Announces a test, whose load the caller then runs. Needs <c>tune</c>.</summary>
+    public const string StartTest = "start_test";
+
+    /// <summary>Says how far the load of a test is. Needs <c>tune</c>.</summary>
+    public const string ReportTest = "report_test";
+
+    /// <summary>Has the settings in force that the next piece of a comparison measures. Needs <c>tune</c>.</summary>
+    public const string SwitchTest = "switch_test";
+
+    /// <summary>Says how the load of a test ended. Needs <c>tune</c>.</summary>
+    public const string EndTest = "end_test";
+
+    /// <summary>Has the test under way stopped. Needs <c>tune</c>.</summary>
+    public const string CancelTest = "cancel_test";
 }

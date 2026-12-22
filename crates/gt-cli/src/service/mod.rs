@@ -80,7 +80,7 @@ pub enum Action {
         /// Print one JSON object instead of text.
         json: bool,
     },
-    /// Copy the three programs (and the window with its libraries, when the
+    /// Copy the four programs (and the window with its libraries, when the
     /// build holds them) into the staging folder and report their SHA-256
     /// values.
     Stage {

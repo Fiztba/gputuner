@@ -86,6 +86,11 @@ pub enum IncidentKind {
     /// `suspect` and is not applied at start again. The detail says what
     /// was seen.
     SetAside,
+    /// A test of what was applied failed: an answer was wrong, or the driver
+    /// was lost under it. What was still applied was put back, and its
+    /// profile, when it came from one, is `failed` and is not applied at
+    /// start again. The detail says what the test saw.
+    TestFailed,
 }
 
 /// The newest incident of one GPU.
@@ -260,6 +265,7 @@ mod tests {
         assert_eq!(name(IncidentKind::JournalUnreadable), "journal_unreadable");
         assert_eq!(name(IncidentKind::StartApplyRefused), "start_apply_refused");
         assert_eq!(name(IncidentKind::SetAside), "set_aside");
+        assert_eq!(name(IncidentKind::TestFailed), "test_failed");
         assert_eq!(name(IncidentKind::SuspectAtStart), "suspect_at_start");
     }
 

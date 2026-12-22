@@ -40,8 +40,6 @@ gt-platform = { path = "crates/gt-platform" }
 gt-svcctl = { path = "crates/gt-svcctl" }
 gt-gpu-generic = { path = "crates/gt-gpu-generic" }
 gt-gpu-nvidia = { path = "crates/gt-gpu-nvidia" }
-gt-gpu-intel = { path = "crates/gt-gpu-intel" }
-gt-gpu-amd = { path = "crates/gt-gpu-amd" }
 gt-engine = { path = "crates/gt-engine" }
 
 [workspace.lints.rust]

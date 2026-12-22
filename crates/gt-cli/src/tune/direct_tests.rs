@@ -196,6 +196,7 @@ fn direct_mode_lists_the_stored_profiles_and_says_when_it_cannot_read_them() {
         created_at_unix_s: 1_762_790_000,
         updated_at_unix_s: 1_762_790_401,
         last_applied_at_unix_s: Some(1_762_790_401),
+        tests: gt_core::validation::ProfileTests::default(),
     };
     profile_store::save_profiles(&dir, &trust, std::slice::from_ref(&quiet)).unwrap();
     let hardware = FakeLimit::laptop();

@@ -1,0 +1,9 @@
+{
+  "id": 91,
+  "method": "start_test",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "kind": "stability",
+    "load_version": "0.1.0"
+  }
+}

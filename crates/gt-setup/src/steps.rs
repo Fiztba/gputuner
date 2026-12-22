@@ -7,7 +7,7 @@
 //!
 //! 1. *Before anything* (the narrowing of the library search is done by
 //!    `main` itself, before this runs): rights, checked as install checks
-//!    them; the payload's names, the three programs every build holds
+//!    them; the payload's names, the four programs every build holds
 //!    (service, command line, remove program) among them. Without rights,
 //!    or without a payload, or with one that is not a build, it says so
 //!    and ends.
@@ -16,7 +16,10 @@
 //!    file's SHA-256 compared first, still before anything is changed; then
 //!    the folders an interrupted setup left are cleared, and the unpack
 //!    folder is created new and filled ([`crate::unpack`]).
-//! 4. *Install.* `gputuner.exe service install` is started from that
+//! 4. *Install.* The app's open windows are asked to close, as late as
+//!    this, and waited for up to ten seconds ([`crate::open_windows`]);
+//!    install goes on whether they did or not. Then
+//!    `gputuner.exe service install` is started from that
 //!    folder, with no console window, its output kept, and waited for up
 //!    to ten minutes; past that the setup says so and ends, and ends no
 //!    process.
@@ -33,6 +36,12 @@
 //!    Start menu's line is looked at
 //!    ([`Machine::start_menu_shortcut_exists`]), and a missing shortcut is
 //!    said, with the warnings, or the setup's own sentence, as the details.
+//!
+//!    An app that was open and closed in step 4 is opened again the same
+//!    way, without being asked for. The setup then ends without a page when
+//!    there is nothing to say: the app is what shows that it went well. A
+//!    page that has something to say comes first, with Close alone. After an
+//!    install that failed nothing is opened.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,6 +60,26 @@ pub const INSTALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The pause between two looks at whether install has ended.
 pub const POLL: Duration = Duration::from_millis(250);
+
+/// How long the app's open windows are waited for after they were asked to
+/// close: ten seconds. A window that is there still goes on as the old
+/// build and says so itself.
+pub const CLOSE_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long, once no window of it is left, the app's programs are waited for
+/// to end: three seconds. One that stays behind without a window
+/// ([`crate::open_windows`]) counts as closed.
+pub const END_LIMIT: Duration = Duration::from_secs(3);
+
+/// What is open of the app at one look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Open {
+    /// Its windows on this desktop.
+    pub windows: usize,
+    /// Its programs that run still, of those that had a window at this look
+    /// or an earlier one.
+    pub programs: usize,
+}
 
 /// The setup's exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +123,9 @@ pub trait Dialog {
     /// Shows an end page and waits until the person closes the dialog;
     /// says which button closed it.
     fn show_end(&mut self, page: &Page) -> Ending;
+    /// Ends the dialog while the page that shows during the work is on
+    /// screen, without an end page.
+    fn finish(&mut self);
 }
 
 /// The started install.
@@ -131,6 +163,11 @@ pub trait Machine {
     fn data_dir(&self) -> Result<PathBuf, String>;
     /// Sixteen random hexadecimal digits.
     fn random_digits(&self) -> String;
+    /// Asks every window of the app that is open on this desktop, from the
+    /// program folder `program_dir`, to close, as its own close button
+    /// does, and says what is open still. Returns at once, and ends no
+    /// process.
+    fn ask_windows_to_close(&self, program_dir: &Path) -> Open;
     /// Starts `cli service install` with no console window, its output
     /// kept.
     fn start_install(&self, cli: &Path) -> Result<Box<dyn Running>, String>;
@@ -234,7 +271,7 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
     let window = payload.file(WINDOW_EXE_NAME).is_some();
     // Step 6.
     match unpack_and_install(setup, &payload, &program_dir) {
-        Outcome::Installed { output, log, left } => {
+        Outcome::Installed { output, log, left, reopen } => {
             // Of install's output, a page that reports success shows only
             // what did not go as intended; and of the setup's own work, the
             // unpacked files it could not remove again.
@@ -251,12 +288,20 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
                 let missing = words::shortcut_not_there(setup.machine.start_menu_shortcut_path());
                 Installed::WithoutShortcut { missing }
             };
-            let page = words::done(log.clone(), &warnings, installed, setup.details);
-            let ending = dialog.show_end(&page);
+            let reopen = reopen && window;
+            let quiet = warnings.is_empty() && installed == Installed::WithShortcut && !setup.details;
+            let ending = if reopen && quiet {
+                // The app coming back says it all.
+                dialog.finish();
+                Ending::Closed
+            } else {
+                dialog.show_end(&words::done(log.clone(), &warnings, installed, setup.details, reopen))
+            };
             // "Open GPUTuner": only the page of a build with the window
-            // offers it. The shell opens the installed window; the setup
-            // never starts it itself, and a failure is only said.
-            if window && ending == Ending::Open {
+            // offers it; an app that was open before comes back without it.
+            // The shell opens the installed window; the setup never starts it
+            // itself, and a failure is only said.
+            if reopen || (window && ending == Ending::Open) {
                 let target = program_dir.join(WINDOW_EXE_NAME);
                 if let Err(reason) = setup.machine.open_window(&target) {
                     let reason = format!(
@@ -284,8 +329,9 @@ pub fn run(setup: &Setup<'_>, dialog: &mut dyn Dialog) -> Exit {
 enum Outcome {
     /// Install ended with exit code 0: its own output, the details of the
     /// end page (that output and the setup's notes), and, when the setup
-    /// could not remove what it unpacked, the sentence that says so.
-    Installed { output: String, log: String, left: Option<String> },
+    /// could not remove what it unpacked, the sentence that says so;
+    /// `reopen` when the app was open before and every window of it closed.
+    Installed { output: String, log: String, left: Option<String>, reopen: bool },
     /// Install failed, or the setup could not run it.
     Failed(String),
     /// The payload failed the full check: nothing was changed.
@@ -328,6 +374,36 @@ pub(crate) fn wait(
         }
         clock.sleep(poll);
     }
+}
+
+/// Asks the app's open windows to close and waits for them, asking again
+/// at every look, for up to [`CLOSE_LIMIT`], and then for its programs to
+/// end, for up to [`END_LIMIT`]: `None` when none was open, `Some(true)`
+/// when all of them closed. Ends no process.
+pub(crate) fn close_the_app(
+    machine: &dyn Machine,
+    clock: &dyn Clock,
+    poll: Duration,
+    program_dir: &Path,
+) -> Option<bool> {
+    let mut open = machine.ask_windows_to_close(program_dir);
+    if open == Open::default() {
+        return None;
+    }
+    let mut since = clock.now();
+    let mut windows_left = open.windows > 0;
+    while open.programs > 0 {
+        let now = clock.now();
+        if windows_left != (open.windows > 0) {
+            (windows_left, since) = (open.windows > 0, now);
+        }
+        if now.saturating_sub(since) >= if windows_left { CLOSE_LIMIT } else { END_LIMIT } {
+            return Some(!windows_left);
+        }
+        clock.sleep(poll);
+        open = machine.ask_windows_to_close(program_dir);
+    }
+    Some(true)
 }
 
 /// The details of an end page: the started program's own output, word for
@@ -380,7 +456,18 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
         notes.push(clear_up_note(&dir, &written));
         return Outcome::Failed(details("", &notes));
     }
-    // Step 4.
+    // Step 4. The app is closed only now that everything is ready for the
+    // new one.
+    let closed = close_the_app(setup.machine, setup.clock, setup.poll, program_dir);
+    match closed {
+        None => {}
+        Some(true) => notes.push("Closed GPUTuner, which was open.".to_owned()),
+        Some(false) => notes.push(format!(
+            "GPUTuner was open and had not closed after {} seconds. Its window is from before \
+             this install until it is restarted.",
+            CLOSE_LIMIT.as_secs()
+        )),
+    }
     let cli = dir.join(CLI_EXE_NAME);
     let mut running = match setup.machine.start_install(&cli) {
         Ok(running) => running,
@@ -425,7 +512,7 @@ fn unpack_and_install(setup: &Setup<'_>, payload: &Payload<'_>, program_dir: &Pa
     });
     let log = details(&output, &notes);
     if code == 0 {
-        Outcome::Installed { output, log, left: cleared.err() }
+        Outcome::Installed { output, log, left: cleared.err(), reopen: closed == Some(true) }
     } else {
         Outcome::Failed(log)
     }

@@ -38,7 +38,7 @@ use gt_core::{GpuId, IncidentKind, LimiterReason, LimiterReasons};
 
 use super::above::AboveMax;
 use super::recover::plain;
-use super::store::{Journal, Phase, RaisedValue};
+use super::store::{Journal, RaisedValue};
 use super::{Home, Target, Tuning};
 
 /// How many samples in a row that report a hardware power brake or a
@@ -197,7 +197,7 @@ impl Tuning {
     pub(crate) fn raised_now(&self, gpu: &GpuId) -> Vec<RaisedValue> {
         let mem = self.mem();
         let Ok(journal) = &mem.journal else { return Vec::new() };
-        let applied = journal.entry(gpu).is_some_and(|entry| entry.phase == Phase::Applied);
+        let applied = journal.entry(gpu).is_some_and(|entry| mem.in_force(entry));
         if !applied || mem.unknown_because(gpu).is_some() {
             return Vec::new();
         }

@@ -40,6 +40,15 @@ public sealed class IdleGpuLayoutTests
             _ => (GpuViewModel.KeptAwakeTextOf(reason == "budget" ? KeepsAwake.Budget : KeepsAwake.Applied), false),
         };
 
+        // The page's own words, taken at once: the fake sends no more readings, and after three
+        // seconds without one the window says so instead (a full run of the suite can take that
+        // long to lay the page out).
+        var (word, why, power) = await session.Ui.Run(() =>
+        {
+            var overview = session.Window.Overview;
+            return (overview.StateWord, overview.StateReason, overview.Power.Value);
+        });
+
         var board = await session.Ui.RunAsync(async () =>
         {
             var laidOut = new LaidOutDashboard(session.Window, Widths[0], height: 5000, card: "GpuPanel");
@@ -88,11 +97,7 @@ public sealed class IdleGpuLayoutTests
 
         // On the page itself: the state word and, for a GPU left alone, its reason; the tiles
         // only while it is awake, with whole watts.
-        var (word, why, grid, power) = await session.Ui.Run(() =>
-        {
-            var overview = session.Window.Overview;
-            return (overview.StateWord, overview.StateReason, board.IsVisible(board.Find("TileGrid")), overview.Power.Value);
-        });
+        var grid = await session.Ui.Run(() => board.IsVisible(board.Find("TileGrid")));
         if (leftAlone)
         {
             Assert.Equal(state == "resting" ? OverviewViewModel.Resting : OverviewViewModel.SwitchedOff, word);

@@ -104,9 +104,10 @@ public sealed class ConnectionLoopTests
                 Methods.ListProfiles,
                 // Once connected, the power limits of the selected GPU, once (the Limits page is
                 // shown), the state of its
-                // power-ceiling override, once, the adapter budget of the machine, once, and the
-                // CPU frequency cap shown on the budget's page, once.
+                // power-ceiling override, once, the adapter budget of the machine, once, the
+                // CPU frequency cap shown on the budget's page, once, and the stability tests, once.
                 Methods.GetPowerPolicies, Methods.GetOverride, Methods.GetBudget, Methods.GetCpuCap,
+                Methods.GetTest,
             ],
             await serving.WaitAsync(Patience));
     }

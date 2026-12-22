@@ -17,7 +17,6 @@ use gt_core::{GpuId, IncidentKind};
 
 use super::recover::describe;
 use super::safeguard::raised_words;
-use super::store::Phase;
 use super::{Home, Tuning};
 
 impl Tuning {
@@ -46,7 +45,7 @@ impl Tuning {
             let gpu: &GpuId = &entry.gpu;
             let raised = journal.raised_of(gpu);
             let ours = !leftover.contains(gpu) && !self.is_unknown(gpu);
-            if raised.is_empty() || entry.phase != Phase::Applied || !ours {
+            if raised.is_empty() || !self.mem().in_force(entry) || !ours {
                 continue;
             }
             let what = describe(&entry.applied);

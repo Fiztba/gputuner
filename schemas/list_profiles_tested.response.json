@@ -1,0 +1,56 @@
+{
+  "id": 95,
+  "ok": true,
+  "result": {
+    "profiles": [
+      {
+        "id": "p-7b1d40c9e2f6a385",
+        "name": "Cool and quick",
+        "gpu_model": {
+          "vendor_id": 4318,
+          "device_id": 10336,
+          "subsystem_vendor_id": 4163,
+          "subsystem_device_id": 7123,
+          "revision_id": 161
+        },
+        "values": {
+          "vf_curve": {
+            "shape": {
+              "offset_khz": 45000,
+              "limit_uv": 900000
+            }
+          }
+        },
+        "apply_at_start": true,
+        "can_apply_at_start": true,
+        "state": "kept",
+        "state_detail": null,
+        "created_at_unix_s": 1762790100,
+        "updated_at_unix_s": 1762792000,
+        "last_applied_at_unix_s": 1762791300,
+        "tests": {
+          "stability": {
+            "kind": "stability",
+            "outcome": "passed",
+            "detail": "every answer was right for 10 min",
+            "at_unix_s": 1762791950,
+            "driver_version": "621.47",
+            "vbios_version": "95.03.40.00.12",
+            "load_version": "0.1.0",
+            "figures": {
+              "lasted_s": 600,
+              "checks": 7398227968,
+              "memory_bytes": 12806520832,
+              "voltage_min_uv": 740000,
+              "voltage_max_uv": 900000,
+              "power_avg_mw": 131500,
+              "power_peak_mw": 150300,
+              "core_temp_peak_mc": 84000,
+              "hotspot_temp_peak_mc": 97000
+            }
+          }
+        }
+      }
+    ]
+  }
+}

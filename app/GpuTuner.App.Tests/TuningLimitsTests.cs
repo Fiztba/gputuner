@@ -79,9 +79,9 @@ public sealed class TuningLimitsTests
         // every value in MHz with its sign; no factory maximum, so none of the raise's parts.
         Assert.Equal(
             new LimitShot(
-                Name: "Memory clock offset", IsUnavailable: false, UnavailableText: "", HasSlider: true,
-                Minimum: -2000000, Maximum: 6000000, Position: 0, ValueText: "0 MHz",
-                MinimumText: "-2000 MHz", MaximumText: "+6000 MHz", CurrentText: "Now: 0 MHz", AppliedText: "",
+                Name: "Memory clock", IsUnavailable: false, UnavailableText: "", HasSlider: true,
+                Minimum: -2000000, Maximum: 6000000, Position: 0, ValueText: "+0 MHz",
+                MinimumText: "-2000 MHz", MaximumText: "+6000 MHz", CurrentText: "Now: +0 MHz", AppliedText: "",
                 Note: "", CanMove: true, HasRaise: false, CautionFrom: 1, CautionTo: 1,
                 FactoryMaximumText: "", IsAboveFactory: false),
             await session.LimitRow(ControlId.MemClockOffset));

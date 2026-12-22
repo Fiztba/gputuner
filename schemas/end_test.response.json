@@ -1,0 +1,88 @@
+{
+  "id": 93,
+  "ok": true,
+  "result": {
+    "result": {
+      "kind": "stability",
+      "outcome": "failed",
+      "detail": "the GPU gave a wrong answer after 3 min 12 s: 2 of 105344 float answers were wrong. What was applied was put back",
+      "at_unix_s": 1762791192,
+      "driver_version": "621.47",
+      "vbios_version": "95.03.40.00.12",
+      "load_version": "0.1.0",
+      "figures": {
+        "lasted_s": 192,
+        "checks": 2368676823,
+        "memory_bytes": 12806520832,
+        "voltage_min_uv": 740000,
+        "voltage_max_uv": 900000,
+        "power_avg_mw": 131500,
+        "power_peak_mw": 150300,
+        "core_temp_peak_mc": 84000,
+        "hotspot_temp_peak_mc": 97000
+      }
+    },
+    "state": {
+      "run": null,
+      "results": [
+        {
+          "gpu": "pci-10de-2860-0100",
+          "profile": null,
+          "values": null,
+          "result": {
+            "kind": "stability",
+            "outcome": "passed",
+            "detail": "every answer was right for 10 min",
+            "at_unix_s": 1762790000,
+            "driver_version": "621.47",
+            "vbios_version": "95.03.40.00.12",
+            "load_version": "0.1.0",
+            "figures": {
+              "lasted_s": 600,
+              "checks": 7402115072,
+              "memory_bytes": 12806520832,
+              "voltage_min_uv": 740000,
+              "voltage_max_uv": 900000,
+              "power_avg_mw": 131500,
+              "power_peak_mw": 150300,
+              "core_temp_peak_mc": 84000,
+              "hotspot_temp_peak_mc": 97000
+            }
+          }
+        },
+        {
+          "gpu": "pci-10de-2860-0100",
+          "profile": "p-7b1d40c9e2f6a385",
+          "values": {
+            "vf_curve": {
+              "shape": {
+                "offset_khz": 45000,
+                "limit_uv": 900000
+              }
+            }
+          },
+          "result": {
+            "kind": "stability",
+            "outcome": "failed",
+            "detail": "the GPU gave a wrong answer after 3 min 12 s: 2 of 105344 float answers were wrong. What was applied was put back",
+            "at_unix_s": 1762791192,
+            "driver_version": "621.47",
+            "vbios_version": "95.03.40.00.12",
+            "load_version": "0.1.0",
+            "figures": {
+              "lasted_s": 192,
+              "checks": 2368676823,
+              "memory_bytes": 12806520832,
+              "voltage_min_uv": 740000,
+              "voltage_max_uv": 900000,
+              "power_avg_mw": 131500,
+              "power_peak_mw": 150300,
+              "core_temp_peak_mc": 84000,
+              "hotspot_temp_peak_mc": 97000
+            }
+          }
+        }
+      ]
+    }
+  }
+}

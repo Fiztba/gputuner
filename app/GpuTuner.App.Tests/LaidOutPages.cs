@@ -56,6 +56,7 @@ internal sealed class LaidOutPages
         MainViewModel.ProfilesPageIndex => View.ProfilesPage.FindName("PageRoot"),
         MainViewModel.FansPageIndex => View.FansViewPage.FindName("PageRoot"),
         MainViewModel.ClocksPageIndex => View.ClocksViewPage.FindName("PageRoot"),
+        MainViewModel.TestsPageIndex => View.TestsViewPage.FindName("PageRoot"),
         _ => View.BudgetViewPage.FindName("PageRoot"),
     });
 
@@ -153,6 +154,10 @@ internal sealed class LaidOutPages
             .Where(t => t.Length > 0)
             .ToList();
     }
+
+    /// <summary>What stands in the boxes shown under <paramref name="root"/>, top to bottom: values that can be typed over are no texts.</summary>
+    public static List<string> BoxesUnder(FrameworkElement root) =>
+        Below(root).OfType<TextBox>().Where(box => IsShown(box, root)).Select(box => box.Text).ToList();
 
     /// <summary>The buttons the page shows, by their words, with whether each can be pressed.</summary>
     public List<(string Content, bool Enabled)> ShownButtons()

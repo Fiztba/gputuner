@@ -18,7 +18,12 @@
 //! - While the setup works: a moving (marquee) bar. A task dialog always
 //!   has a button, so this page has one, Close, disabled for as long as it
 //!   shows. The page does not allow cancellation, and every click on it is
-//!   refused, so the dialog cannot be closed while install runs.
+//!   refused, so the dialog cannot be closed while install runs. When the
+//!   steps are done and have nothing to say, the dialog ends itself from
+//!   this page ([`Dialog::finish`]): the button is enabled and clicked
+//!   (`TDM_CLICK_BUTTON`). Before that the setup, while it is the program in
+//!   front, lets another take its place (`AllowSetForegroundWindow` with
+//!   `ASFW_ANY`), so that the app that is opened next comes to the front.
 //! - The end: Close ends it; Copy details puts the details on the
 //!   clipboard and keeps the dialog open; Open GPUTuner, on the one page
 //!   that has it, ends it and tells the steps so ([`Ending::Open`]); the
@@ -68,6 +73,9 @@
 //!   which the clipboard owns once the call succeeds.
 //!   <https://learn.microsoft.com/en-us/windows/win32/dataxchg/using-the-clipboard>
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata>
+//! - `AllowSetForegroundWindow`: it does nothing unless this process may set
+//!   the foreground window itself, and lapses with the person's next input.
+//!   <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow>
 //! - `MessageBoxW`.
 //!   <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxw>
 
@@ -93,8 +101,8 @@ use windows::Win32::UI::Controls::{
     TDN_NAVIGATED, TDN_TIMER, TD_ERROR_ICON, TD_WARNING_ICON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MessageBoxW, SendMessageW, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
-    MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
+    AllowSetForegroundWindow, MessageBoxW, SendMessageW, ASFW_ANY, IDOK, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND,
 };
 
 use crate::codec::Resolved;
@@ -245,6 +253,16 @@ impl Dialog for TaskDialogUi {
         // its words still say that GPUTuner is in the Start menu.
         show_message(page);
         Ending::Closed
+    }
+
+    fn finish(&mut self) {
+        // Without a task dialog nothing is shown while the setup works.
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        lock(&self.shared).finish = true;
+        self.wait_for(|state| state.closed);
+        let _ = thread.join();
     }
 }
 
@@ -546,6 +564,7 @@ fn on_timer(ui: *mut Ui, hwnd: HWND) {
         Nothing,
         Show(Page),
         CloseLast,
+        Finish,
     }
     // SAFETY: `ui` is the live state of run_dialog; the borrow ends at the
     // end of this block, before any message is sent (a message can enter
@@ -568,8 +587,13 @@ fn on_timer(ui: *mut Ui, hwnd: HWND) {
         } else {
             let mut shared = lock(&ui.shared);
             let taken = ui.state.take_next(&mut shared.requests, Shape::of);
+            let finish = shared.finish;
             drop(shared);
-            taken.map_or(Next::Nothing, |(_, page)| Next::Show(page))
+            match taken {
+                Some((_, page)) => Next::Show(page),
+                None if finish && ui.state.finish() => Next::Finish,
+                None => Next::Nothing,
+            }
         }
     };
     let page = match next {
@@ -577,6 +601,14 @@ fn on_timer(ui: *mut Ui, hwnd: HWND) {
         Next::CloseLast => {
             // The last page closes itself; the click is not refused in the
             // preview.
+            send(hwnd, TDM_CLICK_BUTTON.0, CLOSE as usize, 0);
+            return;
+        }
+        Next::Finish => {
+            // SAFETY: a plain call; without the right to do it, it fails
+            // and changes nothing.
+            let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+            send(hwnd, TDM_ENABLE_BUTTON.0, CLOSE as usize, 1);
             send(hwnd, TDM_CLICK_BUTTON.0, CLOSE as usize, 0);
             return;
         }

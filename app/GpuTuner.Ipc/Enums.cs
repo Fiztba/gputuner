@@ -224,5 +224,11 @@ public enum TuningIncidentKind
     /// </summary>
     SetAside,
 
+    /// <summary>
+    /// A test of what was applied failed: it was put back, and its profile is failed and is not
+    /// applied at start again.
+    /// </summary>
+    TestFailed,
+
     Other,
 }

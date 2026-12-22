@@ -57,7 +57,7 @@ fn the_working_page_is_the_tables() {
 
 #[test]
 fn the_end_pages_are_the_tables() {
-    let done = words::done("output".into(), &[], Installed::WithShortcut, false);
+    let done = words::done("output".into(), &[], Installed::WithShortcut, false, false);
     assert_eq!(done.title, "GPUTuner is installed");
     assert_eq!(done.lines, ["It is also in the Start menu."]);
     // With the window: Open GPUTuner, the default, and Close.
@@ -67,7 +67,7 @@ fn the_end_pages_are_the_tables() {
     // A page that reports success has no "More details".
     assert_eq!(done.details, None);
     // Without the window install writes no shortcut.
-    let without = words::done("output".into(), &[], Installed::WithoutWindow, false);
+    let without = words::done("output".into(), &[], Installed::WithoutWindow, false, false);
     assert_eq!(without.title, "GPUTuner is installed");
     assert_eq!(without.lines, ["The service and the command line are installed."]);
     assert_eq!(buttons(&without), ["Close"]);
@@ -87,7 +87,7 @@ fn the_end_pages_are_the_tables() {
 #[test]
 fn details_come_back_on_the_success_pages_only_with_the_option() {
     for installed in [Installed::WithShortcut, Installed::WithoutWindow] {
-        let page = words::done("output".into(), &[], installed.clone(), true);
+        let page = words::done("output".into(), &[], installed.clone(), true, false);
         assert_eq!(page.details.as_deref(), Some("output"), "{installed:?}");
         // Still a success page: no Copy details.
         assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
@@ -109,7 +109,7 @@ fn two_warnings() -> Vec<String> {
 
 #[test]
 fn a_missing_start_menu_entry_without_warnings_has_the_setups_sentence_as_details() {
-    let page = words::done("the whole log".into(), &[], without_shortcut(), false);
+    let page = words::done("the whole log".into(), &[], without_shortcut(), false, false);
     assert_eq!(page.title, "GPUTuner is installed");
     // In place of the Start menu's line, and no warnings line.
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
@@ -118,14 +118,14 @@ fn a_missing_start_menu_entry_without_warnings_has_the_setups_sentence_as_detail
     assert_eq!(page.default_button, OPEN);
     assert!(!page.failure);
     // With --details: the whole log, the line unchanged.
-    let with = words::done("the whole log".into(), &[], without_shortcut(), true);
+    let with = words::done("the whole log".into(), &[], without_shortcut(), true, false);
     assert_eq!(with.lines, page.lines);
     assert_eq!(with.details.as_deref(), Some("the whole log"));
 }
 
 #[test]
 fn a_missing_start_menu_entry_with_warnings_has_them_all_and_one_line() {
-    let page = words::done("the whole log".into(), &two_warnings(), without_shortcut(), false);
+    let page = words::done("the whole log".into(), &two_warnings(), without_shortcut(), false, false);
     // One line: the details hold the setup's sentence, so that they say why
     // whatever the warnings are about, and then every warning.
     assert_eq!(page.lines, ["No Start menu entry could be made. The details say why."]);
@@ -141,11 +141,11 @@ fn a_missing_start_menu_entry_with_warnings_has_them_all_and_one_line() {
 fn a_missing_start_menu_entry_never_has_empty_details() {
     let blank = Installed::WithoutShortcut { missing: String::new() };
     // The setup always has a sentence; were it empty, no empty details.
-    let page = words::done(String::new(), &[], blank.clone(), false);
+    let page = words::done(String::new(), &[], blank.clone(), false, false);
     assert_eq!(page.details, None);
     assert_eq!(buttons(&page), ["Open GPUTuner", "Close"]);
     // --details with an empty log falls back to the sentence.
-    let page = words::done("  \n".into(), &[], without_shortcut(), true);
+    let page = words::done("  \n".into(), &[], without_shortcut(), true, false);
     assert_eq!(page.details.as_deref(), Some("the setup's sentence"));
 }
 
@@ -155,7 +155,7 @@ fn a_success_with_warnings_gains_the_line_and_details_with_copy() {
         (Installed::WithShortcut, "It is also in the Start menu.", true),
         (Installed::WithoutWindow, "The service and the command line are installed.", false),
     ] {
-        let page = words::done("the whole log".into(), &two_warnings(), installed, false);
+        let page = words::done("the whole log".into(), &two_warnings(), installed, false, false);
         assert_eq!(page.title, "GPUTuner is installed");
         assert_eq!(page.lines, [line, "Something did not go as intended. The details say what."]);
         assert_eq!(page.details.as_deref(), Some("first\n  carried on\n\nsecond"), "{line}");
@@ -184,7 +184,7 @@ fn a_success_with_warnings_gains_the_line_and_details_with_copy() {
 
 #[test]
 fn with_the_option_a_success_with_warnings_has_the_whole_log_and_the_line() {
-    let page = words::done("the whole log".into(), &two_warnings(), Installed::WithShortcut, true);
+    let page = words::done("the whole log".into(), &two_warnings(), Installed::WithShortcut, true, false);
     assert_eq!(page.lines.len(), 2);
     assert_eq!(page.lines[1], words::WARNINGS_LINE);
     assert_eq!(page.details.as_deref(), Some("the whole log"));
@@ -196,7 +196,7 @@ fn with_the_option_a_success_with_warnings_has_the_whole_log_and_the_line() {
 #[test]
 fn a_success_without_warnings_has_no_details_and_no_extra_line() {
     for installed in [Installed::WithShortcut, Installed::WithoutWindow] {
-        let page = words::done("the whole log".into(), &[], installed, false);
+        let page = words::done("the whole log".into(), &[], installed, false, false);
         assert_eq!(page.lines.len(), 1);
         assert_eq!(page.details, None);
         assert!(!page.buttons.iter().any(|button| button.id == COPY_DETAILS));
@@ -293,7 +293,7 @@ fn the_removals_pages_are_the_tables() {
         assert_eq!(page.window_title, words::REMOVE_WINDOW_TITLE, "{page:?}");
     }
     assert_eq!(words::REMOVE_WINDOW_TITLE, "Remove GPUTuner");
-    let installed = words::done(String::new(), &[], Installed::WithShortcut, false);
+    let installed = words::done(String::new(), &[], Installed::WithShortcut, false, false);
     assert_eq!(installed.window_title, words::WINDOW_TITLE);
 }
 

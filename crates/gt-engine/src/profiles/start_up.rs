@@ -2,7 +2,8 @@
 //!
 //! A profile marked "apply at start" is applied when the service starts,
 //! once per run of Windows at most, and only when it is `kept`, holds only
-//! values that cannot make the GPU unstable, and the boot guard is clear.
+//! values that cannot make the GPU unstable or passed the stability test on
+//! the graphics driver and firmware of now, and the boot guard is clear.
 //! The apply at start is made at the `tune` level, with one exception.
 //!
 //! A profile that holds a value above its control's factory maximum (a
@@ -174,6 +175,28 @@ impl StartUp {
         *pending = rest;
         released
     }
+}
+
+/// Why the stability test `profile` passed no longer counts on `target`: it
+/// was made on another graphics driver or another firmware, or it cannot be
+/// told whether it was. `None` when it counts. Pure.
+fn test_is_old(profile: &Profile, target: &Target<'_>) -> Option<String> {
+    let test = profile.tests.stability.as_ref()?;
+    let (driver, vbios) = (target.driver_version.as_deref(), target.vbios_version.as_deref());
+    if test.counts_on(driver, vbios) {
+        return None;
+    }
+    let known = |version: Option<&str>| version.unwrap_or("a version that is not known").to_owned();
+    let what = if test.driver_version.as_deref() != driver || driver.is_none() {
+        ("graphics driver", known(test.driver_version.as_deref()), known(driver))
+    } else {
+        ("GPU firmware", known(test.vbios_version.as_deref()), known(vbios))
+    };
+    Some(format!(
+        "it passed the stability test on another {} ({}; now {}). It can be applied by hand; once \
+         it passes the test again it is applied at start again",
+        what.0, what.1, what.2
+    ))
 }
 
 /// A profile as a log line names it.
@@ -598,11 +621,16 @@ impl Tuning {
         };
         let Some(profile) = rules::applied_at_start(&list, &model) else {
             return Some(skipped(&format!(
-                "it is {}, and only a kept profile whose values cannot make the GPU unstable is \
-                 applied at start",
+                "it is {}, and only a kept profile whose values cannot make the GPU unstable, or \
+                 passed the stability test, is applied at start",
                 marked.state
             )));
         };
+        if profile.needs_its_test() {
+            if let Some(why) = test_is_old(profile, &target) {
+                return Some(refused(&why));
+            }
+        }
         let Some(session) = session else {
             return Some(refused(
                 "this run of Windows cannot be told from the last one, because the start time \

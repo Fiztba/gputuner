@@ -1,14 +1,17 @@
 //! `gputuner-load.exe`: opens a GPU, runs the load, and says once a second
 //! how far it is, one JSON line each. See [`gt_load::args::USAGE`].
 
+use std::io::BufRead as _;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gt_load::args::{self, Task, Which};
-use gt_load::device::Device;
+use gt_load::device::{Device, Trouble};
 use gt_load::gpu::{self, Adapter, Gpu};
 use gt_load::plan::Plan;
+use gt_load::run::compare::{self, Compared, Word};
 use gt_load::run::{bytes_per_second, Clock, Outcome, Progress, Run, Totals};
 use serde_json::{json, Value};
 use windows::Win32::System::Power::{
@@ -51,6 +54,14 @@ fn chosen(which: Which) -> Result<Adapter, String> {
         Which::Luid(luid) => gpu::with_luid(luid)
             .map_err(failed)?
             .ok_or_else(|| format!("no GPU has the number {luid:#x}; see --list")),
+        Which::Pci(ids) => {
+            let mut all = gpu::with_ids(&ids).map_err(failed)?;
+            match all.len() {
+                1 => Ok(all.remove(0)),
+                0 => Err("Direct3D has no GPU with these PCI ids".into()),
+                count => Err(format!("this machine has {count} GPUs with the same PCI ids")),
+            }
+        }
         Which::Only => {
             let mut all = gpu::list().map_err(failed)?;
             match all.len() {
@@ -66,6 +77,7 @@ fn chosen(which: Which) -> Result<Adapter, String> {
 fn counts(totals: &Totals) -> Value {
     let gigabytes = |bytes: Option<f64>| bytes.map(|b| (b / 1e7).round() / 100.0);
     json!({
+        "checks": totals.checks(),
         "integers": totals.integers,
         "floats": totals.floats,
         "narrow": totals.narrow,
@@ -78,31 +90,90 @@ fn counts(totals: &Totals) -> Value {
     })
 }
 
-fn run(adapter: &Adapter, plan: &Plan, most_memory: u64) -> u8 {
+/// The word for a trouble: `lost` when the GPU stopped answering, `unusable`
+/// when that says nothing about it.
+fn named(trouble: &Trouble) -> &'static str {
+    match trouble {
+        Trouble::Lost { .. } | Trouble::Silent { .. } => "lost",
+        Trouble::Call { .. } => "unusable",
+    }
+}
+
+/// What comes in on standard input.
+#[derive(Default)]
+struct Told {
+    /// How many lines said "go".
+    go: AtomicU32,
+    /// Raised once it is closed.
+    stop: AtomicBool,
+}
+
+/// Follows standard input to its end, on a thread of its own.
+fn follow_input() -> Arc<Told> {
+    let told = Arc::new(Told::default());
+    let to = Arc::clone(&told);
+    std::thread::spawn(move || {
+        // Any other line is passed over, and one that cannot be read ends it.
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if line.trim() == "go" {
+                to.go.fetch_add(1, Ordering::Release);
+            }
+        }
+        to.stop.store(true, Ordering::Relaxed);
+    });
+    told
+}
+
+/// What the GPU is to do.
+enum Job<'a> {
+    /// The phases of a plan.
+    Plan(&'a Plan),
+    /// Two settings in turn.
+    Compare,
+}
+
+/// Says a word of the comparison.
+fn say_word(word: Word) {
+    let of = compare::ORDER.len();
+    say(&match word {
+        Word::Asks { number, side } => {
+            json!({ "type": "piece", "number": number, "of": of, "side": side })
+        }
+        Word::Measured { number, side, speeds } => json!({
+            "type": "measured",
+            "number": number,
+            "of": of,
+            "side": side,
+            "speeds": speeds,
+        }),
+    });
+}
+
+fn run(adapter: &Adapter, job: Job<'_>, most_memory: u64, told: &Told) -> u8 {
+    let not_opened = |outcome: &str, detail: String| {
+        say(&json!({ "type": "end", "outcome": outcome, "detail": detail }));
+        TROUBLE
+    };
     let mut gpu = match Gpu::open(adapter, most_memory) {
         Ok(gpu) if !gpu.buffers().is_empty() => gpu,
-        Ok(_) => {
-            say(&json!({ "type": "end", "outcome": "trouble", "detail": "Windows grants this program no memory on the GPU" }));
-            return TROUBLE;
-        }
-        Err(trouble) => {
-            say(&json!({ "type": "end", "outcome": "trouble", "detail": trouble.to_string() }));
-            return TROUBLE;
-        }
+        Ok(_) => return not_opened("unusable", "Windows grants no memory on the GPU".into()),
+        Err(trouble) => return not_opened(named(&trouble), trouble.to_string()),
     };
     say(&json!({
         "type": "started",
         "gpu": adapter.name,
         "luid": luid(adapter),
         "memory_bytes": gpu.memory_bytes(),
-        "seconds": plan.seconds,
+        "seconds": match job {
+            Job::Plan(plan) => plan.seconds,
+            Job::Compare => compare::most_seconds(),
+        },
     }));
     // The machine does not go to sleep by itself while this runs; Windows
     // forgets the request when the program ends.
     // SAFETY: a plain call.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
     let clock = Steady(Instant::now());
-    let stop = AtomicBool::new(false);
     let mut tell = |progress: Progress<'_>| {
         say(&json!({
             "type": "progress",
@@ -111,22 +182,55 @@ fn run(adapter: &Adapter, plan: &Plan, most_memory: u64) -> u8 {
             "counts": counts(progress.totals),
         }));
     };
-    let (outcome, totals) = Run::new(&mut gpu, &clock, &mut tell, &stop).go(plan);
+    let run = Run::new(&mut gpu, &clock, &mut tell, &told.stop);
+    let (outcome, totals, compared): (_, _, Option<Compared>) = match job {
+        Job::Plan(plan) => {
+            let (outcome, totals) = run.go(plan);
+            (outcome, totals, None)
+        }
+        Job::Compare => {
+            let (outcome, totals, compared) = run.compare(&told.go, &mut say_word);
+            (outcome, totals, Some(compared))
+        }
+    };
     let (name, detail, code) = match &outcome {
         Outcome::Clean => ("clean", Value::Null, CLEAN),
         Outcome::Stopped => ("stopped", Value::Null, NOT_RUN),
         Outcome::Wrong(wrong) => ("wrong", json!(wrong), WRONG),
-        Outcome::Trouble(trouble) => ("trouble", json!(trouble.to_string()), TROUBLE),
+        Outcome::Trouble(trouble) => (named(trouble), json!(trouble.to_string()), TROUBLE),
     };
-    say(&json!({
+    let covered = match job {
+        Job::Plan(plan) => totals.covers(plan),
+        Job::Compare => compared.as_ref().is_some_and(|c| c.pieces.len() == compare::ORDER.len()),
+    };
+    let mut end = json!({
         "type": "end",
         "outcome": name,
         "detail": detail,
         "at_ms": clock.now_ms(),
-        "every_kind_checked": totals.covers(plan),
+        "every_kind_checked": covered,
         "counts": counts(&totals),
-    }));
+    });
+    if let Some(compared) = compared {
+        end["compared"] = json!(compared);
+    }
+    say(&end);
     code
+}
+
+/// [`run`] on the GPU `which` names.
+fn on(which: Which, job: Job<'_>, most_memory: u64, follows_input: bool) -> u8 {
+    match chosen(which) {
+        Ok(adapter) => {
+            let told = if follows_input { follow_input() } else { Arc::default() };
+            run(&adapter, job, most_memory, &told)
+        }
+        Err(text) => {
+            say(&json!({ "type": "end", "outcome": "unusable", "detail": text }));
+            eprintln!("{text}");
+            NOT_RUN
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -142,6 +246,7 @@ fn main() -> ExitCode {
                     say(&json!({
                         "gpu": adapter.name,
                         "luid": luid(adapter),
+                        "pci": format!("{:04x}:{:04x}", adapter.ids.vendor, adapter.ids.device),
                         "free_memory_bytes": adapter.granted_bytes(),
                     }));
                 }
@@ -152,13 +257,10 @@ fn main() -> ExitCode {
                 NOT_RUN
             }
         },
-        Ok(Task::Run { which, plan, most_memory }) => match chosen(which) {
-            Ok(adapter) => run(&adapter, &plan, most_memory),
-            Err(text) => {
-                eprintln!("{text}");
-                NOT_RUN
-            }
-        },
+        Ok(Task::Run { which, plan, most_memory, until_input_ends }) => {
+            on(which, Job::Plan(&plan), most_memory, until_input_ends)
+        }
+        Ok(Task::Compare { which, most_memory }) => on(which, Job::Compare, most_memory, true),
         Err(text) => {
             eprint!("{text}\n\n{}", args::USAGE);
             NOT_RUN

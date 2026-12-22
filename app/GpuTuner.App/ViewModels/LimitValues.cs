@@ -85,6 +85,17 @@ internal static class LimitValues
         return Fields(values).Any(field => !known.Contains(field.Key));
     }
 
+    /// <summary>The names of the controls <paramref name="values"/> names, as the wire has them.</summary>
+    public static HashSet<string> Keys(TuningValues? values) =>
+        Fields(values).Select(field => field.Key).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// True when <paramref name="values"/> change the core's or the memory's clock: such a profile
+    /// is started with Windows only after a stability test (<c>ControlId::safe_for_start_up</c>).
+    /// </summary>
+    public static bool ChangesClocks(TuningValues? values) =>
+        Keys(values) is var keys && (keys.Contains(LimitKinds.VfCurve.Key) || keys.Contains(LimitKinds.MemClockOffset.Key));
+
     /// <summary>True when no value is named at all.</summary>
     public static bool IsEmpty(TuningValues? values) => Fields(values).Count == 0;
 

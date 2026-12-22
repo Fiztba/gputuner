@@ -117,20 +117,20 @@ public sealed class LimitRangeTests
         Assert.Equal("0.001 A", LimitKinds.MemoryRail.Show(1));
         Assert.Equal("80 °C", LimitKinds.Temp.Show(80000));
         Assert.Equal("n/a", LimitKinds.Power.Show(null));
-        // The memory clock offset in MHz with its sign, as the service and the command line show it.
+        // What the memory clock is changed by, in MHz with its sign; no change has one too.
         Assert.Equal("+150 MHz", LimitKinds.MemClockOffset.Show(150000));
         Assert.Equal("-200 MHz", LimitKinds.MemClockOffset.Show(-200000));
-        Assert.Equal("0 MHz", LimitKinds.MemClockOffset.Show(0));
+        Assert.Equal("+0 MHz", LimitKinds.MemClockOffset.Show(0));
         Assert.Equal("+6000 MHz", LimitKinds.MemClockOffset.Show(6000000));
         Assert.Equal("-2000 MHz", LimitKinds.MemClockOffset.Show(-2000000));
         Assert.Equal("+1 MHz", LimitKinds.MemClockOffset.Show(1000));
         Assert.Equal("+150.5 MHz", LimitKinds.MemClockOffset.Show(150500));
         Assert.Equal("n/a", LimitKinds.MemClockOffset.Show(null));
 
-        // The names are the command line's.
+        // The names are the command line's; the memory clock's is other tuning programs' (the owner, 2026-12-21).
         Assert.Equal(
             ["Power limit", "Core rail current limit", "Input current limit", "Memory rail current limit", "Platform power budget",
-             "Memory clock offset"],
+             "Memory clock"],
             LimitKinds.Rows.Select(kind => kind.Heading));
         Assert.Equal("mem_clock_offset_khz", LimitKinds.MemClockOffset.Key);
         Assert.Equal(LimitKinds.MemClockOffset, LimitKinds.Row(ControlId.MemClockOffset));

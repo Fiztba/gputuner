@@ -271,8 +271,16 @@ fn with_copy(mut page: Page, copy: bool) -> Page {
 /// stands for the warnings too. With `show_details` (the option
 /// `--details`) the details are the whole `log`. With the window the page
 /// offers Open GPUTuner (the default) beside Close; without it the line
-/// says what is installed, and Close is the only button.
-pub fn done(log: String, warnings: &[String], installed: Installed, show_details: bool) -> Page {
+/// says what is installed, and Close is the only button. With `reopens` (the
+/// app was open before, and the setup opens it again once this page is
+/// closed) there is nothing to offer, and Close is the only button too.
+pub fn done(
+    log: String,
+    warnings: &[String],
+    installed: Installed,
+    show_details: bool,
+    reopens: bool,
+) -> Page {
     let warned = !warnings.is_empty();
     let (line, window, missing) = match installed {
         Installed::WithoutWindow => {
@@ -298,7 +306,7 @@ pub fn done(log: String, warnings: &[String], installed: Installed, show_details
     };
     let details = success_details(log, reasons, show_details);
     let mut page = end("GPUTuner is installed", &lines, details, false);
-    if window {
+    if window && !reopens {
         page.buttons = vec![button(OPEN, "Open GPUTuner"), button(CLOSE, "Close")];
         page.default_button = OPEN;
     }
@@ -572,9 +580,9 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         question(version, false, details.clone()),
         question(version, true, details),
         working(),
-        done(output.clone(), &[], Installed::WithShortcut, false),
-        done(output.clone(), &[], Installed::WithShortcut, true),
-        done(warned_install.clone(), &install_warnings, Installed::WithShortcut, false),
+        done(output.clone(), &[], Installed::WithShortcut, false, false),
+        done(output.clone(), &[], Installed::WithShortcut, true, false),
+        done(warned_install.clone(), &install_warnings, Installed::WithShortcut, false, false),
         // The shortcut missing: install said why; install said nothing; and
         // install gave other warnings too.
         done(
@@ -582,15 +590,16 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
             &warnings::warnings(&no_shortcut_install),
             without_shortcut(),
             false,
+            false,
         ),
-        done(output.clone(), &[], without_shortcut(), false),
-        done(warned_install.clone(), &install_warnings, without_shortcut(), false),
+        done(output.clone(), &[], without_shortcut(), false, false),
+        done(warned_install.clone(), &install_warnings, without_shortcut(), false, false),
         not_opened(reason.to_owned(), &[], None),
         not_opened(reason.to_owned(), &[], Some(&output)),
         not_opened(reason.to_owned(), &install_warnings, None),
-        done(output.clone(), &[], Installed::WithoutWindow, false),
-        done(output.clone(), &[], Installed::WithoutWindow, true),
-        done(warned_install, &install_warnings, Installed::WithoutWindow, false),
+        done(output.clone(), &[], Installed::WithoutWindow, false, false),
+        done(output.clone(), &[], Installed::WithoutWindow, true, false),
+        done(warned_install, &install_warnings, Installed::WithoutWindow, false, false),
         failed(output),
         no_rights(),
         already_running(),

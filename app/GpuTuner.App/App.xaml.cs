@@ -36,8 +36,33 @@ public partial class App : Application
         var main = new MainWindow();
         MainWindow = main;
         Themes.Theme.Follow(main);
-        ShutdownMode = ShutdownMode.OnMainWindowClose;
+        // Not ShutdownMode.OnMainWindowClose: closing the window ends the program through End.
+        main.Closed += (_, _) => End();
         main.Show();
+    }
+
+    private bool _ending;
+
+    /// <summary>
+    /// Ends the program, in every case. The libraries of this program lie in its one file and
+    /// are read from there when they are first used. In a window whose file an update has
+    /// replaced they cannot be read any more, and WPF needs one of them to shut down: without
+    /// this its error would be caught as any other, and the program would go on without a
+    /// window (seen 2026-12-21). There is nothing left to do in it, so the process then ends
+    /// without WPF.
+    /// </summary>
+    public void End()
+    {
+        _ending = true;
+        try
+        {
+            Shutdown();
+        }
+        // Deliberately broad: whatever keeps WPF from shutting down, the program ends.
+        catch (Exception)
+        {
+            Environment.Exit(0);
+        }
     }
 
     /// <summary>
@@ -48,6 +73,8 @@ public partial class App : Application
     private void OnUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
+        // While the program ends there is no window to say it in, and nothing goes on.
+        if (_ending) Environment.Exit(0);
         try
         {
             if (MainWindow?.DataContext is ViewModels.MainViewModel window)

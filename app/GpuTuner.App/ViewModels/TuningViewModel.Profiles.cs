@@ -185,7 +185,13 @@ public sealed partial class TuningViewModel
         }
 
         var controls = Controls(load);
-        for (var i = 0; i < listed.Count; i++) Profiles[i].Show(listed[i], controls);
+        var versions = TestVersions?.Invoke();
+        for (var i = 0; i < listed.Count; i++)
+        {
+            Profiles[i].Show(listed[i], controls);
+            Profiles[i].TestNote = TestsViewModel.NoteFor(listed[i], versions);
+        }
+
         HasRaisedProfile = listed.Any(profile => Raised(profile, load) is not null);
 
         var (note, caution) = DescribeProfiles(shown, listed.Count > 0);
