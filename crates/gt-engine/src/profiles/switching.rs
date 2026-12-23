@@ -175,7 +175,7 @@ impl Tuning {
         ceiling_now: CeilingNow<'_>,
     ) -> Option<Vec<String>> {
         let _op = self.try_begin()?;
-        if self.validation.under_way() || self.budget.under_way() {
+        if self.validation.under_way() || self.search.under_way() || self.budget.under_way() {
             return None;
         }
         let gpu = target.id.clone();

@@ -70,7 +70,7 @@ fn measured() -> Measured {
 }
 
 fn said(end: LoadEnd) -> LoadSaid {
-    LoadSaid { end, detail: None, every_kind_checked: true, checks: 4_000, measured: Some(measured()) }
+    LoadSaid { end, detail: None, every_kind_checked: true, checks: 4_000, measured: Some(measured()), memory_bytes_per_s: None }
 }
 
 impl Rig {
@@ -294,8 +294,11 @@ fn whatever_ends_it_in_between_the_tune_is_in_force_again() {
         ("stopped", |rig, test| rig.end(test, LoadEnd::Stopped).detail),
         ("unusable", |rig, test| rig.end(test, LoadEnd::Unusable).detail),
         ("silent", |rig, _| {
-            rig.seconds.fetch_add(10, Ordering::SeqCst);
-            rig.engine.test_tick().join(" ")
+            let second = |_| {
+                rig.seconds.fetch_add(1, Ordering::SeqCst);
+                rig.engine.test_tick().join(" ")
+            };
+            (0..10).map(second).last().unwrap()
         }),
         ("cancelled", |rig, test| {
             rig.engine.cancel_test("me").unwrap();

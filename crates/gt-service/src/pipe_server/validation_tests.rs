@@ -164,8 +164,10 @@ fn the_watch_ends_a_test_nobody_reports_on() {
     let begun = client.ok::<m::StartTest>(start(&rig));
     let (engine, slot) = (rig.server.ctx.slot.get().unwrap(), &rig.server.ctx.slot);
     let (_send, samples) = std::sync::mpsc::channel();
-    seconds.store(9, Ordering::SeqCst);
-    feed_test(&engine, slot, &samples);
+    for second in 1..=9 {
+        seconds.store(second, Ordering::SeqCst);
+        feed_test(&engine, slot, &samples);
+    }
     assert!(engine.test_under_way());
     seconds.store(10, Ordering::SeqCst);
     feed_test(&engine, slot, &samples);

@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gt_core::idle::REST_AFTER_UNUSED_SECONDS;
+use gt_core::idle::{IN_USE_BY_DRIVER_PERCENT, REST_AFTER_UNUSED_SECONDS};
 use gt_core::KeepsAwake::{self, Applied, Budget, Calibration, Override, StartUpApply};
 
 use super::gate::{Verdict, AWAKE, QUIET_MS};

@@ -1,0 +1,9 @@
+{
+  "id": 96,
+  "method": "get_frames",
+  "params": {
+    "pid": 10244,
+    "series": 2,
+    "after": 1530
+  }
+}

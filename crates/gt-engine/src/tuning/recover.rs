@@ -10,6 +10,8 @@
 //! - the applied values are gone: the entry is closed as lost, and a profile
 //!   that was on trial with them has `failed`;
 //! - they are still there: they are put back, and the profile is `suspect`;
+//! - some of them are still there and others are not: those that are, are
+//!   put back, and the profile is `suspect`;
 //! - something else is there: nothing is written and the entry is closed;
 //! - the GPU cannot be looked at (it was not found, or the backend that
 //!   serves it cannot read the control): nothing is written, the entry is
@@ -74,8 +76,11 @@ enum Found {
     /// A control the entry names could not be read at all. The text says
     /// which, and why.
     Unreadable(String),
-    /// Anything else: a value that is neither, or a mix. The text says what
-    /// was found.
+    /// These are still in place, and others are not. The text says what was
+    /// found of the others.
+    Partly(Vec<ControlId>, String),
+    /// Anything else: nothing is in place, and a value is neither what was
+    /// applied nor what was there before. The text says what was found.
     Other(String),
 }
 
@@ -83,23 +88,23 @@ enum Found {
 /// still in place, gone (under the driver's control, as a restart leaves
 /// them, or at what the entry records from before), or something else.
 /// Reads the fans only.
-fn classify_fans(target: &Target<'_>, applied: FanSetting, before: Option<FanSetting>) -> FanFound {
+fn classify_fans(target: &Target<'_>, applied: FanSetting, before: Option<FanSetting>) -> OneFound {
     let label = ControlId::Fans.label();
     let reading = match target.backend.read_fans(target.id) {
         Ok(reading) => reading,
-        Err(error) => return FanFound::Unreadable(format!("{label} could not be read ({error})")),
+        Err(error) => return OneFound::Unreadable(format!("{label} could not be read ({error})")),
     };
     if let InPlace::Yes(_) = fans_in_place(&applied, &reading) {
-        return FanFound::Still;
+        return OneFound::Still;
     }
     match fans_present(&reading) {
-        Present::Unread(why) => FanFound::Unreadable(format!("{label} could not be read ({why})")),
+        Present::Unread(why) => OneFound::Unreadable(format!("{label} could not be read ({why})")),
         Present::One(now) if now == FanSetting::Automatic || Some(now) == before => {
-            FanFound::Gone(format!("{label} reads {}", now.text()))
+            OneFound::Gone(format!("{label} reads {}", now.text()))
         }
         now => {
             let before = before.map_or_else(|| "not recorded".to_owned(), |b| b.text());
-            FanFound::Other(format!(
+            OneFound::Other(format!(
                 "{label} reads {}, which is neither what was applied ({}) nor what was there \
                  before ({before})",
                 now.text(),
@@ -115,20 +120,20 @@ fn classify_fans(target: &Target<'_>, applied: FanSetting, before: Option<FanSet
 /// gone (every offset 0, the curve a restart of the driver leaves, or the
 /// offsets the entry records from before), or something else. Reads the
 /// curve only.
-fn classify_curve(target: &Target<'_>, applied: VfSetting, before: Option<VfSetting>) -> FanFound {
+fn classify_curve(target: &Target<'_>, applied: VfSetting, before: Option<VfSetting>) -> OneFound {
     let label = ControlId::VfCurve.label();
     let now = match curve_in_force(target) {
         Ok(now) => now,
-        Err(why) => return FanFound::Unreadable(format!("{label} could not be read ({why})")),
+        Err(why) => return OneFound::Unreadable(format!("{label} could not be read ({why})")),
     };
     if Some(now) == applied.offsets() {
-        return FanFound::Still;
+        return OneFound::Still;
     }
     if now.is_own() || Some(now) == before.and_then(|before| before.offsets()) {
-        return FanFound::Gone(format!("{label} reads {}", now.text()));
+        return OneFound::Gone(format!("{label} reads {}", now.text()));
     }
     let before = before.map_or_else(|| "not recorded".to_owned(), |b| b.text());
-    FanFound::Other(format!(
+    OneFound::Other(format!(
         "{label} reads {}, which is neither what was applied ({}) nor what was there before \
          ({before})",
         now.text(),
@@ -136,9 +141,9 @@ fn classify_curve(target: &Target<'_>, applied: VfSetting, before: Option<VfSett
     ))
 }
 
-/// Where the fans, or the V/F curve, stand at start ([`classify_fans`],
-/// [`classify_curve`]).
-enum FanFound {
+/// Where one control stands at start ([`classify_number`],
+/// [`classify_fans`], [`classify_curve`]).
+enum OneFound {
     Still,
     Gone(String),
     Unreadable(String),
@@ -147,60 +152,82 @@ enum FanFound {
 
 /// Sorts what `read` (and, for the fans, a read of the fans) holds into the
 /// cases of "After a crash". Reads only.
+///
+/// A control that was applied at the value it had before, or at its
+/// default, reads the same whether the apply is still there or not. It
+/// says nothing beside others that do.
 fn classify(target: &Target<'_>, read: &Partial<Vec<ControlReading>>, entry: &JournalEntry) -> Found {
-    let (mut still, mut gone) = (Vec::new(), Vec::new());
+    let (mut still, mut either) = (Vec::new(), 0);
+    let (mut gone, mut other) = (Vec::new(), Vec::new());
     for (id, applied) in named(&entry.applied) {
-        let applied = match applied {
-            ControlValue::Number(applied) => applied,
+        let (found, same) = match applied {
+            ControlValue::Number(applied) => {
+                let default = read.value.iter().find(|r| r.id == id).and_then(|r| r.default);
+                let before = entry.before.value(id);
+                let found = classify_number(read, id, applied, before, default);
+                (found, [before, default].contains(&Some(applied)))
+            }
             ControlValue::Fans(applied) => {
-                match classify_fans(target, applied, entry.before.fans) {
-                    FanFound::Still => still.push(id),
-                    FanFound::Gone(text) => gone.push(text),
-                    FanFound::Unreadable(text) => return Found::Unreadable(text),
-                    FanFound::Other(text) => return Found::Other(text),
-                }
-                continue;
+                let found = classify_fans(target, applied, entry.before.fans);
+                (found, applied == FanSetting::Automatic || Some(applied) == entry.before.fans)
             }
             ControlValue::Curve(applied) => {
-                match classify_curve(target, applied, entry.before.vf_curve) {
-                    FanFound::Still => still.push(id),
-                    FanFound::Gone(text) => gone.push(text),
-                    FanFound::Unreadable(text) => return Found::Unreadable(text),
-                    FanFound::Other(text) => return Found::Other(text),
-                }
-                continue;
+                let found = classify_curve(target, applied, entry.before.vf_curve);
+                let offsets = applied.offsets();
+                let before = entry.before.vf_curve.and_then(|before| before.offsets());
+                let same = offsets.is_some_and(|offsets| offsets.is_own() || Some(offsets) == before);
+                (found, same)
             }
         };
-        let label = id.label();
-        let now = match current_of(read, id) {
-            Ok(now) => now,
-            Err(why) => return Found::Unreadable(format!("{label} could not be read ({why})")),
-        };
-        let default = read.value.iter().find(|r| r.id == id).and_then(|r| r.default);
-        let before = entry.before.value(id);
-        if now == applied {
-            still.push(id);
-        } else if Some(now) == before || Some(now) == default {
-            gone.push(format!("{label} reads {}", show(id, now)));
-        } else {
-            let before = before.map_or_else(|| "not recorded".to_owned(), |b| show(id, b));
-            return Found::Other(format!(
-                "{label} reads {}, which is neither what was applied ({}) nor what was there \
-                 before ({before})",
-                show(id, now),
-                show(id, applied)
-            ));
+        match found {
+            OneFound::Still if same => either += 1,
+            OneFound::Still => still.push(id),
+            OneFound::Gone(text) => gone.push(text),
+            OneFound::Unreadable(text) => return Found::Unreadable(text),
+            OneFound::Other(text) => other.push(text),
         }
     }
-    match (still.is_empty(), gone.is_empty()) {
-        (false, true) => Found::StillThere,
-        (true, false) => Found::Gone(gone.join(", ")),
-        (true, true) => Found::Other("the entry names no control".to_owned()),
-        (false, false) => Found::Other(format!(
-            "some values are still applied and others are not ({})",
-            gone.join(", ")
-        )),
+    let others = || other.join(", ");
+    match (still.is_empty(), gone.is_empty(), other.is_empty()) {
+        (true, true, true) if either == 0 => Found::Other("the entry names no control".to_owned()),
+        (_, true, true) => Found::StillThere,
+        (true, false, true) => Found::Gone(gone.join(", ")),
+        (true, _, false) => Found::Other(others()),
+        (false, _, true) => Found::Partly(
+            still,
+            format!("some values are still applied and others are not ({})", gone.join(", ")),
+        ),
+        (false, _, false) => Found::Partly(still, others()),
     }
+}
+
+/// Where a control with a number stands against an entry that applied
+/// `applied` to it. Pure.
+fn classify_number(
+    read: &Partial<Vec<ControlReading>>,
+    id: ControlId,
+    applied: i64,
+    before: Option<i64>,
+    default: Option<i64>,
+) -> OneFound {
+    let label = id.label();
+    let now = match current_of(read, id) {
+        Ok(now) => now,
+        Err(why) => return OneFound::Unreadable(format!("{label} could not be read ({why})")),
+    };
+    if now == applied {
+        return OneFound::Still;
+    }
+    if [before, default].contains(&Some(now)) {
+        return OneFound::Gone(format!("{label} reads {}", show(id, now)));
+    }
+    let before = before.map_or_else(|| "not recorded".to_owned(), |b| show(id, b));
+    OneFound::Other(format!(
+        "{label} reads {}, which is neither what was applied ({}) nor what was there before \
+         ({before})",
+        show(id, now),
+        show(id, applied)
+    ))
 }
 
 /// The values of a set as text, every control named with its value in its
@@ -233,6 +260,14 @@ pub(crate) fn plain(values: &TuningValues) -> String {
         [(id, value)] => value.show(id),
         _ => describe(values),
     }
+}
+
+/// What a put-back that failed leaves applied, as the end of a sentence:
+/// `the power limit of 150.0 W stays applied and a revert can be tried
+/// again`.
+pub(super) fn stays_after(left: &TuningValues) -> String {
+    let stays = if named(left).len() > 1 { "stay" } else { "stays" };
+    format!("{} {stays} applied and a revert can be tried again", describe(left))
 }
 
 /// The words that differ between a sentence about one value and a sentence
@@ -407,6 +442,12 @@ impl Tuning {
                 Some(raised) => {
                     lines.extend(self.aside_at_start(home, entry, raised, &detail, change));
                 }
+                // What a search left is no news of its own: the search says
+                // what happened.
+                None if self.search.left_applied(gpu) && kind != IncidentKind::PutBackFailed => {
+                    self.record(home, change);
+                    self.publish(home, gpu);
+                }
                 None => {
                     self.incident(home, gpu, kind, detail, change);
                 }
@@ -476,6 +517,49 @@ impl Tuning {
                     target_kept(&found, fault, recorded)
                 }
             },
+            Found::Partly(still, why) => {
+                self.profile_at_start(home, entry, ProfileEvent::StillThereAtStart, LEFT_UNWATCHED);
+                let lost: Vec<ControlId> =
+                    entry.applied.controls().into_iter().filter(|id| !still.contains(id)).collect();
+                // Where the power limit is not in place, the controller's
+                // target is put right by itself, as for one that is gone.
+                let written = if still.contains(&ControlId::PowerLimit) {
+                    String::new()
+                } else {
+                    match target_back(target, entry) {
+                        Ok(written) if written == NOTHING_WRITTEN => String::new(),
+                        Ok(written) => format!("; {written}"),
+                        Err((fault, recorded)) => {
+                            let found = format!("could not be accounted for at start: {why}");
+                            return target_kept(&found, fault, recorded);
+                        }
+                    }
+                };
+                let rest = settled_out(entry, &lost);
+                let Agreeing { was, .. } = agreeing_with(&rest.applied);
+                let left = describe(&rest.applied);
+                let before = plain(&handed_back(&rest.before));
+                let start = format!("{what}, applied earlier, could not all be accounted for at start: {why}");
+                match put_back(target, &rest.before, rest.platform_target_before_mw) {
+                    PutBack::NotNeeded | PutBack::Done => close(
+                        IncidentKind::RevertedAtStart,
+                        format!("{start}; {left} {was} put back to {before}{written}"),
+                    ),
+                    PutBack::Failed { failure, settled } => {
+                        let mut kept = settled_out(&rest, &settled);
+                        kept.phase = Phase::Applied;
+                        self.settle(gpu);
+                        let detail = format!(
+                            "{start}; {left} could not be put back to {before}: {}; {}{written}",
+                            failure.naming_the_control(),
+                            stays_after(&kept.applied)
+                        );
+                        finish(IncidentKind::PutBackFailed, detail, &|journal: &mut Journal| {
+                            journal.set_entry(kept.clone());
+                        })
+                    }
+                }
+            }
             Found::Gone(reads) => {
                 self.profile_at_start(home, entry, ProfileEvent::LostAtStart, LOST_ON_TRIAL);
                 match target_back(target, entry) {

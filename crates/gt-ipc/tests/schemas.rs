@@ -332,7 +332,20 @@ fn check_vf_curve_examples(seen: &mut BTreeSet<String>) {
     }
 }
 
-/// The rules a power reading obeys whatever machine it comes from.
+/// The frame times: an answer continues where the one before ended.
+fn check_frames(seen: &mut BTreeSet<String>) {
+    use gt_ipc::methods as m;
+
+    let answer = check_method::<m::GetFrames>(seen);
+    let asked: m::GetFramesParams =
+        serde_json::from_value(load("get_frames.request.json")["params"].clone()).unwrap();
+    assert_eq!(answer.series, asked.series);
+    assert_eq!(answer.next, asked.after + answer.frames_us.len() as u64);
+    // The first question names the program and nothing else.
+    let first: m::GetFramesParams = serde_json::from_str(r#"{"pid": 8}"#).unwrap();
+    assert_eq!(first, m::GetFramesParams { pid: 8, series: 0, after: 0 });
+}
+
 /// The six methods of the tests of a tune.
 fn check_validation_methods(seen: &mut BTreeSet<String>) {
     use gt_core::validation::{LoadEnd, TestOutcome};
@@ -360,10 +373,94 @@ fn check_validation_methods(seen: &mut BTreeSet<String>) {
     assert!(check_method::<m::CancelTest>(seen).state.run.is_some_and(|run| run.stopping));
 }
 
+/// The five methods of the auto-tuner's search.
+fn check_search_methods(seen: &mut BTreeSet<String>) {
+    use gt_core::search::{LoadWork, SearchStage, SearchState, SearchStep};
+    use gt_core::validation::TestKind;
+    use gt_ipc::methods as m;
+
+    let shown = check_method::<m::GetSearch>(seen).state;
+    let run = shown.run.clone().expect("a search is under way");
+    assert_eq!((run.stage, run.held_khz), (SearchStage::Climbing, Some(30_000)));
+    let begun = check_method::<m::StartSearch>(seen);
+    let first = begun.state.run.expect("it has begun");
+    assert_eq!((begun.id, first.stage, first.offset_khz), (first.id, SearchStage::Settling, 0));
+    assert!(begun.pci.is_some());
+    // An older or simpler client does not name `resume`.
+    let asked: m::StartSearchParams =
+        serde_json::from_str(r#"{"gpu":"g","goal":"faster","load_version":"1"}"#).unwrap();
+    assert!(!asked.resume);
+    let next = check_method::<m::NextSearchStep>(seen);
+    assert_eq!(next.state, shown);
+    let SearchStep::Test { id, kind, work, .. } = next.step else { panic!("a test") };
+    assert_eq!((id != run.id, kind, work), (true, TestKind::Check, LoadWork::Hard));
+    assert!(check_method::<m::CancelSearch>(seen).state.run.is_some_and(|run| run.stopping));
+    assert_eq!(check_method::<m::DiscardSearch>(seen).state, SearchState::default());
+}
+
+/// A search that was cut short, one that found something, and the event.
+fn check_search_examples(seen: &mut BTreeSet<String>) {
+    use gt_core::search::{SearchFault, SearchGoal, SearchOutcome, SearchStage, SearchStep};
+    use gt_ipc::methods as m;
+
+    let name = "get_search_left.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let state = round_trip::<m::GetSearchResult>(name, &response.outcome.expect("a state")).state;
+    assert!(state.run.is_none() && state.left.is_some_and(|left| left.offset_khz > 0));
+    seen.insert(name.to_owned());
+
+    // One for less power: what it found, and what failed, with the limits.
+    let name = "get_search_quieter.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let state = round_trip::<m::GetSearchResult>(name, &response.outcome.expect("a state")).state;
+    let last = state.last.expect("it has ended");
+    assert_eq!((last.goal, last.outcome), (SearchGoal::Quieter, SearchOutcome::Found));
+    assert!(last.limit_uv.is_some() && last.power_limit_mw > last.failures[1].power_limit_mw);
+    seen.insert(name.to_owned());
+
+    let name = "search_fitting.event.json";
+    let event: Event = round_trip(name, &load(name));
+    let run = round_trip::<m::SearchEvent>(name, &event.data).state.run.expect("it goes on");
+    assert_eq!((run.goal, run.stage), (SearchGoal::Quieter, SearchStage::Fitting));
+    assert!(run.limit_uv.is_some() && run.power_limit_mw.is_some());
+    seen.insert(name.to_owned());
+
+    // One for the memory clock: how much faster the memory got on the way.
+    let name = "search_memory.event.json";
+    let event: Event = round_trip(name, &load(name));
+    let run = round_trip::<m::SearchEvent>(name, &event.data).state.run.expect("it goes on");
+    assert_eq!((run.goal, run.stage), (SearchGoal::Memory, SearchStage::Climbing));
+    assert!(run.held_khz < Some(run.offset_khz) && run.memory_gain_hundredths > Some(0));
+    seen.insert(name.to_owned());
+
+    let name = "next_search_step_done.response.json";
+    let response: Response = round_trip(name, &load(name));
+    let last = round_trip::<m::NextSearchStepResult>(name, &response.outcome.expect("a step"));
+    let SearchStep::Done { result } = last.step else { panic!("it has ended") };
+    assert_eq!((result.outcome, result.failures[0].fault), (SearchOutcome::Found, SearchFault::Reset));
+    assert!(result.profile.is_some() && result.offset_khz < Some(result.failures[0].offset_khz));
+    assert_eq!(last.state.last, Some(result));
+    seen.insert(name.to_owned());
+
+    let name = "search.event.json";
+    let event: Event = round_trip(name, &load(name));
+    assert_eq!(event.event, m::SEARCH_EVENT);
+    let run = round_trip::<m::SearchEvent>(name, &event.data).state.run.expect("it goes on");
+    assert_eq!((run.stage, run.offset_khz), (SearchStage::Recovering, 0));
+    seen.insert(name.to_owned());
+}
+
 /// The end of a comparison, their event, and a profile with a result.
 fn check_validation_examples(seen: &mut BTreeSet<String>) {
     use gt_core::validation::TestOutcome;
     use gt_ipc::methods as m;
+
+    // The end of a step of a search for the memory clock.
+    let name = "end_test_memory.request.json";
+    let request: Request = round_trip(name, &load(name));
+    let asked = round_trip::<m::EndTestParams>(name, &request.params);
+    assert!(asked.memory_bytes_per_s.is_some() && asked.measured.is_none());
+    seen.insert(name.to_owned());
 
     // A comparison: what the client hands on, and what the service makes of it.
     let name = "end_test_comparison.request.json";
@@ -397,6 +494,7 @@ fn check_validation_examples(seen: &mut BTreeSet<String>) {
     seen.insert(name.to_owned());
 }
 
+/// The rules a power reading obeys whatever machine it comes from.
 fn check_power_reading(power: &PowerReading) {
     // The limit in force and its source come together, and the source holds
     // the value it is said to come from.
@@ -694,7 +792,9 @@ fn every_schema_file_round_trips_through_its_type() {
         assert_eq!(m.total_mw, Some(m.cpu_mw.unwrap() + m.gpus_mw.unwrap() + m.reserve_mw));
         assert_eq!(Some(m.limit_mw), state.limit_in_use_mw);
     }
+    check_frames(&mut seen);
     check_validation_methods(&mut seen);
+    check_search_methods(&mut seen);
     // One check per method, so a new method cannot go without examples.
     assert_eq!(seen.len(), Method::ALL.len() * 2);
     seen.extend(limits_examples);
@@ -926,6 +1026,7 @@ fn every_schema_file_round_trips_through_its_type() {
     check_fans_examples(&mut seen);
     check_vf_curve_examples(&mut seen);
     check_validation_examples(&mut seen);
+    check_search_examples(&mut seen);
 
     // A file nobody checks would be an untested example.
     let on_disk: BTreeSet<String> = std::fs::read_dir(schemas_dir())
@@ -970,7 +1071,12 @@ fn access_levels_follow_the_contract() {
             | Method::ReportTest
             | Method::SwitchTest
             | Method::EndTest
-            | Method::CancelTest => Access::Tune,
+            | Method::CancelTest
+            // A search applies the values it tries.
+            | Method::StartSearch
+            | Method::NextSearchStep
+            | Method::CancelSearch
+            | Method::DiscardSearch => Access::Tune,
             // The first step towards a change beyond factory limits.
             Method::PutFirmwareImage
             | Method::ReadFirmwareImage

@@ -81,7 +81,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
 | `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 10 (since 2026-12-06; the runtime is inside the window, "The setup program") | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
 | `gputuner-load.exe` (since 2026-12-21) | Rust | The load a test of a tune runs on the GPU, with answers that are known ("Milestone 3: validation"). The command line starts it from its own folder and stops it; it runs in the user's session with the user's rights, changes no setting and does not know the service. Every build holds it. |
-| overlay hook (later) | Rust | Native code drawn inside games. Reads draw data the service publishes. |
+| `gputuner-overlay.exe` (since 2026-12-22) | Rust | Shows the frame rate and the GPU's readings over a game, in a window of its own ("Milestone 5: the overlay"). Runs in the user's session with the user's rights; a pipe client that only reads. The window starts it, and Windows does at sign-in while it is switched on. Every build holds it. |
 
 The service is small and native because it runs during games: no runtime to load,
 no garbage-collection pauses, a few MB of memory.
@@ -106,6 +106,7 @@ crates/
   gt-service/              gputuner-service.exe
   gt-cli/                  gputuner.exe
   gt-load/                 gputuner-load.exe: the shaders, their known answers and the run.
+  gt-overlay/              gputuner-overlay.exe: the layouts, their drawing, the window over a game.
 app/
   GpuTuner.Ipc/            C# protocol types and pipe client.
   GpuTuner.App/            C# WPF window.
@@ -121,10 +122,10 @@ are labelled as unverified.
 
 | What | Where | Who can touch it |
 |---|---|---|
-| Machine state: the baselines, the machine settings, the service log, the profiles and the record of the start-up apply, the tuning journal, the override's journals, proofs and firmware images, the CPU cap's journal, the budget's numbers, the record of confirmed writes | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
+| Machine state: the baselines, the machine settings, the service log, the profiles and the record of the start-up apply, the tuning journal, the override's journals, proofs and firmware images, the CPU cap's journal, the budget's numbers, the record of confirmed writes, the records of tests and of the auto-tuner's search | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
 | Installed programs: the service, the command line and, since 2026-11-28, the window (`gputuner-window.exe`, one file) | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe` and `gputuner-window.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
 | The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
-| The window's per-user settings (warning acknowledged, layout) | `%LocalAppData%\GPUTuner2\` | That user |
+| The window's per-user settings (warning acknowledged, layout), and the overlay's (`overlay.json`, `overlay-state.json`) | `%LocalAppData%\GPUTuner2\` | That user |
 
 The folder name is one constant in `gt-platform` and one in `GpuTuner.Ipc`. Machine
 settings (the adapter rating) are `settings.json` in the data folder, written only by the
@@ -264,7 +265,7 @@ raises its own rights.
 
 | What | Value |
 |---|---|
-| Installed programs | `gputuner-service.exe`, `gputuner.exe`, since 2026-12-06 `gputuner-remove.exe`, and, since 2026-11-28, `gputuner-window.exe` (since 2026-12-06 with its five libraries) in the program folder |
+| Installed programs | `gputuner-service.exe`, `gputuner.exe`, since 2026-12-06 `gputuner-remove.exe`, since 2026-12-21 `gputuner-load.exe`, since 2026-12-22 `gputuner-overlay.exe`, and, since 2026-11-28, `gputuner-window.exe` (since 2026-12-06 with its five libraries) in the program folder |
 | Registration | Service `GPUTuner2Service`, display name "GPUTuner Service" |
 | Service log | `service.log` in the data folder |
 
@@ -2939,6 +2940,10 @@ System-level additions (battery and adapter telemetry), also read-only toward ha
   `configure`), `service_not_elevated` (the service itself lacks administrator rights; see
   Data locations).
 
+- `get_frames` (since 2026-12-22) returns the frame times of one program of the client's
+  own Windows session since the client's last question ("Milestone 5: the overlay").
+- The auto-tuner's five methods and its event are under "Milestone 6: the auto-tuner".
+
 Access levels. The service decides from the client's token and never trusts the client:
 
 | Level | Who | Methods |
@@ -3101,7 +3106,11 @@ sampler, for each GPU by itself:
 | `resting` | on, no display attached, unused for ten seconds and not watched (below) | The same: it is left alone, **so that Windows can switch it off**. Its sample says so and has no readings |
 | `awake` | on, and in use, or with a display attached, or watched | Sampled, watched and held as today |
 
-- *In use:* any of its engines at 1 % or more by Windows' counters in the last second.
+- *In use:* any of its engines at 1 % or more by Windows' counters in the last second, or 10 % or
+  more by the driver's own reading in the sample before. The driver is asked too because after a
+  reset of the driver Windows' counters read 0 for a GPU at full load, until Windows is restarted
+  (seen on hardware); it was then left alone in the middle of its work. A GPU that already rests is
+  asked nothing, so with such counters it is read again only once Windows shows something new on it.
 - *Watched:* the service has work of its own on that GPU that must not be left: a
   tuning of this app's is applied to it, an override of this app's is in its driver's
   key (`written`, `on_trial`, `kept`, `removal_pending`), or a start-up apply on it is
@@ -4019,7 +4028,8 @@ and start-up alike:
 5. *On trial.* The journal entry is marked applied. While something is applied, the
    service reads the applied controls back every few seconds. If the values are gone
    (the driver was reset, or another program changed them) the apply is marked dropped
-   and is not repeated by itself.
+   and is not repeated by itself. If only some of them are gone, see "A tune that is
+   lost in part".
 
 **Revert** writes back what the journal recorded as "before", with the same read-back,
 and clears the journal. It needs no profile and is always available while something is
@@ -4037,8 +4047,29 @@ a journal entry names, and decides from what the hardware holds, not from clocks
   lost. If it was still on trial, its profile is marked `failed`.
 - The applied values are still there (only the service was restarted, so nobody was
   watching them): they are put back and the profile is marked `suspect`.
+- Some of them are still there and others are not: those that are, are put back, and the
+  profile is marked `suspect` ("A tune that is lost in part").
 - Something else is there: nothing is written, the entry is closed and the incident is
   recorded.
+
+**A tune that is lost in part (2026-12-22).** Until then one lost value closed the whole
+apply: what was applied with it stayed in the driver, not watched, and could not be put back
+from the app. A driver lets a power limit go by itself, so this is no rare case. Now nothing
+this app applied is ever left in the driver with nobody watching it:
+
+- *From a kept profile the rest stays applied,* watched, and "Put back" takes it away. It was
+  tried and kept, and whatever changed one value of it, a laptop's own control program for
+  instance, left the rest alone. The state still names the profile.
+- *Otherwise the rest is put back.* A driver that fell over a tune still under test may have
+  lost only part of it. A put-back that fails keeps the entry for what is not back, as a
+  failed revert does.
+- *The value that was lost is not written,* in either case: the service does not fight another
+  program. The incident is `dropped` and says what became of the rest.
+- *A raised limit* is set aside with everything beside it, as before.
+- *At start* what is still in place beside values that are gone, or that somebody else has set,
+  is put back. A value that was applied where it was already, or at its default, reads the same
+  either way and is not taken for a sign.
+- (The lead's choices, the owner's to reverse.) 11 new or changed tests in the engine.
 
 Without a data folder it can use, the service cannot write the journal first, so it
 refuses to apply anything (`not_available`). Tuning therefore needs the installed service
@@ -4329,10 +4360,9 @@ What an apply refuses, in words that say which rule (nothing is clamped silently
   way. At a shutdown of Windows nothing is written, as for every value: the driver goes.
 - Found changed (the driver was reset, or another program set the fans): the setting is
   dropped and nothing is written, as for every applied value. The service does not fight
-  another program over the fans. One case does write (as built): when another value of
-  the same apply is found gone while the fans still hold this app's speed, the fans are
-  handed to the driver, because the dropped entry would leave them at a speed that
-  nothing watches.
+  another program over the fans. When another value of the same apply is found gone while
+  the fans still hold this app's speed, they follow "A tune that is lost in part": a kept
+  profile's fans go on with their loop, others are handed to the driver.
 - The GPU's own protections (its temperature limit, its thermal slowdown) do not depend
   on this app and stay in force in every mode. The fans are not the last line.
 
@@ -4403,8 +4433,8 @@ driver restart?", the owner: "Yes, apply again". So:
   was changed by another program, and is dropped: the service still does not fight over
   the fans.
 - A setting on trial is not applied again: its trial has failed, as for every value.
-- Only the fans. The other values of the same apply follow their own rule and stay
-  dropped; the fan part alone is applied again and watched from then on.
+- Only the fans. The other values that are gone with them follow their own rule and stay
+  dropped; what is still in place stays applied beside them.
 
 **What nobody could look at,** and the first user with a desktop card will show: whether
 the target speed reads back at once and exactly; whether the range the card reports is
@@ -4920,7 +4950,7 @@ built. Slices A and B are built the same day: "Slice A as built" and "Slice B as
 below.* It answers three questions about a tune: does the GPU
 compute correctly with it, is it faster than the GPU's own settings, and does it hold when
 everything is hot. The first decides whether a profile that changes clocks may be applied
-at start ("Start-up and the boot guard"), and the later auto-tuner rests on it.
+at start ("Start-up and the boot guard"), and the auto-tuner (milestone 6) rests on it.
 
 **What a pass says, and what it does not.** A pass says that this load, on this driver,
 made no error over the voltages it reached. It does not say that every game is stable. The
@@ -5086,10 +5116,16 @@ the window.
 - *Methods:* `get_test` (`read`), `start_test`, `report_test`, `end_test` and `cancel_test`
   (`tune`), and the event `test`. The types are in `gt-core::validation`, the rules in
   `gt-engine/src/validation` (`run.rs` is pure), the record in `validation.json`.
-- *What ends a run without the client:* no report for 10 seconds, a sleep, the adapter
-  unplugged, what is applied changed or gone. The watch looks on every one of its waits. A
-  "clean" end is judged against what is in force at that moment, so that a reset the watch
-  has not seen yet is no pass.
+- *What ends a run without the client:* no report for 10 seconds (counted as below), a sleep, the
+  adapter unplugged, what is applied changed or gone. The watch looks on every one of its waits. A
+  "clean" end is judged against what is in force at that moment, so that a reset the watch has not
+  seen yet is no pass.
+- *A GPU that hangs is not a client that is gone* (seen on hardware). While Windows resets the
+  driver, every call into it can be held for a quarter of a minute: the load says nothing, and the
+  service itself may be held. So the client goes on reporting every two seconds while its load is
+  silent, with what the load said last; after 30 seconds it ends the load and says that the GPU
+  stopped answering. The service counts a client's silence only while it was looking itself, at most
+  two seconds from one look to the next.
 - *At a start of the service* a record still under way is settled after the recovery of what
   is applied and before anything is applied at start: in the same run of Windows the service
   had ended (not finished), in another one, or when that cannot be told, the machine had
@@ -5106,7 +5142,7 @@ the window.
   says what it does and sends nothing) and `test cancel`. `gputuner profile` has a line for the
   result. Only a pass ends with 0.
 - *A calibration* of the adapter budget and a test keep each other out.
-- *Every build now holds four programs* besides the window, and the setup, `service stage`,
+- *Every build now holds four programs* besides the window (five since the overlay), and the setup, `service stage`,
   `install`, `status` and `uninstall` know the load. It is moved into place after the remove
   program, so that a remove program that is held still leaves the earlier install as it was.
   The tests' earlier installs have no load, as the installs before this build have none.
@@ -5448,16 +5484,12 @@ the optimised build, 361 of the window's client and 1,016 of the window.
   battery's power. In between a limit holds.
 
 **Found on the way: the memory clock offset takes the V/F curve away.** NVML's set call for it leaves every
-point of the curve at 0 at once, also when it writes the value that is there. The other way round nothing
-happens. An apply writes the curve before the memory clock, so every tune with both lost its core part.
-
-**Found on the way: the memory clock offset takes the V/F curve away.** NVML's set call for it leaves every
 point of the curve at 0, within a second, also when it writes the value that is there. The other way round
 nothing happens. An apply writes the curve before the memory clock, so every tune with both lost its core
 part, and five seconds later the watch dropped it. No test had seen it, because the first live write of the
 memory clock was this one, and each control is read back right after its own write.
 
-**The two rules, as built (p74).**
+**The two rules, as built.**
 
 - *The memory clock offset's write keeps the curve* (`backend/vf.rs`, `keeping_the_curve`). Where the curve
   holds an offset, the backend looks at it every 20 ms after the set call, for a second at most, and
@@ -5527,8 +5559,589 @@ are as before.
 *Not known until it is tried:* whether a power limit survives the sleep on mains (it is written again either way), and
 the wake by a program, with the look that follows it.
 
-*Open:* when a real loss closes an apply, what of it is still in place stays in the driver, is not watched, and
-cannot be put back from the app; a restart of Windows or a reload of the driver takes it away.
+*Closed the same day:* what stayed in the driver when a loss closed an apply: "A tune that is lost in part"
+under milestone 2.
+
+## Milestone 5: the overlay
+
+**Designed on 2026-12-22 and built the same day as a window over the game (slices A to C). The owner chose (a)
+in both choices below. "As built", at the end, says where it differs from the design. It works over a game.**
+
+**What it is for.** To see in a game what a tune does to it: the frame rate, how even it is, and what
+the GPU is held by, without installing another program. Ready-made layouts matter more than an editor
+(the owner's word from the first planning), so there is no editor.
+
+**What was looked at first.**
+
+- *How games are shown.* Most games in full screen run as a borderless window whose picture Windows
+  hands to the screen directly, or are turned into one by Windows ("fullscreen optimizations"). When
+  another window comes on top, Windows either composes the two or puts them on separate hardware
+  planes (Microsoft Learn, "For best performance, use DXGI flip model"). A game in true exclusive full
+  screen shows no other window; Windows says so (`SHQueryUserNotificationState`,
+  `QUNS_RUNNING_D3D_FULL_SCREEN`) for Direct3D.
+- *What a game's protection does with foreign code.* At least one widely played game's trusted mode,
+  on by default, blocks every foreign library that wants into its process, signed or not, and keeps no
+  list of permitted ones. A player who switches that mode off plays apart from the protected servers
+  or is trusted less. An overlay inside the game is not seen there, or costs the player something.
+- *Frame times from outside.* Windows' own event tracing reports each present with the process and the
+  time. A trace needs an administrator or a service. A real-time trace is delivered once a second
+  at the fastest by its timer, and at any moment on demand (`EVENT_TRACE_CONTROL_FLUSH`).
+
+**Choice 1: over the game or inside it first? Decided: (a)** ("Yes, build it"). The first planning chose inside, "and to switch to a
+window over the game if that proves problematic".
+
+- (a) **A window over the game first (recommended).** One small program draws it for every game,
+  whatever graphics interface the game uses, and nothing of this app's enters the game. It is not seen
+  in exclusive full screen, and it may cost the game the direct path to the screen (to be measured, below).
+- (b) Inside the game first. Seen in every display mode and always in step with the frame. It needs a
+  library in every game's process and a hook for each graphics interface (Direct3D 11, Direct3D 12,
+  Vulkan, OpenGL), looked after as games and drivers change; games with protection block it or count it
+  against the player; and security software looks twice at an unsigned program that puts code into others.
+
+The layouts, their data and the frame times are the same for both, so (b) can follow (a) without
+anything thrown away. With (a), drawing inside the game becomes the last slice, with a decision of its own.
+
+**Choice 2: the look. Decided: (a).** Drawn as pictures for the owner. (a) **White figures on a dark, see-through panel
+(recommended):** legible over any scene. (b) The same figures without a panel: covers less of the game, and
+its small words are lost over a bright sky.
+
+**The design, as recommended.**
+
+1. *Three layouts.*
+
+   | Layout | Shows |
+   |---|---|
+   | Minimal | one line: frame rate, GPU temperature, GPU power |
+   | Standard | frame rate with its 1% low, the frame times as a line, GPU load and temperature, power with its limit, core clock, video memory, CPU load and power |
+   | Tuning | Standard's head, load and temperature, hotspot, power with its limit, core clock with voltage, memory clock with the memory's temperature, fans, what the GPU is limited by, the profile applied |
+
+   The "Test" layout of the first planning is dropped: the Tests page shows a run. A row whose reading the GPU
+   does not give is left out, never shown empty or as zero. The words are the window's. What did not go
+   as intended has one amber line at the panel's foot ("Profile no longer applied"); nothing is said of what went well.
+2. *Choices for the user:* on or off, the layout, the corner, the size (small, medium, large), the shortcut.
+   No colours, no order of rows.
+3. *When it is shown.* Over the program in front, when its window fills its screen and it presents frames.
+   A shortcut shows or hides it for the program in front, and that choice is remembered for the program, which
+   settles windowed games and film players without a list to fill in. The default shortcut is taken
+   only where no other program holds it; where one does, the page says so.
+4. *The frame rate* is the count of presents in the last second, *the 1% low* the rate that belongs to the 99th
+   percentile of the frame times of the last 30 seconds, *the line* the last five seconds with the longest
+   frame of each pixel column, so that a stutter is never averaged away. Frames made by the driver between the
+   game's own are presents like any other and are counted.
+5. *It is open about itself.* A window with this app's name, in every list of windows and in recordings of the
+   screen. It puts nothing into the game, reads nothing of its memory, and asks Windows for the name of its
+   program only. There is no setting to hide it from anything.
+
+**Who does what.**
+
+- `gputuner-overlay.exe`, Rust, in the user's session with the user's rights. It draws with the processor into a
+  bitmap (Direct2D and DirectWrite in software) and gives it to a layered window that lets the mouse through
+  and never takes the focus (`UpdateLayeredWindow`; `WS_EX_LAYERED`, `WS_EX_TRANSPARENT`, `WS_EX_NOACTIVATE`,
+  `WS_EX_TOPMOST`). **It opens no graphics device,** so it does not keep a discrete GPU awake by itself. It is redrawn
+  four times a second. With no game in front it has no window and no subscription, and waits for Windows to say
+  that another window has come to the front (`SetWinEventHook`, out of context: no code in other processes).
+- *The service* gains frame times and the CPU's load, and nothing else. A client that holds `read` asks for one process
+  (`watch_frames`); the service sends its frame times four times a second (`frames`) until the client
+  leaves or says so. **Only processes of the client's own session,** one for each client. The trace
+  runs only while somebody watches; it has one fixed name, a leftover one of that name is ended at start, and it asks
+  for the present events alone (`Microsoft-Windows-DxgKrnl`, `Microsoft-Windows-DXGI`), nothing of other processes
+  is kept. A trace that cannot be started, or that lost events, is said so, and the overlay shows its other rows.
+  The service never starts the overlay (hard rule 7 and "The service at run time").
+- *The window* has a page "Overlay" with the five choices and a small picture of the layout, writes them to
+  `%LocalAppData%\GPUTuner2\overlay.json`, and starts and ends the overlay. While it is on, the overlay
+  starts with the user's sign-in (the user's own `Run` key); switching it off removes that. A window that runs
+  as administrator neither writes the file nor starts the overlay, by the rule of its other settings. The overlay
+  reads the file with the same bounds (64 KiB, no links).
+- *Setup* carries the program, ends it before an update and starts it again as it does the window, and takes the `Run`
+  value of the user who uninstalls with it.
+- *Frame times serve more than the overlay:* `gputuner frames` prints them for a program, and a comparison of two
+  tunes in a real game can rest on them later. That comparison is not part of this milestone.
+
+**Left out:** CPU temperature (it needs the privileged component that was decided against), an editor for layouts, a
+frame limiter (a profile setting of its own, through the driver), recording and screenshots.
+
+**Slices.**
+
+- A: frame times in the service, the wire, `gputuner frames` (an average, the 1% low, the slowest frame).
+  Judged beside a game's own counter.
+- B: the overlay program: the layouts as a pure drawing from data to a bitmap, which the tests render to
+  pictures; then its window, the shortcut, the program in front.
+- C: the page, the start with the sign-in, setup.
+- D: inside the game, if the owner still wants it when A to C are in use.
+
+**Not known until it is tried.**
+
+- which of the two providers sees Vulkan's and OpenGL's presents, and that no present is counted twice (OpenGL
+  and Direct3D 11: answered below);
+- what the trace costs the processor with several programs presenting at once (one program: answered below);
+- whether the overlay's window takes the game off the direct path to the screen, and what that costs in frame
+  time and with a variable refresh rate, with and without hardware planes;
+- whether a game that runs as administrator lets the shortcut through;
+- which games of today still run in exclusive full screen by default.
+
+**As built (2026-12-22).**
+
+*Frame times* (`gt-core/src/frames.rs`, `gt-platform/src/present_trace.rs`, `gt-service/src/frames.rs`).
+
+- The client asks, the service does not send: `get_frames` with a process id gives the frame times since the last
+  answer. The trace starts with the first question and ends five seconds after the last, so a client that
+  dies leaves nothing running. No subscription, no event, nothing to leave.
+- Two reporters are listened to: the program's own call of `Present` (`Microsoft-Windows-DXGI`) and the present that
+  reaches the graphics kernel (`Microsoft-Windows-DxgKrnl`). The frames of one of them are given, never of both. Of
+  a program with several pictures it is the busiest one.
+- Only for processes of the client's own session. Each connection has one program at a time.
+- `gputuner frames <seconds> [<process id>]`: five seconds to bring the game to the front, then the average, the 1% low and
+  the longest frame, at the end or as one JSON object. The words say what was measured.
+- The CPU's load is read by the overlay itself, which any program may do. The service did not gain it.
+
+*The overlay* (`gt-overlay`).
+
+- `view` turns readings into rows, `draw` turns rows into a picture, `when` decides whether and where it is shown, and
+  `follow` asks the service; none of them knows the window. `window` is the only part that touches the screen.
+- It looks four times a second while it follows a program and once a second otherwise. The design's
+  `SetWinEventHook` is not used: one look at the window in front costs less than a hook to look after.
+- It is shown once a program that fills its screen has presented at least ten frames in a second, and it
+  stays while that program is in front, so that a loading screen does not make it blink.
+- Of several GPUs the busiest is shown. Another takes its place when it is busier by 20 points three times
+  in a row.
+- A shortcut is chosen from Ctrl+Shift with F9, F10, F11 or Insert, or none.
+- "Profile no longer applied" stands for a minute after a tune was dropped, "Service not answering" and "No
+  frame rate" for as long as it is so.
+- An overlay that runs as administrator writes no file.
+- It has a window all the time, hidden while there is nothing to show; a tool window, so it is not in
+  Alt+Tab. The connection to the service is closed ten seconds after it was last needed.
+
+*The page* is the last in the window's list and is there only where the overlay's program lies beside
+the window. The window writes `overlay.json`; the overlay sees the change by the file's time within a second and ends by
+itself when it was switched off. No message passes between the two. What the overlay has to tell
+the page (the shortcut is another program's, a game in exclusive full screen, no frame rate and why) it writes to
+`overlay-state.json`, with the choices made by the shortcut (200 programs at most). In a window that runs as
+administrator the page shows only the line that says so. The pictures of the layouts are drawn by the overlay's own
+code: the ignored test `the_pictures_of_the_window` writes them to `app/GpuTuner.App/Assets/`.
+
+*Install, update and uninstall.*
+
+- Every build holds the overlay as it holds the load, moved into place after it: five programs besides the
+  window.
+- **Setup neither ends nor starts it.** The overlay looks at its own program file: with another build's under its
+  name it starts that one and ends; with none there for five seconds it ends. That reaches an
+  overlay in every session, and an install from the command line as well as one from setup. An install
+  renames a file in use aside, as it always has, and the next one removes it.
+- Uninstall takes the value `GPUTuner overlay` out of the `Run` key of the user who uninstalls. In another
+  user's list it stays and does nothing.
+- The program has a manifest, a version ("GPUTuner Overlay" in the lists of Windows) and the app's icon,
+  written by `gt-setup`'s own resource modules.
+
+*Tried without a game:* the real window over the program in front, for two seconds: it is above it, the mouse goes
+through it, the focus stays where it was, and it is in a picture taken of the screen. And the program itself:
+without the user's file it ends at once; with its file replaced the new one takes over; with its file
+gone, or switched off, it ends.
+
+*The trace on hardware,* from the installed service, against programs that present at a set rate and hold one frame
+back for 100 ms. "Set" is what the program counted itself over its whole run, "measured" what `gputuner frames` gave
+over a part of it:
+
+| Program | Set | Measured | Its longest frame | Measured |
+|---|---|---|---|---|
+| Direct3D 11, flip model | 142.9 FPS | 142.1 FPS | 107.0 ms | 106.9 ms |
+| Direct3D 11, copied to the window | 59.6 FPS | 59.2 FPS | 116.6 ms | 116.7 ms |
+| OpenGL | 89.3 FPS | 88.8 FPS | 111.3 ms | 111.3 ms |
+| Direct3D 11, flip model | 993.8 FPS | 990.2 FPS | 101.2 ms | 101.1 ms |
+
+The first three ran at the same time, each with a client of its own. The held-back frame weighs more in the shorter
+part, which is the difference between the rates. No present is counted twice, and no event was lost at a
+thousand a second, where the service took half a percent of one core.
+
+*Over a game* that is not in exclusive full screen the window, its frame rate and the shortcut work (seen on hardware, with the
+Tuning layout). *Not tried:* the start at sign-in, and, one by one, Direct3D 12,
+Vulkan and what is left under "Not known until it is tried".
+
+## Milestone 6: the auto-tuner
+
+*Designed 2026-12-22; its four slices are built (at the end).* It finds, by trying, how much
+faster the core clock of this one GPU can go, or its memory, proves what it found with the stability test, and says
+what was gained against the GPU's own settings. The user presses Start and comes back.
+
+**What seen failures say about the method.** On hardware, a tune of only two curve steps passed ten
+minutes of the stability test once and failed it twice, each time after more than eight. Each
+failure was a reset of the driver, with no wrong answer before it, and by its time it fell in or
+near the part of the load that changes between work and rest every 40 ms, with the GPU already hot.
+Three things follow:
+
+- *A search cannot wait for wrong answers and stay clear of driver resets.* It has to go until
+  something fails, and a reset has to be an ordinary event of a search.
+- *Short tries find the coarse limit only.* If a tune fails once in ten minutes on average, 45
+  seconds pass in 93 of 100 cases, ten minutes in 37 and twenty in 14. So what a search finds by
+  short tries is a guess, and what is offered has passed a long proof at exactly its own values.
+  After 20 minutes without a failure, the average time between failures is at least 6.7 minutes,
+  with 95 % confidence: a pass is still no promise, and the app says so as it does today.
+- *The tries are made hot,* and with a load that weighs the quick changes more than the stability
+  test does.
+
+**What comes out is one number,** "Core clock +90 MHz": the shape of "The V/F curve: design", an
+offset, with a voltage limit where the goal asks for one. The plan of 2026-11-10 had a limit for
+each point of the curve. That can be done: a voltage limit holds a GPU that has power to spare at
+one voltage, so each voltage can be searched by itself. It is not the first step, for three reasons:
+it multiplies the climb by the number of voltages; what comes out is a custom curve, and since the
+GPU's own curve moves with its temperature such a curve can be refused on another day, where a shape
+is made anew at each apply; and the failures seen came where the load changes, not while it held
+still. It can be added later, starting from the one number.
+
+**What it leaves alone.** The power limit ("Quieter" searches that too), the temperature limit and
+the fans stay as they are applied when it starts, and are part of the profile that comes out. Only
+the curve is searched, or with "Memory" only the memory clock (slice D). What was applied before comes back when the
+search is stopped or finds nothing.
+
+**The search.**
+
+1. *Warm-up,* by the comparison's rule (one to five minutes), then four minutes of the hard load at
+   the GPU's own curve. A failure here ends the search: "This GPU makes errors at its own settings."
+   It also shows that a reset is not the load's own fault (see "Hangs" under milestone 3).
+2. *Climb:* up by 30 MHz, 60 seconds each, without letting the GPU cool. The hard load is 25 seconds
+   of quick changes, 10 each of full load, short bursts and narrow work, 5 of memory, every answer
+   checked. It ends at the first failure, or at the end of the range the driver reports, or when
+   neither the full-load speed nor the highest clock has risen for two steps.
+3. *Proof:* 60 MHz below what failed (or the highest that held, when nothing did), the stability
+   test for 20 minutes, with exactly the values of the later profile. A failure lowers the value by
+   30 MHz, by 60 when it came within five minutes, and the proof begins again. At 0 there is nothing
+   to gain.
+4. *Comparison* with the GPU's own curve, as "Slice D, the comparison" has it; the GPU is warm
+   already. If no speed is measurably higher, nothing is offered.
+
+A search with one failure takes about 40 minutes: 5 to 9, about 6, 20 and 3. Each failed proof adds
+up to its own length. At most five failures: then the search ends with nothing found. So a search
+takes a little over two hours at the very most.
+
+**A driver reset during a search.** Windows stops the machine at more than five resets within 60
+seconds. After each one the GPU is warmed again for at least 60 seconds before the next value is
+written, so two resets are never closer than that.
+
+- "The first lost device ends the run; nothing starts it again by itself" (milestone 3) stays true
+  for every test and gets this one exception: a search goes on, at a lower value, and counts its
+  failures.
+- After a reset the vendor's libraries answer in part or not at all until they are closed and opened
+  again. Today the service does that by itself after a while, at most once in five minutes, and not
+  while an operation is under way. A search asks for it at once, and it does not count against the
+  five minutes.
+- Then the service reads everything the search keeps (power limit, temperature limit, fans), writes
+  back what the reset took, and reads it back. If that does not succeed, the search ends and says
+  so.
+- The load is a new process each time. The client starts it when the service says so.
+- *What the user sees of it:* the screen can go black for a moment, and other programs that use the
+  GPU can close. The start says so and asks to save open work first.
+
+**Who does what.** As for the tests: the service decides, writes and judges; `gputuner tune auto`
+runs the load and starts it again; the window starts that command and shows what the service says. A
+search is one operation: no apply, no test, no calibration and no change of the power source's
+profile beside it. A put-back ends it.
+
+- *Journal first, at every step:* each value is an apply like any other, pending, written, read
+  back, applied. The search's own record (`search.json`) is written before it: what was applied
+  before, the phase, the value being tried, every value that held or failed and how.
+- *Refused* as a test is (battery, another operation, a journal that cannot be read, a state that is
+  not known), and in three more cases: the curve cannot be written on this GPU; another program
+  keeps the GPU more than 20 % busy, which would make every measurement wrong; and a limit above the
+  factory maximum is applied. A reset sets a raised limit aside ("The safeguard"), and with two
+  things raised it cannot be said which one failed. The user puts the limit back to the factory
+  maximum, searches, and raises it again; the profile then holds both and is to be tested as such.
+- *It ends* as a test does when the adapter is unplugged, the machine sleeps, the client goes or the
+  user stops it. What was applied before is applied again.
+
+**When the machine goes down.** The next start of the service applies nothing of the search, and
+never continues it by itself. The value being tried counts as failed, and what was applied before
+the search is not held to be at fault: its profile keeps its state and its marks. The window says at
+which value it happened and offers to continue below it, or to discard the search. A second time
+ends the search for good.
+
+**What the user gets.** The profile "Auto-tuned" (with a number when the name is taken), applied and
+on trial, with its stability result and its comparison stored: so Keep, Put back and "start with
+Windows" work as for any other. Nothing new is kept without the user's word.
+
+- *When it fails later in use* (its values are lost to a driver reset, or the machine went down
+  under it), the profile's row offers "Lower by 30 MHz", which changes the value and asks for a new
+  stability test. Nothing is lowered by itself.
+
+**Goals.** Chosen at the start, in a word each:
+
+| Goal | What comes out |
+|---|---|
+| Faster | The offset that was proved, with the limits as they are |
+| Quieter | The same search; then the gain is spent on less power. A voltage limit where the tuned curve reaches the GPU's own highest clock, and the power limit lowered until the full-load speed is that of the GPU's own settings. Where the power limit cannot be changed, the voltage limit alone. The proof is made with those values (see "Slice C") |
+| Memory | The memory clock that was proved, with everything else as it is (see "Slice D") |
+
+**The page.** Not a page of its own: "Auto-tune" is a button on Clocks, since a search changes what
+that page shows.
+
+- *Start:* the goals, two lines ("About 40 minutes at full power.", 50 for
+  "Quieter"; "The screen may go black for a moment. Save your work and close games first."), Start and
+  Cancel.
+- *Running:* the curve on top as it is being tried; under it, in place of the sliders, the value
+  being tried, the time left, the highest value that held, power and temperatures, Stop. Failures on
+  the way are not reported as problems: they are how it works. They are listed in Details.
+- *Done:* the comparison's figures, Keep and Put back.
+- *Nothing found:* one line. *The machine went down:* the value, Continue and Discard.
+
+**What a pass does not cover,** beyond what milestone 3 says: voltages the load did not reach; a
+proof under a power limit that is raised later; another driver (the app warns, as for any pass).
+
+**Slices.**
+
+- A: the search in the service, the load's hard mix and its new start after a reset, `gputuner tune
+  auto` ("Faster" only), against fakes: a GPU that fails at a set value, one that fails late, one
+  that resets while a value is being written, one that does not answer again, a machine that goes
+  down in each phase. From then on every failure of a test keeps the part of the load and the
+  voltage it was at. Then a live search, on the owner's word.
+- B: the button and the states on Clocks; "Lower by 30 MHz" in Profiles.
+- C: "Quieter".
+- D: the memory clock, as a search of its own after the core clock's, so that a failure has one
+  cause. Memory that corrects its errors gets slower before it gets wrong, so its climb ends where
+  its speed stops rising.
+
+**The owner's choices** (2026-12-22): all four as recommended.
+
+1. *One number* for the whole curve first; a limit for each voltage may follow.
+2. *Goals:* both, "Faster" first.
+3. *Going until it fails:* yes, with the question at the start.
+4. *Memory clock:* in a slice of its own at the end.
+
+*Slice A as built (2026-12-22), against fakes;* what hardware showed is at the end. 3,393 Rust tests
+in the ordinary and in the optimised build, 376 of the window's client and 1,030 of the window.
+
+- *Where it is:* the types in `gt-core::search`; in `gt-engine/src/search` the rules (`rules.rs`,
+  pure: what comes next after a value held or failed), the record (`file.rs`, `search.json` in the
+  data folder) and the steps (`steps.rs`); what a search writes to a GPU in
+  `gt-engine/src/tuning/searching.rs`.
+- *Methods:* `get_search` (`read`), `start_search`, `next_search_step`, `cancel_search` and
+  `discard_search` (`tune`), and the event `search`. `start_search` writes the record and nothing
+  else. `next_search_step` puts the next value in force, begins its test and says what to run, or
+  says `wait` (the driver does not answer yet) or `done`, with the result. The test's load is run
+  and reported as for any other test: `report_test`, `switch_test`, `end_test`.
+- *Every step is a test,* of the new kind `check` for the warm-up and the climb. Its result is kept
+  by the search alone. A step that fails puts nothing back and leaves no incident: the search does
+  the one and lists the other. Every failed test, of a search or not, now keeps the part of the load
+  and the voltage it was at.
+- *Every value is an ordinary apply* over what was applied beside the curve. While a search holds a
+  GPU, values found gone are told to the search. When the curve is among them it was a reset, and
+  the value has failed; anything else is another program's doing, which ends the search and says
+  nothing of the value.
+- *After a reset* the service closes its engine and finds the hardware again at once, each time,
+  whatever the pace of five minutes; that disconnects every client. While a step runs it is not done
+  for any other reason. The search goes on when the curve, everything applied beside it and the
+  GPU's use can be read again. After 90 seconds without, it ends. A GPU that is not there any more
+  ends it after the same time.
+- *The end:* the value that was proved is stored as a profile with its two results, or in the
+  profile that holds just these values already. For every other end what was applied before is
+  applied again, as the profile it was. A put-back or a removal ends a search and applies nothing
+  again.
+- *What was gained* is said for the full load. Where nothing could be measured there, as when the
+  temperature holds both sides back, it is the highest clock, and the power where that fell by 3 %
+  or more.
+- *What had failed before* is named with what is found. Every value that fails a test, in a search
+  or not, is noted with its GPU and driver (`failed` in `validation.json`, 64 at most; those of the
+  GPU's earlier drivers go). One counts against what is found when it raised the curve by as much
+  or less, unless a change of the memory clock that is not in what was found could be to blame
+  (until slice C: only with the same values beside it); so does a profile whose test failed. The
+  lowest is named, with when and after how long, as a caution: one pass after such a failure says
+  little. The value is offered all the same, on trial like any other.
+- *The comparison cannot veto* a value where something else is applied beside the curve, such as a
+  lower power limit: the GPU's own settings then differ in that too, and say nothing of the curve
+  alone.
+- *Without the client:* no word for 15 seconds between two steps ends it, as does a test without a
+  report for 10; both count as "A GPU that hangs is not a client that is gone" says (milestone 3).
+- *At a start of the service* the recovery of what is applied comes first, as always. A search whose
+  record is still there was under way in another run of Windows, or that cannot be told: the value
+  has failed and the search can be gone on with, once. In the same run of Windows the service had
+  ended, and no value is blamed.
+- *Command line:* `gputuner tune auto` says what it does and how it stands. With `--yes` it runs a
+  search, and `continue --yes` goes on with one. `stop` and `discard` do what they say. It connects
+  again for up to 90 seconds when the service has let go of it. Only a search that found something
+  ends with 0.
+
+*Seen on hardware.* The warm-up and the climb run as designed. The first driver reset ended the
+search instead of failing its value, for the reason given under milestone 3; corrected, and a test
+against fakes replays it. With that a search goes on by itself after a reset: the value has failed,
+the GPU is read and warmed again, its power limit is back, and the proof and the comparison follow.
+
+*Two things a finished search showed,* both built since: its end named the full-load speed only,
+which reads as if nothing was gained where the temperature limits both sides; and a value passed the
+proof although a lower one had failed an earlier test with the same driver.
+
+*The power limit after a reset (seen on hardware).* The `total_board_power` policy's own limit comes
+back at the driver's default, whatever it was before, so a GPU that had more would be held lower for
+the rest of the search. A search therefore notes the limit the GPU has of its own when it begins,
+never above the factory maximum, and gives it back after each reset before the next value is
+written, through the one write that reads back. It is no value of this app's: it is in no journal
+and not in the profile that comes out. Where it cannot be given back, the search ends and says so. A
+limit that is applied is applied again as before. What the platform controller lends beyond the
+default changes by itself and is left alone: it can be nothing under full load with no reset at all,
+so the enforced limit says nothing about a reset.
+
+*Slice B as built (2026-12-23), against fakes:* the page and "Lower by 30 MHz". 3,400 Rust tests in
+both builds, 376 of the window's client and 1,075 of the window.
+
+- *Where it is:* `AutoTuneViewModel` and `AutoTunePart` in the window. The window starts
+  `gputuner tune auto --gpu ID --yes`, or `tune auto continue`, as it starts a test, and shows what
+  `get_search` and the event say. So it shows a search the command line started as well, and one goes
+  on when the window is closed.
+- *The button* is in the line of the page's title. It is there when the service has an auto-tuner
+  and the curve of this GPU can be changed (since slice D: or its memory clock).
+- *While the page asks, a search runs or its result waits,* the curve alone stays, as it is in force,
+  under the auto-tuner's card: no sliders, no Apply, and the curve cannot be pulled. So nothing
+  half set is lost under a search.
+- *Before the start* what stands in the way (the battery, a test, another GPU's search) is said in
+  place of the search's length. (The choice of a goal came with slice C.)
+- *Running:* what it does, the time left, the bar, the highest value that held while it climbs, power
+  and temperatures, Stop. Values that failed on the way are not on the page; `gputuner tune auto`
+  lists them.
+- *Found:* the value, the comparison's figures without the memory's (slice D has its own), Keep and Put back. When a lower
+  value had failed before, a caution says which and when, and Keep is not the primary button.
+- *Nothing found, or ended:* a bar for a day, or until something is applied. A user's own Stop leaves
+  none.
+- *The machine went down:* a bar with the value, "Continue below it" and "Discard". It waits while
+  something is on trial: the page asks one thing at a time.
+- *"Lower by 30 MHz"* is in the row of a profile that failed, or that the machine went down under,
+  when it raises the whole curve by more than that. It changes the core clock and nothing else. The
+  profile is then untested and starts with nothing by itself.
+
+*Seen on hardware since.*
+
+- A value two steps below the first failure passed its minute of the climb and reset the driver after
+  more than 12 minutes of the proof. The search lowered it by 30 MHz and began the proof again by
+  itself, as designed.
+- The first failure can be a wrong answer without a reset, and the value it comes at differs between
+  two searches of the same card.
+- A program that was using the GPU ended at the reset, and one was reported frozen soon after that
+  could not be ended until the user signed out. The start therefore asks to close games.
+- Signing out ends the search's program as it ends every other. The search then ends, no value is
+  blamed, and what was applied before is back. The result says "its program was closed".
+
+*Slice C as built (2026-12-23), against fakes: "Quieter".* 3,434 Rust tests in both builds, 378 of the
+window's client and 1,081 of the window. The same speed as with the GPU's own settings, for as
+little power as it takes.
+
+- *The way up is the same,* but it does not end when the clocks no longer rise: a higher curve then
+  still means the same clock at a lower voltage.
+- *Fitting,* a stage of its own between the climb and the proof. Each try is a comparison with the
+  GPU's own settings (about three and a half minutes; the GPU is warm), so that speed and power are
+  measured side by side.
+  1. The voltage limit is set first: at the lowest point of the curve that, raised, reaches the
+     highest clock the GPU had at its own settings in the warm-up. Where that clock is not known, or
+     only the last point reaches it, there is none. A clock at a lower voltage can come out a step
+     short of what its point says (seen on hardware), which on a GPU held by its clock is all the
+     speed the search allows to be lost. So a comparison that shows the clock short moves the limit
+     up by as much, 2 % at the most.
+  2. The first try has no power limit. If it is within half a percent of the GPU's own speed at full
+     load, that is it: this GPU is held by its voltage or its clock, and the voltage limit did it.
+  3. Else the power limit follows from the speed that is left over: at first 0.7 % of speed is taken
+     for a percent of power, then what the last two tries showed. At most a quarter less at a time.
+     A try that was too slow is followed by one with more power, never by one at or below it.
+     It ends with the fifth try, or when the next would save less than 1 % more.
+  4. Of the tries that were no more than half a percent slower, the one that drew least is proved.
+     Where the power limit cannot be changed, there is one try, the first.
+- *It has to save something:* 3 % of the power at the least. Otherwise the search ends there with
+  nothing found, before the 20 minutes of the proof. A GPU whose power cannot be read is refused at
+  the start; one that is left alone or switched off has no readings either, and that is no reason.
+- *Held back by heat,* the GPU's own speed depends on how warm the piece before left it. Beside a
+  tune that draws less it is cooler and faster than it ever is in a long run (seen on hardware:
+  1550 MHz instead of 1400), and no power limit would come out as fast. While heat holds back both
+  sides they draw the same, and one is measured as warm as the other. So the GPU's own full load,
+  its speed, power and temperature, is taken from the last comparison in which heat held back both:
+  that is the first one, without a power limit. The comparison that is kept with the profile has
+  these figures too. A comparison started from the Tests page has only the pieces beside it: there a
+  tune with a power limit comes out slower than it is.
+- What is found holds for the cooling it was found with. With better cooling the GPU's own settings
+  can draw more and be faster, and it has to be searched again.
+- *The log* has a line for each comparison with its numbers, and with those it was taken for where
+  they differ. A search that found nothing names the try that came nearest.
+- *The proof* runs with exactly those values. There is no comparison after it: the one of the
+  fitting had the same values.
+- *A failure* is one of the value, wherever it comes. While fitting it lowers the value by 60 MHz.
+  The lower value is fitted anew, beginning a little above the last power limit.
+- *What it leaves alone:* everything but the curve and the power limit. A power limit that is applied
+  is set aside for the search and comes back when nothing is found. A temperature limit, the memory
+  clock and the fans stay and are part of the profile. The comparison is with the GPU's own settings
+  of all of it but the fans, as always, so nothing beside the curve excuses a slower tune here.
+- *What had failed before* counts whatever the limits beside it were: a limit chooses which part of
+  the curve is used and makes no part of it safer. Only the memory clock can be to blame in the
+  curve's place, so a failure with one that the new values do not have does not count.
+- *What comes out:* the profile "Auto-tuned quiet", with the core clock, the voltage limit and the
+  power limit, and the comparison of the fitting as its own.
+- *Where it is:* the limits in `gt-engine/src/search/quiet.rs`, pure. `start_search` names the goal;
+  the run, the result and each failure carry the voltage limit and the power limit where the search
+  set one. A search that was cut short is gone on with for the goal it had. A record from before
+  there was a second goal still reads.
+- *Command line:* `gputuner tune auto quieter --yes`; `faster` is the other word, and what `--yes`
+  alone means.
+- *The page:* two buttons, "Faster" and "Quieter", before the start. While it fits and proves, the
+  power limit is said with the value ("Comparing +150 MHz at 131 W"). The result has the watts as its
+  large number and under it the full load; anything else only where it differs.
+- *A simulated GPU that warms up* (`gt-engine/src/search/quiet_heat.rs`, tests only) has a heat sink
+  that follows in seconds and air that follows in minutes. Against the pieces beside it, a curve
+  raised by 150 or 210 MHz finds nothing there, as on hardware. As it is now, each limit that is found
+  is as fast in an hour's run as the GPU's own settings, within a percent, for less power.
+- *The simulated GPU* of the other tests has a power that follows its clock and the square of its voltage.
+  There a curve raised by 5 % of the clock gives the same speed for about 7 % less power, and one by
+  half of that saves too little to be offered.
+
+*What hardware changed.* A GPU that is switched off has no readings, and a search is not refused for
+that any more. On one held back by heat its own settings were measured cooler than they are in a long
+run, so its own full load is taken from the comparison without a power limit. There are five tries
+instead of three, the first step is smaller, and what it says no longer claims that there is nothing
+to save. A search takes about 50 minutes.
+
+*Not known until it is tried:* whether the drivers of other cards reset or give wrong answers first,
+and on hardware a try with a power limit by the rule as it is now, and a search for less power
+through its proof.
+
+*Slice D as built (2026-12-23), against fakes: "Memory".* 3,453 Rust tests in both builds, 380 of the
+window's client and 1,089 of the window. The highest memory clock at which the memory of this GPU
+still gets faster. A search of its own: it tries the memory clock and nothing else.
+
+- *Everything that is applied stays,* the core clock with it, and is part of the profile that comes
+  out. So the usual order is a search for the core clock, Keep, and then this one. What is applied has
+  to hold by itself first: when the warm-up fails while a clock is changed already, the search ends
+  and says that this failed, not that the GPU makes errors at its own settings.
+- *A load of its own,* a minute that repeats: 10 seconds of full load, 22 of memory without a gap, 10 of
+  memory in bursts, 8 of quick changes, 4 of integers and 6 of narrow work. It has every kind of work,
+  so the proof with it is a stability test, with three times the usual share of memory.
+- *The speed of the memory* is measured in each step: bytes written and read a second, by the GPU's own
+  clock, over the last whole 22 seconds of memory but for the first two of them. The last, because
+  memory that got hot can be slower at the same clock.
+- *The climb* goes up by 200 MHz of the driver's offset, a minute each. Half of an offset arrives at the
+  clock that is reported (seen on hardware), so a step is about 1 % of the memory's speed. It ends:
+  1. at the first failure, as for the core clock;
+  2. where the speed stops rising: twice in a row less than 0.25 % above the best so far, or once 1 %
+     below it. Memory that corrects its errors sends again what arrived wrong, so it gets slower
+     before it gives a wrong answer. The first value that was no faster counts as the one that failed;
+  3. at the end of the driver's range.
+- *The proof* begins two steps below what failed, 20 minutes, and goes down as for the core clock.
+- *The comparison* is the usual one. The memory has to be measurably faster, or nothing is offered. What
+  the full load lost or gained by it is said too: faster memory draws more, and at a power limit the
+  core gives way for it.
+- *A driver reset* takes the memory clock with it as it does the curve, so a memory clock that is found
+  gone is one.
+- *Refused* where the memory clock cannot be set, and where another program has changed it: every step
+  would then be counted from a clock that is not the GPU's own.
+- *What had failed before* counts here when it raised the memory clock by as much or less and the core
+  clock by no more than what is found.
+- *On the wire* the goal is `memory`, and `offset_khz`, `held_khz` and the values of failures are those of
+  the clock the search looks for. `end_test` carries the measured speed.
+- *Command line:* `gputuner tune auto memory --yes`. After each value that held it says how much
+  faster the memory is with it, and the log has the speed itself.
+- *The page:* a third button, "Memory". Each goal has its button only where the clock it is about can
+  be changed. While it runs, how much faster the memory is stands beside the value that held, and the
+  memory's temperature takes the place of the hotspot's where the GPU reports one. The result has the
+  value as its large number and under it the memory; anything else only where it differs.
+- *The profile* is "Auto-tuned memory".
+- *Where it is:* the rules in `gt-engine/src/search/rules.rs` (`Course::memory`), the load's minute in
+  `gt-load/src/plan.rs`, and the measured speed in the last line that `gputuner-load` writes.
+- *Two simulated memories* (tests only): one whose speed follows its clock until the driver resets, and
+  one that from some clock on sends ever more of its data twice. With the second the search ends without
+  a failure, one step below the fastest value.
+
+*Not known until it is tried:* everything about it on hardware: how far the speed follows the clock,
+whether a memory that corrects its errors shows it as clearly as the simulated one, and whether a
+reset comes first.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
@@ -6534,8 +7147,6 @@ As built, where the text above does not say:
 Left open by this build:
 
 - The lever is not named in the control's note.
-- When one of several applied values is dropped, the others stay applied and the journal
-  does not say so.
 - Listing the controls reads the whole policy table, and the engine builds the map, on
   every call.
 - A put-back is checked against the reported range only when both ends are reported. The
@@ -7283,9 +7894,13 @@ Each milestone leaves something that can be run and judged.
    built. The CPU temperature limit stays out of reach. Switching profiles on AC
    versus battery is built since 2026-12-22, against fakes: "Milestone 4: a profile for each power
    source".)
-5. **Overlay.** Layouts, then drawing inside the game, then the window fallback.
+5. **Overlay.** Layouts, frame times, then a window over the game or drawing inside it, by the owner's choice.
+   (Built as a window over the game on 2026-12-22, against fakes: "Milestone 5: the overlay".
+   Drawing inside the game is open.)
 6. **Beyond factory limits.** The power-ceiling override and raised amperage limits
    (with the adapter-budget warning), the auto-tuner, and XBAR if testing shows a gain.
+   (The auto-tuner's search, its command and its page are built since 2026-12-23, the memory clock
+   with them: "Milestone 6: the auto-tuner".)
 
 Open questions that block later milestones:
 

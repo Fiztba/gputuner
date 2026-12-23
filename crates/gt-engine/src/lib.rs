@@ -13,7 +13,8 @@
 //! which writes the power plan, its own journal first), and the adapter
 //! power budget's numbers and their calibration (which keeps every core
 //! busy for a while and sets the cap at its floor through the cap's own
-//! control).
+//! control), the tests of a tune, and the auto-tuner's search, which puts
+//! one value after the other in force and has each tested.
 //!
 //! The service and the CLI (`--direct`) both run this engine.
 
@@ -31,6 +32,7 @@ pub mod events;
 pub mod idle;
 pub mod profiles;
 pub mod sampler;
+pub mod search;
 pub mod settings_store;
 mod trusted;
 pub mod tuning;
@@ -60,6 +62,7 @@ pub use sampler::{
     SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
 pub use tuning::{ApplyLevel, FanStep, TuningError, TuningStoreError};
+pub use search::{SearchChange, SearchError};
 pub use validation::{LoadNext, LoadSaid, TestBegun, TestChange, TestError};
 #[cfg(any(test, feature = "testing"))]
 pub use validation::Moment;

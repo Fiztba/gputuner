@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32,
@@ -120,6 +121,15 @@ pub fn current_process_id() -> u32 {
     std::process::id()
 }
 
+/// The Windows session process `pid` runs in, or `None` when there is no
+/// such process or Windows would not say. Opens nothing.
+pub fn session_of(pid: u32) -> Option<u32> {
+    let mut session = 0;
+    // SAFETY: `session` is a writable u32 that outlives the call.
+    unsafe { ProcessIdToSessionId(pid, &mut session) }.ok()?;
+    Some(session)
+}
+
 /// When process `pid` was created, as a `FILETIME` value: 100-nanosecond
 /// intervals since 1601-01-01 UTC. `None` when the process cannot be opened
 /// for a limited query, or Windows gives no time for it. Read-only: the
@@ -199,6 +209,14 @@ mod tests {
         assert!(watch.wait_exit(Duration::MAX));
         assert!(watch.wait_exit(Duration::ZERO), "an exited process stays signalled");
         assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_process_has_a_session_and_a_missing_one_has_none() {
+        let mine = session_of(current_process_id());
+        assert!(mine.is_some());
+        assert_eq!(session_of(current_process_id()), mine);
+        assert_eq!(session_of(0xffff_fff3), None);
     }
 
     #[test]

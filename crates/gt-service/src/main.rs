@@ -45,6 +45,7 @@ mod adapters;
 mod applied;
 mod device_status;
 mod exit;
+mod frames;
 mod idle;
 mod log;
 mod pipe_server;
@@ -119,6 +120,7 @@ pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcom
     // removes the override and applies nothing (`safe_mode`).
     let safe_mode = gt_platform::is_safe_mode().then(SafeMode::real);
     let service = || Service { without_pipe, ..Service::real(Arc::clone(&stop)) };
+    frames::end_left_behind();
     let run = || serve::serve_in(service(), safe_mode, on_ready);
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
         let outcome = Outcome::after_panic(stop.was_requested());

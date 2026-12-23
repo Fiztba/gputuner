@@ -95,6 +95,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gt-overlay"
+version = "0.1.0"
+dependencies = [
+ "gt-core",
+ "gt-ipc",
+ "gt-platform",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-numerics",
+]
+
+[[package]]
 name = "gt-platform"
 version = "0.1.0"
 dependencies = [

@@ -11,15 +11,6 @@
          one bar: a failure or a test that did not finish, or Keep once a profile on trial has passed.
          Its DataContext is the window's MainViewModel, and the page is bound to its TestsCard. -->
     <UserControl.Resources>
-        <!-- One value of the Speed card; no difference is the quiet one -->
-        <Style x:Key="Compared" TargetType="ui:ReadingTile" BasedOn="{StaticResource Fact}">
-            <Setter Property="FontSize" Value="18" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsSame}" Value="True">
-                    <Setter Property="Foreground" Value="{DynamicResource MutedTextBrush}" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
         <!-- A result in full: a label and a value each -->
         <DataTemplate x:Key="Figure">
             <Grid Margin="0,0,0,8">

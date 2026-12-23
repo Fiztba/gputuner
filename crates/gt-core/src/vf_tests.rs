@@ -339,6 +339,24 @@ fn an_offset_must_be_on_the_step_and_within_the_range() {
 }
 
 #[test]
+fn a_raised_curve_reaches_a_clock_at_a_lower_voltage() {
+    let curve = laptop(0);
+    // Its own curve has 1680 MHz at 1000 mV.
+    let own = curve.points[78].stock_frequency_khz.unwrap();
+    assert_eq!((own, limit_reaching(&curve, 0, own)), (1_680_000, Some(1_000_000)));
+    let limit = limit_reaching(&curve, 90_000, own).unwrap();
+    let there = curve.points.iter().find(|point| point.voltage_uv == Some(limit)).unwrap();
+    assert!(there.stock_frequency_khz.unwrap() + 90_000 >= own && limit < 1_000_000, "{there:?}");
+    // The nearest step counts, as for a clock that was measured.
+    assert_eq!(limit_reaching(&curve, 0, own + 7_000), Some(1_000_000));
+    assert!(limit_reaching(&curve, 0, own + 8_000) > Some(1_000_000));
+    // The last point is no limit, and what no point reaches has none.
+    let last = curve.points.last().unwrap().stock_frequency_khz.unwrap();
+    assert_eq!((limit_reaching(&curve, 0, last), limit_reaching(&curve, 0, last + 90_000)), (None, None));
+    assert_eq!(limit_reaching(&VfCurve::new(Vec::new()), 0, own), None);
+}
+
+#[test]
 fn a_curve_may_not_fall_but_may_be_flat() {
     let curve = laptop(0);
     // Point 60 drops 105 MHz under point 59.

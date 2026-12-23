@@ -41,7 +41,7 @@ public sealed partial class TestsViewModel : ObservableObject
     {
         _tuning = tuning;
         // What is applied, the profiles and the trial are the Tuning card's to know.
-        _tuning.Rendered = Render;
+        _tuning.Rendered += Render;
         _tuning.TestVersions = () => VersionsForNotes;
     }
 

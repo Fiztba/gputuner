@@ -3,7 +3,7 @@
 //! profiles).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
@@ -112,10 +112,15 @@ impl Drop for Subscription {
     }
 }
 
+/// The number the next session gets.
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
+
 /// One connected client.
 pub struct Session {
     pub(super) pipe: Arc<Pipe>,
     pub(super) ctx: Arc<Context>,
+    /// Tells this connection from every other of this run.
+    pub(super) number: u64,
     /// Who the client is, read from its token and never taken from what a
     /// request says. Nobody until [`Session::identify`] has run, and after
     /// it when the token could not be read: read access only either way.
@@ -178,6 +183,7 @@ impl Session {
         Self {
             pipe,
             ctx,
+            number: NUMBERS.fetch_add(1, Ordering::Relaxed),
             client: Client::default(),
             identified: false,
             admission: None,
@@ -322,6 +328,7 @@ impl Drop for Session {
         }
         // Its place is given back before the connection lingers.
         self.admission = None;
+        self.ctx.frames.leave(self.number);
         if let Some(subscription) = self.subscription.take() {
             subscription.end();
         }
@@ -401,6 +408,9 @@ impl Session {
                 Method::SetBudgetEnabled,
                 Method::StartTest,
                 Method::CancelTest,
+                Method::StartSearch,
+                Method::CancelSearch,
+                Method::DiscardSearch,
             ];
             if changes.contains(&method) {
                 tuning::note_refused(self.who(), method, &request.params, &refusal);

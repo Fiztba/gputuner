@@ -125,6 +125,40 @@ public sealed partial class TuningViewModel
     }
 
     /// <summary>
+    /// Asks the service to store the profile <paramref name="id"/> with a core clock 30 MHz lower.
+    /// Its values are then other ones, so that it is untested and is applied by nothing but the user.
+    /// </summary>
+    public Task LowerProfileAsync(string id)
+    {
+        if (Row(id) is not { CanLower: true, ShowsLower: true } row || Lowered(row.Profile) is not { } lower
+            || _client is not { } client || _gpu is not { } gpu)
+        {
+            return Task.CompletedTask;
+        }
+
+        var name = row.Name;
+        var draft = new ProfileDraft(id, name, gpu, lower, Automatic.None);
+        return RunAsync(client, gpu, new CardCall(
+            Methods.PutProfile,
+            async (service, ct) => new CallAnswer(ProfileLoweredMessage(name, await service.PutProfileAsync(draft, ct))),
+            "Not changed. ", ProfilesNotPermitted,
+            ProfileOutcomeUnknown("the profile was changed"), ProfileConnectionLost("the profile was changed"))
+        {
+            Profile = id,
+        });
+    }
+
+    /// <summary>
+    /// The values of <paramref name="profile"/> with a core clock 30 MHz lower; null for one that did
+    /// not fail, that has no core clock of its own for the whole curve, or nothing left to lower.
+    /// </summary>
+    internal static TuningValues? Lowered(Profile profile) =>
+        profile.State is ProfileState.Failed or ProfileState.Suspect
+        && LimitValues.VfCurve(profile.Values)?.Shape is { OffsetKhz: > LowerByKhz } shape
+            ? profile.Values with { VfCurve = VfSetting.OfShape(shape with { OffsetKhz = shape.OffsetKhz - LowerByKhz }) }
+            : null;
+
+    /// <summary>
     /// Asks once whether the profile <paramref name="id"/> is to be deleted and, on a yes, asks
     /// the service to delete it. Nothing is sent for a profile that is applied, nor when the
     /// question is answered with no or there is nobody to ask.

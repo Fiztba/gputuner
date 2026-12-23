@@ -9,6 +9,7 @@ the reason it is here. Add a row before adding a dependency.
 | `serde_json` | 1 | MIT OR Apache-2.0 | JSON encoding for the IPC wire format, profiles and CLI output. |
 | `thiserror` | 2 | MIT OR Apache-2.0 | Derives `std::error::Error` for the typed error enums without boilerplate. |
 | `windows` | 0.62 | MIT OR Apache-2.0 | Microsoft's official Rust bindings for the Win32 APIs (DXGI, registry, SetupAPI, services); features are enabled per crate. |
+| `windows-numerics` | 0.3 | MIT OR Apache-2.0 | Microsoft's companion to `windows`: the vector and matrix types that Direct2D's functions take (`gt-overlay`). `windows` already brought it in. |
 
 `embed-manifest` (MIT) was a build-dependency of `gt-setup` for one day, 2026-12-06, to
 embed the setup's manifest. It is gone: the build script now writes each program's
@@ -32,6 +33,9 @@ at run time. The `windows` features `gt-setup` enables are in its own `Cargo.tom
 No crate was added for the load (`gt-load`) either: Direct3D 12 and DXGI are features of
 `windows`, and its shaders are compiled when it is built by Windows' own
 `d3dcompiler_47.dll`, reached through the same crate as a build dependency.
+
+The overlay (`gt-overlay`) draws with Direct2D and DirectWrite and the frame times come from
+Windows' event tracing (`gt-platform`), all features of `windows`.
 
 Transitive dependencies (`windows-core`, `syn`, `proc-macro2`, `serde_derive`,
 `thiserror-impl` and similar) come in through the crates above and carry the

@@ -182,6 +182,34 @@ fn uninstall_deletes_the_entry_and_says_nothing_of_one_that_is_not_there() {
 }
 
 #[test]
+fn uninstall_takes_the_overlay_out_of_the_programs_that_start_at_sign_in() {
+    let on_the_list = "programs that start at sign-in";
+    for (starts, says) in [
+        (Ok(false), None),
+        (Ok(true), Some(format!("Removed the overlay from the {on_the_list}."))),
+        (
+            Err("Access is denied.".to_owned()),
+            Some(format!(
+                "{WARNING_PREFIX}The overlay could not be taken out of the {on_the_list} (Access is \
+                 denied.). It starts no more, but Windows still lists it."
+            )),
+        ),
+    ] {
+        let machine = Machine::new("appsoverlay").with_old_install(State::Stopped);
+        *machine.installed_apps.overlay_starts.borrow_mut() = starts.clone();
+        uninstall(&machine.env()).unwrap();
+        assert!(!machine.program_dir.exists());
+        let said = machine.said();
+        match says {
+            Some(line) => assert!(said.contains(&line), "{line:?} missing from:\n{said}"),
+            None => assert!(!said.contains(on_the_list), "{said}"),
+        }
+        let left = machine.installed_apps.overlay_starts.borrow().clone();
+        assert_eq!(left, starts.map(|_| false));
+    }
+}
+
+#[test]
 fn status_names_every_value_that_differs_and_a_read_that_fails() {
     let machine = Machine::new("appsstatus");
     install(&machine.env()).unwrap();

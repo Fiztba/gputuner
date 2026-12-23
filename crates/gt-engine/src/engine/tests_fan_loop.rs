@@ -328,7 +328,7 @@ fn a_fan_setting_no_loop_runs_is_let_go_of_by_the_watch() {
 }
 
 #[test]
-fn fans_left_holding_when_the_rest_of_their_apply_drops_are_given_back() {
+fn fans_applied_by_hand_are_given_back_when_part_of_their_apply_is_gone() {
     let rig = rig("loop-rest-dropped");
     rig.apply(TuningValues { power_limit_mw: Some(100_000), ..fans(fixed(60)) }).unwrap();
     rig.calls();
@@ -339,12 +339,60 @@ fn fans_left_holding_when_the_rest_of_their_apply_drops_are_given_back() {
     assert_eq!(
         detail,
         "the power limit reads 175.0 W where 100.0 W was applied: the driver was reset or another \
-         program changed it; fan control set to fixed 60 %, applied with it, was given back to the \
-         driver's own control, since nothing would watch it"
+         program changed it; fan control set to fixed 60 %, applied with it, was put back to automatic"
     );
-    assert_eq!(lines, [format!("tuning: what was applied to GPU g0 is gone: {detail}")]);
+    assert_eq!(lines, [format!("tuning: part of what was applied to GPU g0 is gone: {detail}")]);
     assert_eq!(rig.calls(), [(0, None), (1, None)]);
     assert_eq!(rig.state().status, TuningStatus::None);
+    assert!(rig.step(Some(83), 1).is_empty(), "the loop is over");
+    rig.finish();
+}
+
+#[test]
+fn the_fans_of_a_kept_profile_go_on_when_another_value_of_it_is_gone() {
+    let rig = rig("loop-rest-kept");
+    let values = TuningValues { power_limit_mw: Some(100_000), ..fans(fixed(60)) };
+    let kept = rig.save("Kept", values).unwrap();
+    rig.engine.apply_profile(&id(), &kept.id, crate::ApplyLevel::Tune).unwrap();
+    rig.engine.keep(&id()).unwrap();
+    rig.calls();
+    rig.controls.power_limit().set_current(175_000);
+    let (_, lines) = rig.engine.check_applied_logged();
+    assert!(lines[0].ends_with("fan control set to fixed 60 %, applied with it, stays applied"), "{lines:?}");
+    assert_eq!(rig.state().applied, Some(fans(fixed(60))));
+    assert!(rig.calls().is_empty(), "nothing is written");
+    // The loop runs on, and its guard takes hold.
+    assert_eq!(rig.step(Some(83), 1).len(), 1);
+    assert_eq!(rig.fans.speed_writes(), [100]);
+    rig.finish();
+}
+
+#[test]
+fn a_kept_fan_setting_applied_again_leaves_the_rest_of_its_profile_applied() {
+    let rig = rig("again-rest");
+    let clock = rig.suspend_clock();
+    let values = TuningValues { power_limit_mw: Some(100_000), ..fans(fixed(60)) };
+    let kept = rig.save("Kept", values).unwrap();
+    rig.engine.apply_profile(&id(), &kept.id, crate::ApplyLevel::Tune).unwrap();
+    rig.engine.keep(&id()).unwrap();
+    let before = rig.state().before;
+    clock.fetch_add(60 * SECOND, Ordering::SeqCst);
+    rig.fans.set_all(DRIVER, 40);
+    let (dropped, lines) = rig.engine.check_applied_logged();
+    assert!(dropped.is_empty());
+    assert!(lines.len() == 1 && lines[0].ends_with("and was applied again"), "{lines:?}");
+    let state = rig.state();
+    assert_eq!((state.applied, state.before), (Some(values), before), "all of the profile");
+    assert_eq!(state.profile.as_deref(), Some(kept.id.as_str()));
+    // The other value gone with them is dropped, and only that.
+    clock.fetch_add(60 * SECOND, Ordering::SeqCst);
+    rig.fans.set_all(DRIVER, 40);
+    rig.controls.power_limit().set_current(175_000);
+    let (_, lines) = rig.engine.check_applied_logged();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("the power limit reads 175.0 W where 100.0 W was applied"), "{lines:?}");
+    assert_eq!(rig.state().applied, Some(fans(fixed(60))));
+    rig.engine.revert(&id()).unwrap();
     rig.finish();
 }
 

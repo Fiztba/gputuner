@@ -519,6 +519,11 @@ impl Tuning {
             }
         };
         let detail = format!("fan control set to {} was let go of, because {why}: {back}", setting.text());
+        // A driver that was reset answers nothing: neither the temperature nor
+        // a write of the fans.
+        if self.search_lost(gpu, &detail, true) {
+            return vec![format!("fans of GPU {gpu}: {detail}")];
+        }
         if let Some(profile) = self.profile_of(entry) {
             let trial = Some(DROPPED_ON_TRIAL.to_owned());
             self.profiles.note(home, &profile.id, ProfileEvent::Dropped, trial, unix_now());

@@ -23,14 +23,22 @@ windows = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    # MonitorFromWindow (front.rs).
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    # Event tracing of presents (present_trace.rs).
+    "Win32_System_Diagnostics_Etw",
     "Win32_System_EventLog",
     "Win32_System_Performance",
     "Win32_System_Pipes",
+    # ProcessIdToSessionId (process.rs).
+    "Win32_System_RemoteDesktop",
+    # EVENT_TRACE_LOGFILEW holds a time zone.
+    "Win32_System_Time",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

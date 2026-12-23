@@ -106,6 +106,21 @@ pub fn remove(env: &Env<'_>, progress: &mut Progress<'_>) -> bool {
     }
 }
 
+/// Uninstall's removal of the overlay from the programs that start when the
+/// user who uninstalls signs in. One that is not there is not mentioned. In
+/// another user's list it stays and does nothing: Windows passes over a
+/// program that is not there.
+pub fn remove_overlay_start(env: &Env<'_>, progress: &mut Progress<'_>) {
+    match env.installed_apps.remove_overlay_start() {
+        Ok(true) => progress.say("Removed the overlay from the programs that start at sign-in."),
+        Ok(false) => {}
+        Err(reason) => progress.warn(format!(
+            "The overlay could not be taken out of the programs that start at sign-in ({reason}). \
+             It starts no more, but Windows still lists it."
+        )),
+    }
+}
+
 /// A value's data in words, for a difference. Pure.
 fn describe(data: &RegData) -> String {
     match data {

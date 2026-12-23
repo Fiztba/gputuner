@@ -94,6 +94,7 @@ mod power;
 mod profiles;
 mod report;
 mod safeguard;
+mod search;
 mod settings;
 mod start;
 mod tuning;
@@ -599,6 +600,8 @@ mod tests_raised_start_aside;
 mod tests_raised_start_draft;
 #[cfg(test)]
 mod tests_safeguard;
+#[cfg(test)]
+mod tests_search;
 #[cfg(test)]
 mod tests_retake;
 #[cfg(test)]

@@ -31,11 +31,13 @@ use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING};
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
-use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+};
 
 use crate::file_info::file_info;
 use crate::secure_dir::{self, SecureDirError};
@@ -163,12 +165,12 @@ pub fn legacy_data_dirs() -> Result<Vec<PathBuf>, DirsError> {
     Ok(LEGACY_DIR_NAMES.iter().map(|name| root.join(name)).collect())
 }
 
-/// The Program Files folder as the known-folder API gives it.
-fn program_files() -> Result<String, DirsError> {
+/// A folder as the known-folder API gives it; `what` names it in an error.
+fn known_folder(id: &GUID, what: &'static str) -> Result<String, DirsError> {
     const CALL: &str = "SHGetKnownFolderPath";
-    // SAFETY: the folder id is a static GUID; no token means the current
+    // SAFETY: the folder id outlives the call; no token means the current
     // user, and the call hands back one allocation or an error.
-    let text = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }
+    let text = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }
         .map_err(|e| DirsError::Api { call: CALL, code: e.code().0 as u32 })?;
     // SAFETY: on success the pointer is a NUL-terminated UTF-16 string that
     // stays allocated until the CoTaskMemFree below.
@@ -176,7 +178,15 @@ fn program_files() -> Result<String, DirsError> {
     // SAFETY: the string was allocated by SHGetKnownFolderPath, which names
     // CoTaskMemFree as its release; it is freed once and not used again.
     unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };
-    path.map_err(|_| DirsError::NotLocalDrive { what: "Program Files folder", path: String::new() })
+    path.map_err(|_| DirsError::NotLocalDrive { what, path: String::new() })
+}
+
+/// The folder of this Windows user's own choices, `GPUTuner2` in the local
+/// application data. The programs that run with the user's rights keep
+/// files there; the service never reads it.
+pub fn user_data_dir() -> Result<PathBuf, DirsError> {
+    let local = known_folder(&FOLDERID_LocalAppData, "local application data folder")?;
+    Ok(PathBuf::from(local).join(DATA_DIR_NAME))
 }
 
 /// The program folder, `GPUTuner2` in the Program Files folder, where
@@ -186,7 +196,7 @@ fn program_files() -> Result<String, DirsError> {
 /// and is not judged here.
 pub fn program_dir() -> Result<PathBuf, DirsError> {
     const WHAT: &str = "Program Files folder";
-    let path = program_files()?;
+    let path = known_folder(&FOLDERID_ProgramFiles, WHAT)?;
     let refused = |path: String| DirsError::NotLocalDrive { what: WHAT, path };
     let Some(root) = volume_root(&path).filter(|_| is_drive_path(&path)) else {
         return Err(refused(path));

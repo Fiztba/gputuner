@@ -51,6 +51,9 @@ struct FakeGpu {
     most_under_way: usize,
     /// Groups it does in a millisecond.
     per_ms: f64,
+    /// Whether its memory is slower by a tenth from the third minute on, as
+    /// when it got hot.
+    memory_heats: bool,
 }
 
 impl FakeGpu {
@@ -63,6 +66,7 @@ impl FakeGpu {
             under_way: VecDeque::new(),
             most_under_way: 0,
             per_ms: 200.0,
+            memory_heats: false,
         }
     }
 
@@ -102,6 +106,11 @@ impl Device for FakeGpu {
         // The narrow work takes as long as its groups work.
         let took_ms = match ask.kernel {
             Kernel::Narrow => f64::from(ask.rounds) / 5_000.0,
+            Kernel::MemoryWrite | Kernel::MemoryCheck
+                if self.memory_heats && self.clock.ms.get() >= 120_000 =>
+            {
+                f64::from(groups) / self.per_ms / 0.9
+            }
             _ => f64::from(groups) / self.per_ms,
         };
         self.clock.ms.set(self.clock.ms.get() + (took_ms.ceil() as u64).max(1));
@@ -177,6 +186,35 @@ fn a_whole_cycle_is_clean_and_checks_every_kind_of_work() {
     for name in ["heavy", "memory", "middle", "integers", "narrow", "bursts"] {
         assert!(run.said.iter().any(|(_, phase)| *phase == name), "{name}");
     }
+}
+
+#[test]
+fn the_speed_of_the_memory_is_that_of_the_last_whole_stretch_of_it() {
+    // 200 groups in a millisecond.
+    let own = 200_000.0 * GROUP_BYTES as f64;
+    let speed = |plan: &Plan, heats: bool, enough_at_ms: u64| {
+        let clock = FakeClock::default();
+        let mut gpu = FakeGpu::new(&clock, Fault::None);
+        gpu.memory_heats = heats;
+        let (stop, enough) = (AtomicBool::new(false), AtomicBool::new(false));
+        let mut say = |progress: Progress<'_>| {
+            enough.fetch_or(progress.at_ms >= enough_at_ms, Ordering::Relaxed);
+        };
+        let run = Run::new(&mut gpu, &clock, &mut say, &stop).until(&enough);
+        let (outcome, totals) = run.go(plan);
+        assert_eq!(outcome, Outcome::Clean);
+        totals.memory_bytes_per_s
+    };
+    let near = |speed: Option<f64>, share: f64| {
+        let part = speed.expect("it was measured") / own;
+        assert!((part / share - 1.0).abs() < 0.001, "{part}");
+    };
+    near(speed(&Plan::memory(60), false, u64::MAX), 1.0);
+    // Hot in the end, whatever it was before.
+    near(speed(&Plan::memory(240), true, u64::MAX), 0.9);
+    // One that was cut short does not count: the minute before does.
+    near(speed(&Plan::memory(240), true, 140_000), 1.0);
+    assert_eq!(speed(&Plan::steady(Work::Floats, 20), false, u64::MAX), None);
 }
 
 #[test]

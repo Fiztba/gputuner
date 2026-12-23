@@ -798,6 +798,21 @@ pub fn limit_shape(
     shape_at(&points, offset_khz, at, vf_step_khz(&curve.points))
 }
 
+/// The voltage limit at which `curve`, raised by `offset_khz`, still reaches
+/// `frequency_khz` to the nearest step: the voltage of the first changeable
+/// point that does. `None` when none does or only the last, which is no
+/// limit, and when a point below it was not read. Pure.
+pub fn limit_reaching(curve: &VfCurve, offset_khz: i32, frequency_khz: u32) -> Option<u32> {
+    let points = points_of(curve).ok()?;
+    let least = i64::from(frequency_khz) - vf_step_khz(&curve.points) / 2;
+    for point in &points[..points.len() - 1] {
+        if stock_of(point).ok()? + i64::from(offset_khz) >= least {
+            return point.voltage_uv;
+        }
+    }
+    None
+}
+
 /// The offsets a shape makes on `curve` and the shape as what is applied
 /// holds it: its limit the voltage of the point it was taken at (a limit of
 /// 905 mV taken at the point at 900 mV is 900 mV); a limit at or above the

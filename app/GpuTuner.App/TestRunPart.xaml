@@ -4,23 +4,6 @@
              xmlns:ui="clr-namespace:GpuTuner.App.Controls">
     <!-- What a card of the Tests page shows of its test while that runs, under the time left: a bar,
          three readings and Stop. Its DataContext is the TestsViewModel. -->
-    <UserControl.Resources>
-        <Style x:Key="TimeBar" TargetType="ProgressBar">
-            <Setter Property="Height" Value="4" />
-            <Setter Property="Focusable" Value="False" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ProgressBar">
-                        <Grid>
-                            <Border x:Name="PART_Track" CornerRadius="2" Background="{DynamicResource ControlBorderBrush}" />
-                            <Border x:Name="PART_Indicator" CornerRadius="2" HorizontalAlignment="Left"
-                                    Background="{DynamicResource AccentBrush}" />
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </UserControl.Resources>
     <StackPanel>
         <ProgressBar x:Name="TimeBar" Style="{StaticResource TimeBar}" Margin="0,12,0,0"
                      Minimum="0" Maximum="{Binding Seconds, Mode=OneWay}" Value="{Binding Lasted, Mode=OneWay}"

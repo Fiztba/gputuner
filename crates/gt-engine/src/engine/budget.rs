@@ -126,6 +126,11 @@ impl Engine {
                 "a test of a tune is under way; start the calibration after it".to_owned(),
             ));
         }
+        if self.search_under_way() {
+            return Err(BudgetError::WrongState(
+                "the auto-tuner is at work; start the calibration after it".to_owned(),
+            ));
+        }
         self.tuning.budget.start(&self.budget_ctx(), step, who)
     }
 

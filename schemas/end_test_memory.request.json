@@ -1,0 +1,12 @@
+{
+  "id": 142,
+  "method": "end_test",
+  "params": {
+    "id": 1762791000,
+    "end": "clean",
+    "detail": null,
+    "every_kind_checked": true,
+    "checks": 2210034112,
+    "memory_bytes_per_s": 545900000000
+  }
+}

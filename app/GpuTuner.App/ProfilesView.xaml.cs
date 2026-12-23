@@ -35,6 +35,11 @@ public partial class ProfilesView : UserControl
         if (TuningCard is { } card && RowOf(sender) is { } row) await card.KeepProfileAsync(row.Id);
     }
 
+    private async void OnLowerProfile(object sender, RoutedEventArgs e)
+    {
+        if (TuningCard is { } card && RowOf(sender) is { } row) await card.LowerProfileAsync(row.Id);
+    }
+
     // The card asks "Delete the profile ...?" once before it sends anything.
     private async void OnDeleteProfile(object sender, RoutedEventArgs e)
     {

@@ -53,6 +53,9 @@ pub(crate) struct Request<'p> {
 const COMPARED: &str = "a comparison is under way on this GPU, which switches what is applied \
                         off and on; stop it first, then apply";
 
+/// Why nothing is applied while a search is under way.
+const SEARCHED: &str = "the auto-tuner is at work; stop it first, then apply";
+
 impl<'p> Request<'p> {
     /// Values a client with `level` named directly.
     pub(crate) fn manual(values: &TuningValues, level: ApplyLevel) -> Self {
@@ -623,7 +626,17 @@ impl Tuning {
         request: &Request<'_>,
     ) -> Result<Applied, TuningError> {
         let _op = self.begin();
+        self.not_while_searching()?;
         self.apply_locked(home, target, request)
+    }
+
+    /// Refuses what a client asks for while the auto-tuner searches: it puts
+    /// its own values in force, one after the other.
+    fn not_while_searching(&self) -> Result<(), TuningError> {
+        if self.search.under_way() {
+            return Err(TuningError::NotAvailable(SEARCHED.to_owned()));
+        }
+        Ok(())
     }
 
     /// Applies the stored profile `id` to `target`, with the source
@@ -638,6 +651,7 @@ impl Tuning {
         level: ApplyLevel,
     ) -> Result<Applied, TuningError> {
         let _op = self.begin();
+        self.not_while_searching()?;
         self.profiles.reload_if_unreadable(home);
         if let Some(unreadable) = self.profiles.unreadable() {
             return Err(TuningError::NotAvailable(format!(

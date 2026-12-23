@@ -289,7 +289,8 @@ public sealed partial class TuningViewModel
             CanSetAtStart: MayMark(HasBattery ? profile.Automatic.Mains : profile.Automatic.Any),
             ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value) : string.Empty,
             CanSetOnBattery: MayMark(profile.Automatic.Battery),
-            HasBattery: HasBattery);
+            HasBattery: HasBattery,
+            CanLower: idle && !_loads.Values.Any(other => other.Holds(profile.Id)));
 
         // A mark that is there can always be taken away.
         bool MayMark(bool marked) => idle && profile.CanApplyAutomatically && ((!needsElevation && !needsTest) || marked);

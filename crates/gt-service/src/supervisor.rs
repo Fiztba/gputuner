@@ -37,6 +37,9 @@
 //! nothing of a GPU for ten seconds that it read before
 //! ([`Engine::lost_touch`]), it is closed here and discovery runs at once,
 //! as when an adapter came back; not again within [`OPEN_ANEW_PACE`].
+//! The auto-tuner's search expects such resets: it asks for the same at once
+//! and every time ([`Engine::search_wants_driver_anew`]), and while it runs a
+//! step it is not done for any other reason.
 //!
 //! A thread stuck in a vendor call cannot be cancelled. So nothing here
 //! waits without a limit, and when a limit passes the service is told to
@@ -564,26 +567,35 @@ impl Supervisor {
     }
 
     /// Closes the engine in use when it no longer reads a GPU it read before,
-    /// so that the discovery made next opens the vendor's libraries anew.
-    /// Whether it did. Not while an operation is under way: this looks again
-    /// a moment later.
+    /// or when a search saw a reset of the graphics driver, so that the
+    /// discovery made next opens the vendor's libraries anew. Whether it did.
+    /// Not while an operation is under way: this looks again a moment later.
     fn open_anew(&self, notes: &mut Notes) -> bool {
         let Some(engine) = self.slot.get() else { return false };
-        let lost = engine.lost_touch();
-        let recent = notes.opened_anew.is_some_and(|at| at.elapsed() < self.timing.open_anew_pace);
-        if lost.is_empty() || recent || self.stop.is_set() {
+        if self.stop.is_set() {
+            return false;
+        }
+        let searching = engine.search_wants_driver_anew();
+        let lost = if searching { Vec::new() } else { engine.lost_touch() };
+        let recent = || notes.opened_anew.is_some_and(|at| at.elapsed() < self.timing.open_anew_pace);
+        if !searching && (lost.is_empty() || recent() || engine.search_needs_driver_as_it_is()) {
             return false;
         }
         let Some(report) = engine.close_to_open_anew(self.timing.adapter_close) else {
             return false;
         };
-        notes.opened_anew = Some(Instant::now());
-        let gpus: Vec<&str> = lost.iter().map(|gpu| gpu.as_str()).collect();
+        let why = if searching {
+            // Not counted against the pace: a search has few of them.
+            "search: the graphics driver was reset".to_owned()
+        } else {
+            notes.opened_anew = Some(Instant::now());
+            let gpus: Vec<&str> = lost.iter().map(|gpu| gpu.as_str()).collect();
+            let gpus = gpus.join(", ");
+            format!("nothing was read of {gpus} for ten seconds, as after a reset of the graphics driver")
+        };
         log::line(&format!(
-            "nothing was read of {} for ten seconds, as after a reset of the graphics driver: the \
-             engine in use was closed ({}) and hardware discovery runs now, which opens the \
-             vendor's libraries anew",
-            gpus.join(", "),
+            "{why}: the engine in use was closed ({}) and hardware discovery runs now, which opens \
+             the vendor's libraries anew",
             report.summary()
         ));
         true

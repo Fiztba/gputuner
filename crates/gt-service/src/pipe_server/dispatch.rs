@@ -14,7 +14,7 @@
 //! `start_calibration`, `cancel_calibration`, `set_system_reserve`,
 //! `set_budget_enabled` and `set_total_draw_limit` in `budget`, and
 //! `get_test`, `start_test`, `report_test`, `end_test` and `cancel_test` in
-//! `validation`.
+//! `validation`, the auto-tuner's search in `search`.
 
 use gt_core::BatteryAssistStats;
 use gt_engine::{Engine, SetAdapterRatingError};
@@ -29,6 +29,7 @@ use super::history::{fit_history, history_cap, system_history_cap};
 use super::power::get_power_policies;
 use super::profiles::list_profiles;
 use super::session::{Failure, Session};
+use super::search::get_search;
 use super::validation::get_test;
 use super::STARTING_MESSAGE;
 use crate::access;
@@ -59,6 +60,23 @@ fn known_gpu(engine: &Engine, gpu: &gt_core::GpuId) -> Result<(), Failure> {
 
 fn interval_ms(engine: &Engine) -> u32 {
     u32::try_from(engine.sampler_config().interval_ms()).unwrap_or(u32::MAX)
+}
+
+impl Session {
+    /// Answers `get_frames`: a program of the client's own Windows session,
+    /// and no other, whoever asks.
+    fn get_frames(&self, params: Value) -> Result<Value, Failure> {
+        let p = parse::<m::GetFrames>(params)?;
+        let session = gt_platform::process::session_of(p.pid);
+        if session.is_none() || session != self.pipe.client_session() {
+            let message = format!("no program with the process id {} runs in your session", p.pid);
+            return Err((ErrorCode::NotFound, message));
+        }
+        let asked = self.ctx.frames.ask(self.number, p.pid, p.series, p.after);
+        let (new, lost) = asked.map_err(|why| (ErrorCode::NotAvailable, why))?;
+        let (series, next, frames_us) = (new.series, new.next, new.frames_us);
+        reply::<m::GetFrames>(m::GetFramesResult { series, next, frames_us, lost })
+    }
 }
 
 fn hello(params: Value) -> Result<Value, Failure> {
@@ -195,6 +213,13 @@ impl Session {
             | Method::SwitchTest
             | Method::EndTest
             | Method::CancelTest => self.test_write(method, params),
+            // Reached only by a client found to hold `tune`. A step **writes
+            // to hardware** the values it tries; the end of a search applies
+            // what was found, or what was applied before.
+            Method::StartSearch
+            | Method::NextSearchStep
+            | Method::CancelSearch
+            | Method::DiscardSearch => self.search_write(method, params),
             _ => {
                 let engine = self.engine().ok_or_else(starting)?;
                 self.read(&engine, method, params)
@@ -332,6 +357,10 @@ impl Session {
             Method::GetBudget => get_budget(engine, params),
             // From memory.
             Method::GetTest => get_test(engine, params),
+            // From memory.
+            Method::GetSearch => get_search(engine, params),
+            // From the trace of presents, which runs while it is asked for.
+            Method::GetFrames => self.get_frames(params),
             // Answered by `dispatch` before an engine is looked up.
             Method::Hello
             | Method::SetAdapterRating
@@ -358,7 +387,11 @@ impl Session {
             | Method::ReportTest
             | Method::SwitchTest
             | Method::EndTest
-            | Method::CancelTest => {
+            | Method::CancelTest
+            | Method::StartSearch
+            | Method::NextSearchStep
+            | Method::CancelSearch
+            | Method::DiscardSearch => {
                 Err((ErrorCode::Internal, "this method is answered elsewhere".to_owned()))
             }
         }

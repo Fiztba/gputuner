@@ -275,7 +275,9 @@ pub(super) fn write_with_target(
 /// The order is the fixed one of [`ControlId::ALL`].
 ///
 /// Only apply and the three ways of putting values back call this, each
-/// with the journal already written.
+/// with the journal already written, and a search that gives a GPU its own
+/// power limit back after a reset of the driver, which is no value of this
+/// app's and in no journal.
 pub(super) fn write_and_verify(
     target: &Target<'_>,
     values: &TuningValues,
@@ -325,7 +327,7 @@ pub(super) enum PutBack {
 }
 
 /// `values` without the controls in `settled`.
-pub(super) fn without(values: &TuningValues, settled: &[ControlId]) -> TuningValues {
+pub(crate) fn without(values: &TuningValues, settled: &[ControlId]) -> TuningValues {
     let kept = named(values).into_iter().filter(|(id, _)| !settled.contains(id));
     kept.fold(TuningValues::default(), |rest, (id, _)| rest.overlaid_with(&values.only(id)))
 }

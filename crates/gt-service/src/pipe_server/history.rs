@@ -158,6 +158,7 @@ pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Opt
         EngineEvent::CpuCap { state } => cpu_cap_event(state),
         EngineEvent::Budget { state } => budget_event(state),
         EngineEvent::Test { state } => test_event(state),
+        EngineEvent::Search { state } => search_event(state),
     }
 }
 
@@ -167,6 +168,14 @@ pub fn message_for(event: EngineEvent, filter: Option<&[gt_core::GpuId]>) -> Opt
 pub fn test_event(state: gt_core::validation::TestState) -> Option<Event> {
     let data = serde_json::to_value(m::TestEvent { state }).ok()?;
     Some(Event::new(m::TEST_EVENT, data))
+}
+
+/// The `search` event a subscriber is sent when a search of the auto-tuner
+/// began, went on or ended (see `schemas/search.event.json`). No GPU filter
+/// holds it back either.
+pub fn search_event(state: gt_core::search::SearchState) -> Option<Event> {
+    let data = serde_json::to_value(m::SearchEvent { state }).ok()?;
+    Some(Event::new(m::SEARCH_EVENT, data))
 }
 
 /// The `budget` event a subscriber is sent when the adapter power budget's

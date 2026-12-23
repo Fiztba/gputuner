@@ -88,6 +88,7 @@ fn context(limits: Limits) -> Context {
             crate::testing::HandWatcher::new(Vec::new()),
             crate::adapters::CLOSE_LIMIT,
         ),
+        frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
     }
 }
 

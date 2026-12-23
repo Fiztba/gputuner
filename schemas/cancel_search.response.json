@@ -1,0 +1,22 @@
+{
+  "id": 105,
+  "ok": true,
+  "result": {
+    "state": {
+      "run": {
+        "id": 1762800000,
+        "gpu": "pci-10de-2860-0100",
+        "goal": "faster",
+        "stage": "climbing",
+        "offset_khz": 60000,
+        "held_khz": 30000,
+        "failures": [],
+        "started_at_unix_s": 1762800000,
+        "left_s": 1710,
+        "stopping": true
+      },
+      "left": null,
+      "last": null
+    }
+  }
+}

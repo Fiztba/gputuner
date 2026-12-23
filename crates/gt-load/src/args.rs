@@ -9,7 +9,8 @@ It changes no setting. It makes the GPU draw full power while it runs.
 
   gputuner-load --list
   gputuner-load [--luid <number> | --pci <ids>] [--seconds <1 to 3600>]
-                [--work cycle|integers|floats|narrow|memory|compare]
+                [--work cycle|hard|memory-cycle|compare]
+                [--work integers|floats|narrow|memory]
                 [--memory-mb <number>] [--until-input-ends]
 
 --pci takes vendor:device[:subsystem vendor:subsystem device], each in hex.
@@ -18,6 +19,10 @@ Without --luid and --pci the machine must have exactly one GPU. With
 that says enough it ends as if its time were up. It prints one
 JSON line a second and one at the end. It ends with 0 when every answer was
 right, 2 when one was wrong, 3 when the GPU could not be used, 1 otherwise.
+
+--work hard is the cycle of the auto-tuner's search, with more of the quick
+changes between work and rest. --work memory-cycle is that of its search for
+the memory clock, with more memory; it ends with how fast the memory was.
 
 --work compare measures how fast the GPU is with two settings in turn. It
 changes neither: it says which of the two is next, and measures once it reads
@@ -113,6 +118,8 @@ fn number(text: &str) -> Option<u64> {
 /// is wrong with it.
 pub fn read(args: &[String]) -> Result<Task, String> {
     let (mut which, mut work, mut seconds) = (Which::Only, None, None);
+    // One of the minutes that are gone through, where no single work is named.
+    let mut minute: fn(u64) -> Plan = Plan::cycle;
     let mut compare = false;
     let mut most_memory = u64::MAX;
     let mut until_input_ends = false;
@@ -137,9 +144,13 @@ pub fn read(args: &[String]) -> Result<Task, String> {
             "--work" => {
                 let named = value()?;
                 compare = named == "compare";
+                minute = match named.as_str() {
+                    "hard" => Plan::hard,
+                    "memory-cycle" => Plan::memory,
+                    _ => Plan::cycle,
+                };
                 work = match named.as_str() {
-                    "compare" => None,
-                    "cycle" => None,
+                    "compare" | "cycle" | "hard" | "memory-cycle" => None,
                     "integers" => Some(Work::Integers),
                     "floats" => Some(Work::Floats),
                     "narrow" => Some(Work::Narrow),
@@ -171,7 +182,10 @@ pub fn read(args: &[String]) -> Result<Task, String> {
         };
     }
     let seconds = seconds.unwrap_or(60);
-    let plan = work.map_or_else(|| Plan::cycle(seconds), |work| Plan::steady(work, seconds));
+    let plan = match work {
+        Some(work) => Plan::steady(work, seconds),
+        None => minute(seconds),
+    };
     Ok(Task::Run { which, plan, most_memory, until_input_ends })
 }
 
@@ -218,6 +232,14 @@ mod tests {
             })
         );
         assert_eq!(told("--list"), Ok(Task::List));
+        let plan = |line: &str| match told(line) {
+            Ok(Task::Run { plan, .. }) => plan,
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(plan("--work hard --seconds 540"), Plan::hard(540));
+        assert_eq!(plan("--work memory-cycle --seconds 60"), Plan::memory(60));
+        // The last one named counts.
+        assert_eq!(plan("--work hard --work cycle"), Plan::cycle(60));
         let compared = Task::Compare { which: Which::Software, most_memory: 64 << 20 };
         assert_eq!(told("--software --work compare --memory-mb 64"), Ok(compared));
         assert_eq!(told("--seconds 5 --help"), Ok(Task::Help));

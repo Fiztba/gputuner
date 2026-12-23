@@ -213,6 +213,11 @@ impl InstalledApps for RealInstalledApps {
         installed_apps::delete_key(Root::LocalMachine, installed_apps::UNINSTALL_KEY_PATH)
             .map_err(|e| e.to_string())
     }
+
+    fn remove_overlay_start(&self) -> Result<bool, String> {
+        let (path, name) = (installed_apps::RUN_KEY_PATH, gt_platform::OVERLAY_RUN_VALUE);
+        installed_apps::delete_value(Root::CurrentUser, path, name).map_err(|e| e.to_string())
+    }
 }
 
 /// The hooks against the real machine.

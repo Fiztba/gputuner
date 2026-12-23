@@ -101,7 +101,7 @@ fn the_unpack_folder_and_its_files_carry_exactly_the_staging_folders_access_list
     let payload = Payload::parse(&bytes).unwrap();
     let mut written = Vec::new();
     unpack_files(&dir, &payload, &cabinet(), &temp.trust, &mut written).unwrap();
-    assert_eq!(written.len(), 4);
+    assert_eq!(written.len(), 5);
 
     let me = token::current_process_token_facts().unwrap().user_sid;
     // The staging folder's list (gt-cli's STAGING_KIND is Kind::Data):

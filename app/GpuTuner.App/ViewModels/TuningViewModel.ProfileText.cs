@@ -117,6 +117,9 @@ public sealed partial class TuningViewModel
     {
         var (words, reason) = profile.State switch
         {
+            // Its trial was put back, or its values were tested by hand.
+            ProfileState.Untested when profile.Tests?.Stability?.Outcome == TestOutcome.Passed =>
+                ("Not kept yet", null),
             ProfileState.Untested => ("Not tried yet", null),
             ProfileState.OnTrial => ("On trial", "applied, and not yet kept"),
             ProfileState.Kept => ("Kept", null),
@@ -155,6 +158,16 @@ public sealed partial class TuningViewModel
     /// <summary>The result line after the service marked the applied profile as kept.</summary>
     internal static string ProfileKeptMessage(string? name, KeepResult result) =>
         $"Kept {ProfileNamed(result?.Profile?.Name ?? name)}: it is no longer on trial.";
+
+    /// <summary>In the row of a profile that failed with a raised core clock.</summary>
+    public const string LowerText = "Lower by 30 MHz";
+
+    internal const long LowerByKhz = 30_000;
+
+    /// <summary>The result line after the service stored a profile with a lower core clock.</summary>
+    internal static string ProfileLoweredMessage(string? name, PutProfileResult result) =>
+        $"Lowered {ProfileNamed(result?.Profile?.Name ?? name)}: "
+        + $"{DescribeValues(result?.Profile?.Values, null) ?? "its core clock is 30 MHz lower"}.";
 
     /// <summary>The result line after the service stored a new profile, in the words of what it stored.</summary>
     internal static string ProfileSavedMessage(

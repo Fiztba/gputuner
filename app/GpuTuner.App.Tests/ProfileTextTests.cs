@@ -67,6 +67,10 @@ public sealed class ProfileTextTests
             TuningViewModel.DescribeProfileState(Profile(state: state, detail: detail));
 
         Assert.Equal("Not tried yet.", State(ProfileState.Untested));
+        var passed = new TestResult(TestKind.Stability, TestOutcome.Passed, "every answer was right", 0,
+            null, null, "0.1.0", new TestFigures(600, 1, null, null, null, null, null, null, null));
+        Assert.Equal("Not kept yet.", TuningViewModel.DescribeProfileState(
+            Profile(state: ProfileState.Untested) with { Tests = new(Stability: passed) }));
         Assert.Equal("On trial: applied, and not yet kept.", State(ProfileState.OnTrial));
         Assert.Equal("Kept.", State(ProfileState.Kept));
         Assert.Equal(

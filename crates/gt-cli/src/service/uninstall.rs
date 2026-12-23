@@ -576,6 +576,7 @@ pub fn uninstall_reloading(
     // The entry under "Installed apps" goes with it; one that is not there
     // is not mentioned.
     let entry_left = installed_apps::remove(env, &mut progress);
+    installed_apps::remove_overlay_start(env, &mut progress);
     // The staging folder goes too, when it is trusted and holds nothing but
     // what stage puts there; otherwise it is left and said.
     let staging_left = staging::remove(env, program_dir, &mut progress);

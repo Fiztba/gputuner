@@ -32,7 +32,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientSessionId,
+    PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -177,6 +178,16 @@ impl Pipe {
     /// token.
     pub fn raw_handle(&self) -> HANDLE {
         self.handle.0
+    }
+
+    /// The Windows session of the connected client, or `None` when Windows
+    /// would not say.
+    pub fn client_session(&self) -> Option<u32> {
+        let mut session = 0;
+        // SAFETY: the handle is this instance's; `session` is a writable
+        // u32 that outlives the call.
+        unsafe { GetNamedPipeClientSessionId(self.handle.0, &mut session) }.ok()?;
+        Some(session)
     }
 
     /// True when the server is stopping, this client is being dropped, or

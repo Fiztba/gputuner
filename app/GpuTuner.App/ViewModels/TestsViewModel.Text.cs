@@ -30,6 +30,11 @@ public sealed partial class TestsViewModel
     public const string Measuring = "Measuring";
     public const string NoDifference = "No difference";
 
+    /// <summary>The name of the memory's speed among the tiles.</summary>
+    internal const string MemoryLabel = "Memory";
+    internal const string PowerLabel = "Power";
+    internal const string FullLoadLabel = "Full load";
+
     /// <summary>Why a tune may look as if it did nothing at full load.</summary>
     public const string HeatHeld = "The temperature limit held both back.";
 
@@ -181,16 +186,11 @@ public sealed partial class TestsViewModel
         static ComparedValue Tile(string label, string? difference) => new(label, difference ?? NoDifference, difference is null);
         var tiles = new List<ComparedValue>
         {
-            Tile("Full load", InWords(found.Full)),
+            Tile(FullLoadLabel, InWords(found.Full)),
             Tile("Light load", InWords(found.Narrow)),
-            Tile("Memory", InWords(found.Memory)),
+            Tile(MemoryLabel, InWords(found.Memory)),
         };
-        if (found is { PowerOwnMw: { } ownMw, PowerTuneMw: { } tuneMw })
-        {
-            var watts = (long)Math.Round((tuneMw - ownMw) / 1000.0, MidpointRounding.AwayFromZero);
-            var same = watts == 0 || Math.Abs(tuneMw - ownMw) * 100 < ownMw;
-            tiles.Add(Tile("Power", same ? null : string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(watts)} W {(watts > 0 ? "more" : "less")}")));
-        }
+        if (found is { PowerOwnMw: not null, PowerTuneMw: not null }) tiles.Add(Tile(PowerLabel, PowerText(found)));
 
         if (found is { CoreTempOwnMc: { } ownMc, CoreTempTuneMc: { } tuneMc })
         {
@@ -200,6 +200,15 @@ public sealed partial class TestsViewModel
         }
 
         return tiles;
+    }
+
+    /// <summary>"17 W less"; null where no difference was measured.</summary>
+    internal static string? PowerText(Comparison found)
+    {
+        if (found is not { PowerOwnMw: { } ownMw, PowerTuneMw: { } tuneMw }) return null;
+        var watts = (long)Math.Round((tuneMw - ownMw) / 1000.0, MidpointRounding.AwayFromZero);
+        var same = watts == 0 || Math.Abs(tuneMw - ownMw) * 100 < ownMw;
+        return same ? null : string.Create(CultureInfo.InvariantCulture, $"{Math.Abs(watts)} W {(watts > 0 ? "more" : "less")}");
     }
 
     /// <summary>One comparison in full, for Details: what was measured, also where it is no difference.</summary>

@@ -172,6 +172,18 @@ impl Tuning {
         level: ApplyLevel,
     ) -> Result<Profile, ProfileError> {
         let _op = self.begin();
+        self.put_profile_locked(home, draft, gpu, target_of, level)
+    }
+
+    /// [`Tuning::put_profile`] for a caller that holds the operation.
+    pub(crate) fn put_profile_locked<'a>(
+        &self,
+        home: &Home<'_>,
+        draft: &ProfileDraft,
+        gpu: Option<&DraftGpu>,
+        target_of: impl Fn(&PciIds) -> Option<Target<'a>>,
+        level: ApplyLevel,
+    ) -> Result<Profile, ProfileError> {
         let put = self.profiles.change_marked(home, |list, marks| {
             let was = draft.id.as_ref().and_then(|id| list.iter().find(|p| &p.id == id)).cloned();
             let was_override = was.as_ref().is_some_and(|was| marks.contains(&was.id));

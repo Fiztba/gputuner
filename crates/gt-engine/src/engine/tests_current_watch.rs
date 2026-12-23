@@ -19,15 +19,16 @@ fn rig(name: &str) -> PowerRig {
 }
 
 #[test]
-fn the_watch_notices_a_current_limit_changed_behind_its_back_and_writes_nothing() {
+fn the_watch_notices_a_current_limit_changed_behind_its_back_and_puts_the_other_back() {
     let rig = rig("current-dropped");
     rig.apply(amps(Some(188_000), Some(12_000), None)).unwrap();
     rig.written();
     assert!(rig.engine.check_applied().is_empty(), "still there");
     // The driver puts the core rail back by itself.
     rig.controls.current_limit(CORE).set_current(189_000);
-    let dropped = rig.engine.check_applied();
-    let [state] = &dropped[..] else { panic!("one GPU dropped: {dropped:?}") };
+    let (dropped, lines) = rig.engine.check_applied_logged();
+    assert!(dropped.is_empty() && lines.len() == 1, "{dropped:?} {lines:?}");
+    let state = rig.state();
     assert_eq!(state.status, TuningStatus::None);
     let incident = state.last_incident.as_ref().expect("an incident");
     assert_eq!(incident.kind, IncidentKind::Dropped);
@@ -35,12 +36,11 @@ fn the_watch_notices_a_current_limit_changed_behind_its_back_and_writes_nothing(
         incident.detail,
         "the core rail current limit reads 189.0 A where 188.0 A was applied: the driver was \
          reset or another program changed it; the input current limit of 12.0 A, applied with \
-         it, is still in place: it is no longer watched, and nothing puts it back"
+         it, was put back to 12.434 A"
     );
-    assert!(rig.written().is_empty());
+    assert_eq!(rig.written(), [(INPUT, 12_434)], "what somebody else set is not written over");
     assert!(rig.journal().entries.is_empty());
     assert!(rig.engine.check_applied().is_empty(), "reported once");
-    assert_eq!(rig.controls.current_limit(INPUT).current(), Some(12_000));
     rig.finish();
 }
 

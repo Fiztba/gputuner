@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use gt_platform::hash::sha256_hex;
 use gt_platform::secure_dir::{self, SecureDirError};
 use gt_platform::{
-    dirs, CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME,
+    dirs, CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME,
     WINDOW_LIBRARY_NAMES,
 };
 use serde_json::{json, Value};
@@ -388,7 +388,7 @@ pub fn stage(env: &Env<'_>) -> Result<Staged, ActionError> {
     stage_from(env, None)
 }
 
-/// Stages the build (the four programs, and the window with its libraries
+/// Stages the build (the five programs, and the window with its libraries
 /// where the build holds them) from `from`, or from the folder this program is
 /// in when there is none.
 ///
@@ -458,7 +458,7 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     let mut contents: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut hashes = Vec::new();
     // The window and its libraries are optional in a build; where they are
-    // there, they are read and judged as the four programs are.
+    // there, they are read and judged as the five programs are.
     for name in installed_names() {
         let path = source_dir.join(name);
         let read = if name == WINDOW_EXE_NAME || is_library(name) {
@@ -597,9 +597,9 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
 fn trust_note(build: Build) -> String {
     let count = count_in_words(build.files().len());
     let run_by_administrators = if build.window() {
-        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME}, {LOAD_EXE_NAME} and {WINDOW_EXE_NAME}")
+        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME}, {LOAD_EXE_NAME}, {OVERLAY_EXE_NAME} and {WINDOW_EXE_NAME}")
     } else {
-        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME} and {LOAD_EXE_NAME}")
+        format!("{CLI_EXE_NAME}, {REMOVE_EXE_NAME}, {LOAD_EXE_NAME} and {OVERLAY_EXE_NAME}")
     };
     let libraries = if build.libraries() {
         format!(
@@ -656,13 +656,13 @@ pub fn to_json(staged: &Staged) -> Value {
              from: compare the SHA-256 values with the ones published for the release, or with a \
              build you trust, before install."
         } else if staged.window {
-            "These four files are what install will put in the program folder: the service \
+            "These files are what install will put in the program folder: the service \
              program, which it registers to run as SYSTEM, and the command line program, the \
              remove program and the window, which administrators run with their rights. Staging \
              checks nothing about where they came from: compare the SHA-256 values with the ones \
              published for the release, or with a build you trust, before install."
         } else {
-            "These three files are what install will put in the program folder: the service \
+            "These files are what install will put in the program folder: the service \
              program, which it registers to run as SYSTEM, and the command line program and the \
              remove program, which administrators run with their rights. Staging checks nothing \
              about where they came from: compare the SHA-256 values with the ones published for \

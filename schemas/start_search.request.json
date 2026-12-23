@@ -1,0 +1,10 @@
+{
+  "id": 102,
+  "method": "start_search",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "goal": "faster",
+    "load_version": "0.1.0",
+    "resume": false
+  }
+}

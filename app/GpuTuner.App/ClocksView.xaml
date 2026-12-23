@@ -1,4 +1,5 @@
 <UserControl x:Class="GpuTuner.App.ClocksView"
+             x:Name="View"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:GpuTuner.App"
@@ -9,15 +10,24 @@
          Tuning card, whose Apply, Put back, trial and Keep it shares with the Limits and Fans pages.
          There are no modes: the curve is pulled where it is drawn, and the core clock and the voltage
          limit are the same thing in numbers; the memory clock has a card of its own. No sentence says
-         what a clock is. -->
+         what a clock is. While the page is the auto-tuner's (AutoTunePart), the curve alone is left of
+         it, as it is in force. -->
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
         <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040" DataContext="{Binding TuningCard}">
-            <!-- The page's title and its state word -->
-            <WrapPanel x:Name="Header" Margin="0,0,0,4">
-                <TextBlock Text="{x:Static vm:VfText.Page}" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0,0,12,4" />
-                <ui:StateBadge x:Name="StateBadge" Kind="{Binding Clocks.Kind}" Text="{Binding Clocks.Word}" Margin="0,0,0,4"
-                               Visibility="{Binding Clocks.HasWord, Converter={StaticResource BoolToVisibility}}" />
-            </WrapPanel>
+            <!-- The page's title, its state word and the way to the auto-tuner -->
+            <DockPanel MinHeight="36" Margin="0,0,0,4">
+                <Button x:Name="AutoTuneButton" DockPanel.Dock="Right" Content="{x:Static vm:AutoTuneViewModel.Name}" Click="OnAutoTune"
+                        MinWidth="96" VerticalAlignment="Center" Margin="12,0,0,0"
+                        IsEnabled="{Binding DataContext.AutoTuneCard.CanOpen, ElementName=View}"
+                        Visibility="{Binding DataContext.AutoTuneCard.ShowsOpen, ElementName=View, Converter={StaticResource BoolToVisibility}}" />
+                <WrapPanel x:Name="Header" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Static vm:VfText.Page}" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0,0,12,4" />
+                    <Border Visibility="{Binding DataContext.AutoTuneCard.ShowsSettings, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                        <ui:StateBadge x:Name="StateBadge" Kind="{Binding Clocks.Kind}" Text="{Binding Clocks.Word}" Margin="0,0,0,4"
+                                       Visibility="{Binding Clocks.HasWord, Converter={StaticResource BoolToVisibility}}" />
+                    </Border>
+                </WrapPanel>
+            </DockPanel>
 
             <!-- The tuning could not be read, or the service is older than this window -->
             <ui:InfoBar x:Name="ProblemBar" Kind="Problem" Title="{Binding ProblemTitle}" Message="{Binding ProblemMessage}"
@@ -25,16 +35,22 @@
                         Visibility="{Binding HasProblem, Converter={StaticResource BoolToVisibility}}" />
 
             <!-- A profile or a raise on trial, and Keep: the Limits page's bar -->
-            <ui:InfoBar x:Name="TrialBar" Kind="Attention" Title="{Binding TrialTitle}"
-                        Message="{Binding TrialText}" Margin="0,16,0,0"
-                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}">
-                <Button x:Name="KeepTrialButton" Content="Keep" Style="{StaticResource PrimaryButton}" Click="OnKeepTrial"
-                        IsEnabled="{Binding CanKeepTrial}" MinWidth="80"
-                        AutomationProperties.Name="{Binding TrialTitle}" />
-            </ui:InfoBar>
-            <TextBlock x:Name="KeepMessageLine" Text="{Binding KeepMessage}" Style="{StaticResource Body}" TextWrapping="Wrap"
-                       Margin="0,8,0,0"
-                       Visibility="{Binding HasKeepMessage, Converter={StaticResource BoolToVisibility}}" />
+            <Border Visibility="{Binding DataContext.AutoTuneCard.ShowsSettings, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                <ui:InfoBar x:Name="TrialBar" Kind="Attention" Title="{Binding TrialTitle}"
+                            Message="{Binding TrialText}" Margin="0,16,0,0"
+                            Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}">
+                    <Button x:Name="KeepTrialButton" Content="Keep" Style="{StaticResource PrimaryButton}" Click="OnKeepTrial"
+                            IsEnabled="{Binding CanKeepTrial}" MinWidth="80"
+                            AutomationProperties.Name="{Binding TrialTitle}" />
+                </ui:InfoBar>
+            </Border>
+            <Border Visibility="{Binding DataContext.AutoTuneCard.ShowsKeepMessage, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock x:Name="KeepMessageLine" Text="{Binding KeepMessage}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                           Margin="0,8,0,0"
+                           Visibility="{Binding HasKeepMessage, Converter={StaticResource BoolToVisibility}}" />
+            </Border>
+
+            <local:AutoTunePart x:Name="AutoTune" DataContext="{Binding DataContext.AutoTuneCard, ElementName=View}" />
 
             <!-- The curve, and what it is in two numbers -->
             <Border x:Name="CurvePanel" Style="{StaticResource Card}" Margin="0,16,0,0"
@@ -58,56 +74,62 @@
                         </StackPanel>
                     </WrapPanel>
                     <ui:VfCurveEditor x:Name="CurveEditor" Curve="{Binding Clocks.Curve}" />
-                    <local:StepRowView x:Name="CoreClockRow" DataContext="{Binding Clocks.CoreClock}" Margin="0,16,0,0" />
-                    <local:StepRowView x:Name="VoltageLimitRow" DataContext="{Binding Clocks.VoltageLimit}" Margin="0,16,0,0" />
-                    <!-- Read-only: the words of a limit's row -->
-                    <TextBlock x:Name="NoteLine" Text="{Binding Clocks.Note}" Style="{StaticResource Caption}" Margin="0,16,0,0"
-                               TextWrapping="Wrap"
-                               Visibility="{Binding Clocks.HasNote, Converter={StaticResource BoolToVisibility}}" />
+                    <StackPanel Visibility="{Binding DataContext.AutoTuneCard.ShowsSettings, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                        <local:StepRowView x:Name="CoreClockRow" DataContext="{Binding Clocks.CoreClock}" Margin="0,16,0,0" />
+                        <local:StepRowView x:Name="VoltageLimitRow" DataContext="{Binding Clocks.VoltageLimit}" Margin="0,16,0,0" />
+                        <!-- Read-only: the words of a limit's row -->
+                        <TextBlock x:Name="NoteLine" Text="{Binding Clocks.Note}" Style="{StaticResource Caption}" Margin="0,16,0,0"
+                                   TextWrapping="Wrap"
+                                   Visibility="{Binding Clocks.HasNote, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
-            <!-- The memory clock; a line when it cannot be changed -->
-            <Border x:Name="MemClockPanel" Style="{StaticResource Card}" Margin="0,12,0,0"
-                    Visibility="{Binding Clocks.HasMemClock, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel>
-                    <local:StepRowView x:Name="MemoryClockRow" DataContext="{Binding Clocks.MemoryClock}"
-                                       Visibility="{Binding DataContext.Clocks.MemClockIsMain, ElementName=PageRoot, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock x:Name="MemClockLine" Text="{Binding Clocks.MemClock.DetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
-                               Visibility="{Binding Clocks.MemClockIsLine, Converter={StaticResource BoolToVisibility}}" />
-                </StackPanel>
-            </Border>
+            <StackPanel Visibility="{Binding DataContext.AutoTuneCard.ShowsSettings, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                <!-- The memory clock; a line when it cannot be changed -->
+                <Border x:Name="MemClockPanel" Style="{StaticResource Card}" Margin="0,12,0,0"
+                        Visibility="{Binding Clocks.HasMemClock, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <local:StepRowView x:Name="MemoryClockRow" DataContext="{Binding Clocks.MemoryClock}"
+                                           Visibility="{Binding DataContext.Clocks.MemClockIsMain, ElementName=PageRoot, Converter={StaticResource BoolToVisibility}}" />
+                        <TextBlock x:Name="MemClockLine" Text="{Binding Clocks.MemClock.DetailsLine}" Style="{StaticResource Body}" TextWrapping="Wrap"
+                                   Visibility="{Binding Clocks.MemClockIsLine, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
 
-            <!-- Said once for the page while the curve or the memory clock is not yet confirmed -->
-            <TextBlock x:Name="FirstChangeLine" Text="{Binding Clocks.FirstChange}" Style="{StaticResource Caption}"
-                       TextWrapping="Wrap" Margin="0,16,0,0"
-                       Visibility="{Binding Clocks.HasFirstChange, Converter={StaticResource BoolToVisibility}}" />
+                <!-- Said once for the page while the curve or the memory clock is not yet confirmed -->
+                <TextBlock x:Name="FirstChangeLine" Text="{Binding Clocks.FirstChange}" Style="{StaticResource Caption}"
+                           TextWrapping="Wrap" Margin="0,16,0,0"
+                           Visibility="{Binding Clocks.HasFirstChange, Converter={StaticResource BoolToVisibility}}" />
 
-            <!-- Apply and Put back: the Limits page's own -->
-            <WrapPanel Margin="0,16,0,0">
-                <Button x:Name="ApplyButton" Content="Apply" Click="OnApply" Style="{StaticResource PrimaryButton}"
-                        IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
-                        Visibility="{Binding ApplyIsPrimary, Converter={StaticResource BoolToVisibility}}" />
-                <Button x:Name="ApplyDuringTrial" Content="Apply" Click="OnApply"
-                        IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
-                        Visibility="{Binding HasTrial, Converter={StaticResource BoolToVisibility}}" />
-                <Button x:Name="PutBackButton" Content="Put back" Click="OnPutBack" MinWidth="96"
-                        IsEnabled="{Binding CanPutBack}" Margin="0,0,16,4" />
-            </WrapPanel>
+                <!-- Apply and Put back: the Limits page's own -->
+                <WrapPanel Margin="0,16,0,0">
+                    <Button x:Name="ApplyButton" Content="Apply" Click="OnApply" Style="{StaticResource PrimaryButton}"
+                            IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                            Visibility="{Binding DataContext.AutoTuneCard.ApplyIsPrimary, ElementName=View, Converter={StaticResource BoolToVisibility}}" />
+                    <Button x:Name="ApplyDuringTrial" Content="Apply" Click="OnApply"
+                            IsEnabled="{Binding CanApplyPending}" MinWidth="96" Margin="0,0,8,4"
+                            Visibility="{Binding DataContext.AutoTuneCard.ApplyIsStandard, ElementName=View, Converter={StaticResource BoolToVisibility}}" />
+                    <Button x:Name="PutBackButton" Content="Put back" Click="OnPutBack" MinWidth="96"
+                            IsEnabled="{Binding CanPutBack}" Margin="0,0,16,4" />
+                </WrapPanel>
+            </StackPanel>
             <!-- What the last Apply or Put back came to, a refusal in the service's words -->
-            <TextBlock x:Name="OutcomeLine" Text="{Binding OutcomeText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                       Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
-                <TextBlock.Style>
-                    <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding OutcomeIsError}" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
-                                <Setter Property="FontWeight" Value="SemiBold" />
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </TextBlock.Style>
-            </TextBlock>
+            <Border Visibility="{Binding DataContext.AutoTuneCard.ShowsOutcome, ElementName=View, Converter={StaticResource BoolToVisibility}}">
+                <TextBlock x:Name="OutcomeLine" Text="{Binding OutcomeText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                           Visibility="{Binding HasOutcome, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding OutcomeIsError}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource ProblemBrush}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

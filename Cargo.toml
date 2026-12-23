@@ -14,6 +14,7 @@ members = [
     "crates/gt-cli",
     "crates/gt-setup",
     "crates/gt-load",
+    "crates/gt-overlay",
 ]
 
 [workspace.package]
@@ -32,6 +33,7 @@ serde_json = "1"
 thiserror = "2"
 # Microsoft's official Windows API bindings. Each crate enables only the features it needs.
 windows = "0.62"
+windows-numerics = "0.3"
 
 # Workspace crates.
 gt-core = { path = "crates/gt-core" }

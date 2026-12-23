@@ -9,6 +9,9 @@ Usage: gputuner <command> [--json] [--direct]
 Commands:
   status             system, GPUs, capabilities, limits, baseline trust, latest sample
   monitor <seconds>  watch telemetry, then print power, temperature, clock and limiter summary
+  frames <seconds> [<process id>]
+                     measure the frame rate of a game, by default the one in front 5 s from
+                     now: average, 1% low and slowest frame (needs the service)
   baseline           recorded baseline of every GPU
   report             compatibility report as JSON
   adapter            show the stored power adapter rating
@@ -50,6 +53,17 @@ Commands:
                      Above factory maximum: a raised ceiling (gputuner override), elevated terminal
   tune revert        put back what was there before this app's first change (needs the
                      service; with several GPUs, --gpu <id>)
+  tune auto          what the auto-tuner does, one under way, and how the last one ended
+  tune auto [faster | quieter | memory] [--gpu <id>] --yes
+                     find how far the core clock can go: raise it until something fails, test
+                     what held for 20 minutes and measure what it gains (40 to 50 minutes;
+                     the screen may go black for a moment). The result is applied on trial.
+                     quieter: the GPU's own speed for the least power. memory: how far the
+                     memory clock can go. Ctrl+C stops it (needs the service)
+  tune auto continue --yes
+                     go on after the machine went down, below the value it happened at
+  tune auto stop     stop it; what was applied before is applied again
+  tune auto discard  forget one the machine went down under, and the last result
   profile            the stored profiles: what each sets, its state, whether it applies when
                      Windows starts, and which one is applied now
   profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]
@@ -194,9 +208,8 @@ The Windows service (all but status need an administrator terminal):
                      who serves the pipe, whether the folders and the installed programs
                      pass the trust check, and whether a staging folder is there (--json)
   service stage [--from <folder>]
-                     copy gputuner.exe, gputuner-remove.exe, gputuner-load.exe and
-                     gputuner-service.exe (and
-                     the window, where the build has one) to the staging folder
+                     copy the programs of a build (with the window, where it has
+                     one) to the staging folder
                      beside the program folder, which only administrators can change, and
                      print their SHA-256 values to compare with the published ones before
                      install (--json). With --from, from that folder: this is how the

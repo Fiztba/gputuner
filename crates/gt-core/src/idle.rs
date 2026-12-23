@@ -19,6 +19,11 @@ pub const REST_AFTER_UNUSED_SECONDS: u32 = 10;
 /// counters, from which the GPU counts as in use.
 pub const IN_USE_PERCENT: f64 = 1.0;
 
+/// The use of a GPU by its own driver's reading, in percent, from which it
+/// counts as in use whatever Windows' counters say. The service's own reading
+/// of an unused GPU shows up as 2 % at most.
+pub const IN_USE_BY_DRIVER_PERCENT: u32 = 10;
+
 /// How the service treats a GPU in a pass of its sampler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -75,7 +80,8 @@ pub struct GpuFacts {
     pub device_on: Option<bool>,
     /// Whether any of its engines was at [`IN_USE_PERCENT`] or more in the
     /// last second, by Windows' counters. `None` when they cannot be read
-    /// for this GPU: it then counts as in use.
+    /// for this GPU: it then counts as in use. Also `Some(true)` when the
+    /// GPU's driver said so ([`IN_USE_BY_DRIVER_PERCENT`]).
     pub in_use: Option<bool>,
     /// Whether a display is attached to it. A GPU that drives a screen
     /// cannot be switched off, so leaving it alone gains nothing and costs

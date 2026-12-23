@@ -30,11 +30,13 @@
 //! actions are dispatched before any connection is made: they never start
 //! the in-process engine and never connect as an ordinary client.
 
+mod auto;
 mod budget;
 mod validate;
 mod ceiling;
 mod commands;
 mod cpu_cap;
+mod frames;
 mod monitor;
 mod pipe;
 mod policies;
@@ -65,12 +67,14 @@ pub enum Command {
     Report,
     Adapter(AdapterAction),
     Tune(tune::Tune),
+    Auto(auto::Auto),
     Profile(profile::ProfileCommand),
     Policies(policies::Policies),
     Override(ceiling::Override),
     CpuCap(cpu_cap::Action),
     Budget(budget::Action),
     Test(validate::Test),
+    Frames(frames::Frames),
 }
 
 /// What `adapter` should do.
@@ -110,6 +114,9 @@ impl Command {
             }
             Self::Tune(tune) if tune.action.changes_hardware() => {
                 Some(CliError::TuningNeedsService(tune.action.command()))
+            }
+            Self::Auto(auto) if auto.action.changes_something() => {
+                Some(CliError::AutoTuneNeedsService(auto.action.command()))
             }
             Self::Profile(profile) if profile.action.changes_something() => {
                 Some(CliError::ProfilesNeedService(profile.action.command()))
@@ -364,6 +371,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
     // itself where it does not belong.
     let budget_yes = words.first() == Some(&"budget") && plan.take_yes();
     let test_yes = words.first() == Some(&"test") && plan.take_yes();
+    let auto_yes = words.starts_with(&["tune", "auto"]) && plan.take_yes();
     // The options of `override plan` and `override apply` belong to them
     // alone; `override` itself says so for its other actions.
     if words.first().is_some_and(|first| *first != "override") {
@@ -386,6 +394,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             let option = values.first_given().unwrap_or_default();
             return Err(usage(format!("{option} applies only to 'profile save'")));
         }
+        ["tune", "auto", rest @ ..] => Command::Auto(auto::parse(rest, gpu, auto_yes)?),
         ["tune", rest @ ..] => Command::Tune(tune::parse(rest, gpu)?),
         ["policies", rest @ ..] => Command::Policies(policies::parse(rest, gpu)?),
         ["override", rest @ ..] => Command::Override(ceiling::parse(rest, gpu, &plan)?),
@@ -397,6 +406,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
             ))
         }
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
+        ["frames", rest @ ..] => Command::Frames(frames::parse(rest)?),
         ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct, from, uninstall).map(Invocation::Service)
@@ -500,7 +510,8 @@ fn check_rights(
 /// remove-foreign`, `override keep`, `cpu-cap
 /// set`, `cpu-cap clear`, `budget calibrate --yes`, `budget cancel`,
 /// `budget reserve`, `budget on`, `budget off`, `budget limit`, `test
-/// stability --yes`, `test compare --yes`, `test cancel`) never falls back:
+/// stability --yes`, `test compare --yes`, `test cancel`, and `tune auto`
+/// with `--yes`, `stop` or `discard`) never falls back:
 /// without the service it is refused before any hardware is read
 /// in-process. The pipe is opened at the identification level, and at the
 /// impersonation level only for such a command, which needs `configure`,

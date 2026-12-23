@@ -81,12 +81,13 @@ public sealed class ProfilePanelTests
     }
 
     [Fact]
-    public void EachRowHasKeepApplyAndDeleteEachBoundToItsOwnSwitchAndNoWayUp()
+    public void EachRowHasItsButtonsEachBoundToItsOwnSwitchAndNoWayUp()
     {
         var buttons = Row().Descendants(Wpf + "Button").ToList();
 
         Assert.Equal(
             [
+                "{x:Static vm:TuningViewModel.LowerText}|OnLowerProfile|{Binding CanLower}|{Binding LowerLabel}|",
                 "Keep|OnKeepProfile|{Binding CanKeep}|{Binding KeepLabel}|{StaticResource PrimaryButton}",
                 "Apply|OnApplyProfile|{Binding CanApply}|{Binding ApplyLabel}|",
                 "Delete|OnDeleteProfile|{Binding CanDelete}|{Binding DeleteLabel}|",
@@ -94,7 +95,9 @@ public sealed class ProfilePanelTests
             buttons.Select(b =>
                 $"{Attr(b, "Content")}|{Attr(b, "Click")}|{Attr(b, "IsEnabled")}|{Attr(b, "AutomationProperties.Name")}|{Attr(b, "Style")}"));
         // Keep shows only on the profile on trial: at most one primary button in the list.
-        Assert.Contains("ShowsKeep", Attr(buttons[0], "Visibility"));
+        Assert.Contains("ShowsKeep", Attr(buttons[1], "Visibility"));
+        // A lower core clock is offered only by a profile that failed with a raised one.
+        Assert.Contains("ShowsLower", Attr(buttons[0], "Visibility"));
         // None is a default button: Enter must not apply or delete anything.
         Assert.DoesNotContain(Page().Descendants(Wpf + "Button"), b => Attr(b, "IsDefault") == "True");
         Assert.DoesNotContain("Elevation.RestartLabel", Page().ToString());

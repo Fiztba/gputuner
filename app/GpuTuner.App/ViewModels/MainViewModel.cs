@@ -83,7 +83,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <param name="postToUi">Marshals a callback onto the UI thread.</param>
     /// <param name="pipeName">The service's pipe; anything else is for tests.</param>
-    public MainViewModel(Action<Action> postToUi, string pipeName = Protocol.PipeName)
+    /// <param name="overlay">The overlay's program; anything but the default is for tests.</param>
+    /// <param name="userFolder">The folder of the overlay's files; anything but the default is for tests.</param>
+    public MainViewModel(
+        Action<Action> postToUi, string pipeName = Protocol.PipeName, IOverlayProgram? overlay = null, string? userFolder = null)
     {
         _postToUi = postToUi;
         _pipeName = pipeName;
@@ -125,6 +128,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 if (!HasTestsPage && SelectedPage == TestsPageIndex) SelectedPage = LimitsPageIndex;
             },
         };
+        AutoTuneCard = new AutoTuneViewModel(TuningCard, TestsCard);
+        OverlayCard = new OverlayViewModel(overlay ?? new OverlayProgram(), userFolder ?? Protocol.UserDataFolder, () => IsElevated());
         Overview = new OverviewViewModel(this);
     }
 
@@ -275,6 +280,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>The Tests page's place among the pages; listed after Profiles.</summary>
     public const int TestsPageIndex = 6;
 
+    /// <summary>The Overlay page's place among the pages; listed last, and only where the overlay is installed.</summary>
+    public const int OverlayPageIndex = 7;
+
     /// <summary>True while the selected GPU has a Fans page: its control <c>fans</c> is listed and not unavailable.</summary>
     public bool HasFansPage => TuningCard.HasFans;
 
@@ -283,6 +291,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The Tests page: the test of what is applied to the selected GPU.</summary>
     public TestsViewModel TestsCard { get; }
+
+    /// <summary>The auto-tuner, on the Clocks page.</summary>
+    public AutoTuneViewModel AutoTuneCard { get; }
+
+    /// <summary>The Overlay page: the user's choices for the overlay, which the service has no part in.</summary>
+    public OverlayViewModel OverlayCard { get; }
 
     /// <summary>True while the Tests page is listed: the service knows tests.</summary>
     public bool HasTestsPage => TestsCard.IsListed;
@@ -320,13 +334,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             PowerCard.SetGpuPower(value?.PowerMw, value?.State ?? GpuState.Awake);
             TuningCard.SetGpu(value?.Id);
             TestsCard.SetGpu(value?.Id, value?.Versions ?? new TestVersions(null, null));
+            AutoTuneCard.SetGpu(value?.Id);
             PowerLimitsCard.SetGpu(value?.Id);
             OverrideCard.SetGpu(value?.Id);
         }
     }
 
     /// <summary>Starts the connect/retry loop. Call once, on the UI thread.</summary>
-    public void Start() => _loop ??= RunAsync(_cts.Token);
+    public void Start()
+    {
+        if (_loop is not null) return;
+        _loop = RunAsync(_cts.Token);
+        OverlayCard.Begin();
+    }
 
     /// <summary>The longest the compatibility report may take: the service gathers it from every part of the machine.</summary>
     internal static readonly TimeSpan DefaultReportTimeout = TimeSpan.FromSeconds(15);

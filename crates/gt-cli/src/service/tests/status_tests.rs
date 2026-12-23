@@ -42,6 +42,7 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
          gputuner.exe: not there\n  \
          gputuner-remove.exe: not there\n  \
          gputuner-load.exe: not there\n  \
+         gputuner-overlay.exe: not there\n  \
          gputuner-window.exe: no window is installed (not a fault: a build may come without \
          one)\n  \
          the window's libraries: none installed (not a fault: only a window that carries .NET \
@@ -83,7 +84,7 @@ fn nothing_installed_is_reported_as_such_and_nothing_is_asked_to_change() {
     assert_eq!(json["programs"][2]["name"], REMOVE_EXE_NAME);
     assert_eq!(json["programs"][2]["exists"], json!(false));
     assert_eq!(json["programs"][2]["optional"], json!(false));
-    assert_eq!(json["programs"].as_array().unwrap().len(), 5);
+    assert_eq!(json["programs"].as_array().unwrap().len(), 6);
     assert_eq!(json["installed_apps_entry"]["key"], super::FAKE_ENTRY_KEY);
     assert_eq!(json["installed_apps_entry"]["exists"], json!(false));
     assert_eq!(json["installed_apps_entry"]["as_install_writes"], Value::Null);
@@ -135,12 +136,12 @@ fn a_finished_install_is_reported_as_running_and_as_install_writes_it() {
     assert_eq!(report.pipe.owner_trusted, Some(true));
     assert_eq!(report.program_folder.check, Judged::Passes);
     assert_eq!(report.data_folder.check, Judged::Passes);
-    // The four programs pass; this build had no window, which is no fault.
-    assert!(report.programs[..4].iter().all(|program| program.check == Judged::Passes));
+    // The five programs pass; this build had no window, which is no fault.
+    assert!(report.programs[..5].iter().all(|program| program.check == Judged::Passes));
     assert_eq!(report.programs[2].name, REMOVE_EXE_NAME);
     assert!(!report.programs[2].optional);
-    assert_eq!(report.programs[4].check, Judged::Missing);
-    assert!(report.programs[4].optional);
+    assert_eq!(report.programs[5].check, Judged::Missing);
+    assert!(report.programs[5].optional);
     assert!(report.administrator_rights);
 
     let text = to_text(&report);
@@ -469,6 +470,10 @@ impl super::super::env::InstalledApps for ReadOnlyInstalledApps {
     }
 
     fn remove(&self) -> Result<bool, String> {
+        panic!("status must never write the registry")
+    }
+
+    fn remove_overlay_start(&self) -> Result<bool, String> {
         panic!("status must never write the registry")
     }
 }

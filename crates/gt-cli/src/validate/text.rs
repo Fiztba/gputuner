@@ -50,6 +50,7 @@ fn name(kind: TestKind) -> &'static str {
     match kind {
         TestKind::Stability => "Stability test",
         TestKind::Comparison => "Comparison",
+        TestKind::Check => "Short test",
     }
 }
 
@@ -169,7 +170,7 @@ fn stored(out: &mut String, test: &StoredTest, names: &[(String, String)], now_u
     let ago = when::ago(now_unix_s, result.at_unix_s).map(|ago| format!(" ({ago})"));
     let what = subject(test.profile.as_deref(), test.values.as_ref(), names);
     let which = match result.kind {
-        TestKind::Stability => "",
+        TestKind::Stability | TestKind::Check => "",
         TestKind::Comparison => ", compared with its own settings",
     };
     let _ = writeln!(out, "\nGPU {}, {what}{which}: {}", test.gpu, outcome_words(result.outcome));
@@ -207,6 +208,7 @@ pub(crate) fn show(
                     None => format!("{}, warming up", lasted_words(run.lasted_s)),
                 },
             ),
+            TestKind::Check => ("a step of the auto-tuner, which tries", lasted_words(run.lasted_s)),
         };
         let _ = writeln!(
             out,

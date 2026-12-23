@@ -18,6 +18,7 @@ fn subject(values: Option<TuningValues>) -> Subject {
         driver_version: Some("621.47".into()),
         vbios_version: Some("95.03".into()),
         load_version: "0.1.0".into(),
+        search_step: None,
     }
 }
 
@@ -141,10 +142,12 @@ fn what_speaks_against_the_gpu_is_a_failure_and_what_does_not_is_none() {
 #[test]
 fn a_run_nobody_reports_on_any_more_ends_by_itself() {
     let mut run = Run::new(7, subject(None), 100, at(0));
-    assert_eq!(run.overdue(at(9)), None);
+    // The service looks at it all the time.
+    let looks = |run: &mut Run, from: u64, to: u64| (from..=to).find_map(|s| run.overdue(at(s)));
+    assert_eq!(looks(&mut run, 1, 9), None);
     assert_eq!(run.overdue(at(10)), Some(End::Silent));
     run.report("heavy".into(), 1, None, at(9));
-    assert_eq!(run.overdue(at(18)), None);
+    assert_eq!(looks(&mut run, 10, 18), None);
     assert_eq!(run.overdue(at(19)), Some(End::Silent));
     // Asleep in between, however short the awake clock says it was.
     let woken = Moment { slept_ms: at(9).slept_ms + 60_000, ..at(10) };
@@ -156,6 +159,17 @@ fn a_run_nobody_reports_on_any_more_ends_by_itself() {
     assert_eq!(run.overdue(at(19)), None);
     run.report("heavy".into(), 1, None, at(20));
     assert_eq!(run.overdue(at(20)), Some(End::Cancelled));
+}
+
+#[test]
+fn a_service_the_driver_held_up_does_not_take_its_client_for_gone() {
+    let mut run = Run::new(7, subject(None), 100, at(0));
+    run.report("heavy".into(), 1, None, at(3));
+    assert_eq!(run.overdue(at(4)), None);
+    // A reset of the driver, in which the service could not look.
+    assert_eq!(run.overdue(at(21)), None);
+    // The client says how the load took it, or nothing any more.
+    assert_eq!((22..=40).find_map(|s| run.overdue(at(s)).map(|end| (s, end))), Some((28, End::Silent)));
 }
 
 #[test]

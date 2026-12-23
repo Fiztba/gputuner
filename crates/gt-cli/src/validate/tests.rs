@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gt_core::search::LoadWork;
+
 use super::follow::{load_args, Load, Said, World};
 use super::*;
 use crate::tune::tests::{example, Answer, Fake};
@@ -248,12 +250,12 @@ fn a_pass_says_how_the_gpu_ran_at_the_end_and_what_it_does_not_show() {
 #[test]
 fn the_load_is_told_the_gpu_by_its_pci_ids() {
     let pci = &example("start_test.response.json")["result"]["pci"];
-    let args = load_args(TestKind::Stability, pci, 600).join(" ");
+    let args = load_args(LoadWork::Cycle, pci, 600).join(" ");
     assert_eq!(args, "--work cycle --until-input-ends --seconds 600 --pci 10de:2860:1043:1bd3");
     let chip = json!({ "vendor_id": 4318, "device_id": 10336, "subsystem_vendor_id": null });
-    assert!(load_args(TestKind::Stability, &chip, 600).join(" ").ends_with("--pci 10de:2860"));
-    assert!(load_args(TestKind::Stability, &Value::Null, 600).join(" ").ends_with("--seconds 600"));
-    let args = load_args(TestKind::Comparison, &chip, 460).join(" ");
+    assert!(load_args(LoadWork::Cycle, &chip, 600).join(" ").ends_with("--pci 10de:2860"));
+    assert!(load_args(LoadWork::Cycle, &Value::Null, 600).join(" ").ends_with("--seconds 600"));
+    let args = load_args(LoadWork::Compare, &chip, 460).join(" ");
     assert_eq!(args, "--work compare --until-input-ends --pci 10de:2860");
 }
 
@@ -311,7 +313,11 @@ fn a_load_that_ends_without_a_word_has_crashed_or_was_closed() {
     assert_eq!(crashed, ("crashed".to_owned(), "it ended with 0xC0000005".to_owned()));
     // Closed in the task manager, and by a Ctrl+C that reached it.
     assert_eq!(of(Some(1)).0, "unusable");
-    assert_eq!(of(Some(0xC000_013A_u32 as i32)).0, "unusable");
+    // Closed with Ctrl+C, or by Windows when the user signed out.
+    for code in [0xC000_013A_u32, 0x4001_0004] {
+        let (end, detail) = of(Some(code as i32));
+        assert_eq!((end.as_str(), detail.as_str()), ("unusable", "its program was closed"));
+    }
     assert_eq!(of(None).0, "unusable");
 }
 
@@ -495,4 +501,57 @@ fn without_yes_the_comparison_only_says_what_it_does() {
     assert!(said.contains("switches what is applied") && said.contains("gputuner test compare --yes"), "{said}");
     assert_eq!(parse(&["compare"], Some("a"), true).unwrap().action, Action::Compare { yes: true });
     assert!(parse(&["compare", "now"], None, false).is_err());
+}
+
+/// Looks at a load that says nothing for `seconds`.
+fn nothing_for(seconds: usize) -> Vec<Said> {
+    vec![Said::Nothing; seconds * 4]
+}
+
+#[test]
+fn a_load_that_says_nothing_is_reported_on_all_the_same() {
+    // As while the graphics driver is reset, which the load then says.
+    let mut said = vec![progress(1, 100)];
+    said.extend(nothing_for(17));
+    said.extend([end("lost", json!("device reset")), Said::Ended(Some(0))]);
+    let mut fake = service();
+    let _ = run_in(&mut fake, &stability(), false, &mut TestWorld::new(said));
+    let reports = told(&fake, Method::ReportTest);
+    assert_eq!(reports.len(), 1 + 8, "every two seconds");
+    assert!(reports.iter().all(|report| report == &reports[0]), "what the load said last");
+    let ended = &told(&fake, Method::EndTest)[0];
+    assert_eq!((&ended["end"], &ended["detail"]), (&json!("lost"), &json!("device reset")));
+}
+
+#[test]
+fn a_load_that_hangs_is_ended_and_the_gpu_has_stopped_answering() {
+    let mut said = vec![progress(1, 100)];
+    said.extend(nothing_for(32));
+    // Ended from outside, or by itself once the driver let go of it.
+    for last in [vec![], vec![end("stopped", Value::Null)]] {
+        let mut said = said.clone();
+        said.extend(last);
+        said.push(Said::Ended(Some(1)));
+        let mut world = TestWorld::new(said);
+        let stopped = Rc::clone(&world.stopped);
+        let mut fake = service();
+        let _ = run_in(&mut fake, &stability(), false, &mut world);
+        assert_eq!(stopped.get(), 1);
+        let ended = &told(&fake, Method::EndTest)[0];
+        assert_eq!((&ended["end"], &ended["detail"]), (&json!("lost"), &json!("no answer for 30 s")));
+    }
+}
+
+#[test]
+fn the_service_can_stop_a_load_that_says_nothing() {
+    let mut said = vec![progress(1, 100)];
+    said.extend(nothing_for(3));
+    said.extend([end("stopped", Value::Null), Said::Ended(Some(0))]);
+    let mut world = TestWorld::new(said);
+    let stopped = Rc::clone(&world.stopped);
+    let mut fake = service();
+    fake.answer(Method::ReportTest, Answer::Result(json!({ "stop": true, "enough": false })));
+    let _ = run_in(&mut fake, &stability(), false, &mut world);
+    assert_eq!(stopped.get(), 1, "told once");
+    assert_eq!(told(&fake, Method::EndTest)[0]["end"], json!("stopped"));
 }

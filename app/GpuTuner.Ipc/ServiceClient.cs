@@ -439,6 +439,15 @@ public sealed partial class ServiceClient : IAsyncDisposable
 
                             TestChanged?.Invoke(this, test);
                             break;
+                        case Protocol.SearchEvent:
+                            // An event without a state says nothing: counted as unreadable.
+                            if (payload.Deserialize<SearchEvent>(JsonOptions.Wire) is not { State: not null } search)
+                            {
+                                throw new JsonException("The search event carries no state.");
+                            }
+
+                            SearchChanged?.Invoke(this, search);
+                            break;
                         case Protocol.CpuCapEvent:
                             // An event without a state says nothing: counted as unreadable.
                             if (payload.Deserialize<CpuCapEvent>(JsonOptions.Wire) is not { State: not null } cap)

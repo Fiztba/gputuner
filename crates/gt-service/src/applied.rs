@@ -153,12 +153,13 @@ pub fn dropped_line(state: &TuningState) -> String {
 
 /// Reads back what is applied through `engine`, and logs every GPU whose
 /// values were found gone. Each incident is logged once: the engine reports
-/// a drop in the one look that finds it and closes its journal entry, so no
-/// later look reports it again. Nothing is written to hardware, with one
-/// exception: values that held a limit above the factory maximum are set
-/// aside by the engine's safeguard, which puts back what is still applied;
-/// the log then has the safeguard's lines in place of the drop's. Returns
-/// how many GPUs dropped in this look.
+/// a drop in the one look that finds it and takes what is gone out of its
+/// journal, so no later look reports it again. A value that is gone is not
+/// written. What was applied with it and is still in place may be put back
+/// (`Engine::check_applied_logged`), and values that held a limit above the
+/// factory maximum are set aside by the engine's safeguard; the engine's own
+/// lines then stand in the log. Returns how many GPUs lost all of what was
+/// applied in this look.
 ///
 /// A look that panics is this look's loss only; the panic is in the log.
 pub fn look(engine: &Engine) -> usize {
@@ -579,7 +580,7 @@ fn settle_again_after_the_gate(engine: &Engine, stopping: Stopping, settled: &Se
     if engine.calibration_under_way() && !settled.calibrating {
         calibration::calibration_at_stop(engine, stopping);
     }
-    if engine.test_under_way() {
+    if engine.test_under_way() || engine.search_under_way() {
         validation::test_at_stop(engine, stopping);
     }
     let cap = engine.cpu_cap_entry();

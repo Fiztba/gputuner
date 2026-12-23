@@ -87,6 +87,7 @@ mod image;
 mod pace;
 mod pipe;
 mod power;
+mod search;
 mod validation;
 mod profiles;
 mod security;
@@ -296,6 +297,8 @@ pub struct Context {
     /// The watch over the display adapters, through which `reload_driver`
     /// restarts one.
     pub adapters: Arc<crate::adapters::Adapters>,
+    /// The frame times of the programs clients ask about.
+    pub frames: Arc<crate::frames::Frames>,
 }
 
 /// Why the server could not start or keep accepting clients.
@@ -390,7 +393,11 @@ mod tuning_fans_tests;
 #[cfg(test)]
 mod tuning_mem_clock_tests;
 #[cfg(test)]
+mod frames_tests;
+#[cfg(test)]
 mod validation_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tuning_vf_curve_tests;
 #[cfg(test)]

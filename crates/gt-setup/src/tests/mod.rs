@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, Trust};
-use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 
 use crate::codec::Cabinet;
 use crate::payload::{write_payload, MAGIC};
@@ -59,13 +59,14 @@ pub fn sample_bytes(seed: u8, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The three programs every build holds, with sample contents.
+/// The five programs every build holds, with sample contents.
 pub fn required_programs() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         (SERVICE_EXE_NAME, sample_bytes(1, 5000)),
         (CLI_EXE_NAME, sample_bytes(2, 2500)),
         (REMOVE_EXE_NAME, sample_bytes(4, 1800)),
         (LOAD_EXE_NAME, sample_bytes(5, 1500)),
+        (OVERLAY_EXE_NAME, sample_bytes(7, 1700)),
     ]
 }
 

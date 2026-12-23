@@ -146,6 +146,7 @@ impl Session {
             every_kind_checked: p.every_kind_checked,
             checks: p.checks,
             measured: p.measured,
+            memory_bytes_per_s: p.memory_bytes_per_s,
         };
         let (result, change) = self
             .ctx

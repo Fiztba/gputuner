@@ -36,6 +36,7 @@ use gt_platform::token::TokenFacts;
 
 use crate::access;
 use crate::adapters::{AdapterWatcher, Adapters, PlatformWatcher};
+use crate::frames::{self, Frames};
 use crate::applied::{self, Stopping, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
@@ -52,6 +53,8 @@ pub use without_pipe::WithoutPipe;
 /// How much longer than an engine's stop limit the supervisor thread gets
 /// to end: it may be stopping an engine it has just replaced.
 const SUPERVISOR_MARGIN: Duration = Duration::from_secs(1);
+/// How long the trace of presents has to end.
+const FRAMES_STOP: Duration = Duration::from_secs(2);
 /// Why the service stops when the supervisor's thread has ended by itself.
 const SUPERVISOR_GONE: &str =
     "the thread that finds the hardware ended in a panic, which is logged above";
@@ -82,6 +85,8 @@ pub struct Service {
     /// Where the watch over the display adapters of the engine in use comes
     /// from: Windows for the installed service, a test's own hand in tests.
     pub adapters: Arc<dyn AdapterWatcher>,
+    /// The frame times of programs: from Windows for the installed service.
+    pub frames: Arc<Frames>,
     /// What the run does when the pipe name cannot be claimed at start.
     pub without_pipe: WithoutPipe,
 }
@@ -119,6 +124,7 @@ impl Service {
             limits: Limits::default(),
             timing: Timing::default(),
             adapters: Arc::new(PlatformWatcher),
+            frames: Frames::new(frames::Windows),
             without_pipe: WithoutPipe::CarryOn,
         }
     }
@@ -317,6 +323,8 @@ fn wind_down(ctx: &Context, threads: Threads, discovering: &AtomicBool, timing: 
         ));
         left_behind = true;
     }
+    // Its trace is Windows', not this process's: it would go on without it.
+    ctx.frames.stop(FRAMES_STOP);
     if !cleared_within(discovering, timing.engine_stop) {
         log::line(&format!(
             "a hardware discovery is still running after {} s and cannot be cancelled",
@@ -462,6 +470,7 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
         limits,
         timing,
         adapters,
+        frames,
         without_pipe,
     } = service;
     log_start();
@@ -473,6 +482,7 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
         identify,
         limits,
         adapters: Arc::clone(&adapters),
+        frames,
     });
     let claimed = pipe_server::claim(&pipe_name, &ctx);
     let on_ready = move || {

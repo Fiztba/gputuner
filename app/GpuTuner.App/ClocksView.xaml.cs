@@ -14,6 +14,9 @@ public partial class ClocksView : UserControl
 
     private TuningViewModel? TuningCard => (DataContext as MainViewModel)?.TuningCard;
 
+    // The page asks before anything starts.
+    private void OnAutoTune(object sender, RoutedEventArgs e) => (DataContext as MainViewModel)?.AutoTuneCard.Open();
+
     // Each call reports its own outcome on the card and does not throw for a refusal or a lost service.
     private async void OnApply(object sender, RoutedEventArgs e)
     {

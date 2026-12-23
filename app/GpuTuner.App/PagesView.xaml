@@ -211,9 +211,10 @@
                 </StackPanel>
 
                 <!-- The pages. Clocks and Fans are listed after Limits only while the GPU has those
-                     pages, Tests after Profiles only while the service knows tests (the
-                     code-behind adds and removes their entries), so the entries and the
-                     pages follow each other in the code-behind, not by their positions. -->
+                     pages, Tests after Profiles only while the service knows tests, Overlay
+                     last only where it is installed (the code-behind adds and removes their
+                     entries), so the entries and the pages follow each other in the
+                     code-behind, not by their positions. -->
                 <ListBox x:Name="PageList" Background="Transparent" BorderThickness="0" Padding="0"
                          ItemContainerStyle="{StaticResource PageEntry}" AutomationProperties.Name="Pages"
                          SelectionChanged="OnEntryChosen"
@@ -266,6 +267,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource SideIcon}" Text="&#xE945;" />
                             <TextBlock Style="{StaticResource SideLabel}" Text="Power budget" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="OverlayEntry" ToolTip="Overlay" AutomationProperties.Name="Overlay">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE7FC;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="Overlay" />
                         </StackPanel>
                     </ListBoxItem>
                 </ListBox>
@@ -379,6 +386,10 @@
                     <!-- Listed after Profiles in the sidebar while the service knows tests -->
                     <TabItem Foreground="{DynamicResource TextBrush}" x:Name="TestsTab" Header="Tests" AutomationProperties.Name="Tests">
                         <local:TestsView x:Name="TestsPage" />
+                    </TabItem>
+                    <!-- Listed last in the sidebar while the overlay is installed beside this window -->
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="OverlayTab" Header="Overlay" AutomationProperties.Name="Overlay">
+                        <local:OverlayView x:Name="OverlayPage" DataContext="{Binding OverlayCard}" />
                     </TabItem>
                 </TabControl>
             </Grid>

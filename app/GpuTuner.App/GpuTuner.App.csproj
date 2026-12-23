@@ -45,6 +45,12 @@
   -->
 
   <ItemGroup>
+    <!-- The overlay's three layouts, drawn by the overlay itself at twice their size
+         (crates/gt-overlay, draw_tests.rs, `the_pictures_of_the_window`). -->
+    <Resource Include="Assets\overlay-*.png" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\GpuTuner.Ipc\GpuTuner.Ipc.csproj" />
   </ItemGroup>
 

@@ -4,9 +4,10 @@ namespace GpuTuner.Ipc;
 
 /// <summary>
 /// What a test of a tune asks: does the GPU compute correctly, or how fast is the tune against
-/// the GPU's own settings. <see cref="Other"/>: a newer service's.
+/// the GPU's own settings. <see cref="Check"/> is a step of the auto-tuner's search.
+/// <see cref="Other"/>: a newer service's.
 /// </summary>
-public enum TestKind { Stability, Comparison, Other }
+public enum TestKind { Stability, Comparison, Check, Other }
 
 /// <summary>One of the two settings a comparison measures in turn. <see cref="Other"/>: a newer service's.</summary>
 public enum TestSide { Own, Tune, Other }
@@ -173,7 +174,8 @@ public sealed record MeasuredPieces(long WarmUpMs, bool Settled, IReadOnlyList<P
 /// <inheritdoc cref="StartTestParams"/>
 public sealed record EndTestParams(
     long Id, string End, string? Detail, bool EveryKindChecked, long Checks,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MeasuredPieces? Measured = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MeasuredPieces? Measured = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? MemoryBytesPerS = null);
 
 /// <inheritdoc cref="StartTestParams"/>
 public sealed record EndTestResult(TestResult Result, TestState State);

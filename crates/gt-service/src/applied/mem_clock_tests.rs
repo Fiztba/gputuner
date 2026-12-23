@@ -85,7 +85,7 @@ fn a_stop_puts_the_offset_back_last_and_a_shutdown_writes_nothing() {
 }
 
 #[test]
-fn a_look_logs_an_offset_that_changed_once_and_writes_nothing() {
+fn a_look_logs_an_offset_that_changed_once_and_puts_the_limit_beside_it_back() {
     let dir = temp_dir("applied-mem-look");
     let (gpu, controls) = (unique_gpu("mem-look"), FakeControls::laptop_with_mem_clock());
     let engine = controls_engine(&dir, &gpu, &controls);
@@ -94,12 +94,13 @@ fn a_look_logs_an_offset_that_changed_once_and_writes_nothing() {
     controls.forget_writes();
     assert_eq!(look(&engine), 0);
     controls.mem_clock().set_current(0);
-    assert_eq!(look(&engine), 1);
+    assert_eq!(look(&engine), 0);
     assert_eq!(look(&engine), 0);
     let gone = lines(&gpu, "is gone");
     assert_eq!(gone.len(), 1, "{gone:?}");
     assert!(gone[0].contains("the memory clock offset reads 0 MHz where +150 MHz was applied"), "{gone:?}");
-    assert!(controls.writes().is_empty());
+    assert!(gone[0].contains("the power limit of 150.0 W, applied with it, was put back"), "{gone:?}");
+    assert_eq!(controls.writes().len(), 1);
     let state = engine.tuning_state(&id);
     assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::Dropped));
     drop(engine);

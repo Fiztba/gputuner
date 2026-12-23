@@ -30,7 +30,7 @@ fn a_build_without_the_remove_program_is_refused_by_install_and_by_stage_naming_
         message,
         format!(
             "{} is missing. Install needs gputuner-service.exe, gputuner.exe, \
-             gputuner-remove.exe and gputuner-load.exe side by side in the folder it runs from. Nothing was changed.",
+             gputuner-remove.exe, gputuner-load.exe and gputuner-overlay.exe side by side in the folder it runs from. Nothing was changed.",
             missing.display()
         )
     );
@@ -43,7 +43,7 @@ fn a_build_without_the_remove_program_is_refused_by_install_and_by_stage_naming_
     assert!(
         message.starts_with(&format!(
             "{} is missing. Stage needs gputuner-service.exe, gputuner.exe, \
-             gputuner-remove.exe and gputuner-load.exe side by side in the folder it runs from.",
+             gputuner-remove.exe, gputuner-load.exe and gputuner-overlay.exe side by side in the folder it runs from.",
             missing.display()
         )),
         "{message}"

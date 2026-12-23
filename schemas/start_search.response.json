@@ -1,0 +1,30 @@
+{
+  "id": 102,
+  "ok": true,
+  "result": {
+    "id": 1762800000,
+    "pci": {
+      "vendor_id": 4318,
+      "device_id": 10336,
+      "subsystem_vendor_id": 4163,
+      "subsystem_device_id": 7123,
+      "revision_id": 161
+    },
+    "state": {
+      "run": {
+        "id": 1762800000,
+        "gpu": "pci-10de-2860-0100",
+        "goal": "faster",
+        "stage": "settling",
+        "offset_khz": 0,
+        "held_khz": null,
+        "failures": [],
+        "started_at_unix_s": 1762800000,
+        "left_s": 2070,
+        "stopping": false
+      },
+      "left": null,
+      "last": null
+    }
+  }
+}

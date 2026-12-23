@@ -176,7 +176,9 @@ impl Watch for EngineWatch {
             start_up: tuning.start_up.has(gpu) || to_follow,
             applied: self.applied(gpu),
             override_in_key: &|| self.override_in_key(gpu),
-            calibration: tuning.budget.under_way() || tuning.validation.under_way(),
+            calibration: tuning.budget.under_way()
+                || tuning.validation.under_way()
+                || tuning.search.under_way(),
         })
     }
 

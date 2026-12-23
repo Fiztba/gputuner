@@ -77,7 +77,10 @@ impl Engine {
     /// what it came to. **A failure puts back what is applied**, which
     /// writes to hardware, and makes its profile `failed`.
     pub fn end_test(&self, id: u64, said: LoadSaid) -> Result<(TestResult, TestChange), TestError> {
-        self.tuning.end_test_as_reported(&self.tuning_home(), &self.tuning_targets(), id, said)
+        let home = self.tuning_home();
+        let mut ended = self.tuning.end_test_as_reported(&home, &self.tuning_targets(), id, said)?;
+        ended.1.lines.extend(self.settle_search());
+        Ok(ended)
     }
 
     /// Has the test under way stopped, for the client `who`.
@@ -98,28 +101,44 @@ impl Engine {
     /// puts back what is applied**, which writes to hardware. Returns the
     /// lines for the log. With none under way it costs one look at memory.
     pub fn test_tick(&self) -> Vec<String> {
-        if !self.test_under_way() {
-            return Vec::new();
+        let mut lines = Vec::new();
+        if self.test_under_way() {
+            let (home, targets) = (self.tuning_home(), self.tuning_targets());
+            lines.extend(self.tuning.tick_test(&home, &targets, self.on_battery()));
         }
-        self.tuning.tick_test(&self.tuning_home(), &self.tuning_targets(), self.on_battery())
+        lines.extend(self.settle_search());
+        lines
     }
 
     /// Ends a test under way for a stop of the service or a shutdown of
     /// Windows; `why` in the words of the log. Files only.
     pub fn end_test_for_stop(&self, why: &str) -> Vec<String> {
-        self.tuning.end_test_for_stop(&self.tuning_home(), why)
+        let home = self.tuning_home();
+        let mut lines = self.tuning.end_search_for_stop(&home, why);
+        lines.extend(self.tuning.end_test_for_stop(&home, why));
+        lines
     }
 
-    /// What a start of the service finds of a test that did not end: after
+    /// What a start of the service finds of a test or a search that did not
+    /// end, and what an engine that replaces another does of a search: after
     /// the recovery of what is applied, before anything is applied at start.
     /// Files only. Returns the lines for the log.
     pub fn test_at_start(&self) -> Vec<String> {
-        self.tuning.test_at_start(&self.tuning_home(), (self.boot_session)())
+        let (home, session) = (self.tuning_home(), (self.boot_session)());
+        let mut lines = self.tuning.test_at_start(&home, session);
+        lines.extend(self.tuning.search_at_start(&home, session));
+        lines
+    }
+
+    /// Whether [`Engine::test_tick`] has anything to do: a test or a search
+    /// is under way, or one has left lines for the log. From memory.
+    pub fn wants_test_tick(&self) -> bool {
+        self.test_under_way() || self.search_under_way() || self.tuning.search.has_lines()
     }
 
     /// Whether the newest system sample says that the machine runs on its
     /// battery.
-    fn on_battery(&self) -> bool {
+    pub(super) fn on_battery(&self) -> bool {
         self.latest_system().is_some_and(|sample| sample.on_ac == Some(false))
     }
 
@@ -150,6 +169,7 @@ impl Engine {
             every_kind_checked: true,
             checks: 1,
             measured: None,
+            memory_bytes_per_s: None,
         };
         self.end_test(test, said).expect("it is under way").0
     }

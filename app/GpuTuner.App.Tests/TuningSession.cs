@@ -184,6 +184,20 @@ internal sealed class TuningSession : IAsyncDisposable
         return ended;
     }
 
+    /// <summary>The searches the Clocks page had run: the GPU and the goal, which is null where one was gone on with. None is ever started.</summary>
+    public List<(string Gpu, SearchGoal? Goal)> SearchesStarted { get; } = [];
+
+    /// <summary>What the auto-tuner's program comes to in this session: nothing said, unless a test says otherwise.</summary>
+    public Func<Task<string>> SearchAnswer { get; set; } = () => Task.FromResult(string.Empty);
+
+    /// <summary>Has the next search's program go on until the result is set.</summary>
+    public TaskCompletionSource<string> HoldSearch()
+    {
+        var ended = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SearchAnswer = () => ended.Task;
+        return ended;
+    }
+
     /// <summary>How often the card asked to be started again as administrator, and how often it shut the window down.</summary>
     public int Restarts { get; private set; }
 
@@ -191,6 +205,11 @@ internal sealed class TuningSession : IAsyncDisposable
 
     /// <summary>The connection the window is on now (the latest one accepted).</summary>
     public NamedPipeServerStream Connection { get; private set; } = null!;
+
+    /// <summary>The overlay's program and the folder of its files, for its page; without them the page is not listed.</summary>
+    public IOverlayProgram? Overlay { get; set; }
+
+    public string? UserFolder { get; set; }
 
     /// <summary>
     /// Starts the window against the fake and waits until it is connected.
@@ -209,7 +228,8 @@ internal sealed class TuningSession : IAsyncDisposable
             stage?.Invoke(session);
             session.Window = await session.Ui.Run(() =>
             {
-                var window = new MainViewModel(session.Ui.Post, session.Service.PipeName);
+                var window = new MainViewModel(session.Ui.Post, session.Service.PipeName, session.Overlay, session.UserFolder);
+                window.IsElevated = () => session.Elevated;
                 if (callTimeout is { } timeout) window.TuningCard.CallTimeout = timeout;
                 window.TuningCard.AskDelete = question =>
                 {
@@ -242,6 +262,12 @@ internal sealed class TuningSession : IAsyncDisposable
                 {
                     session.TestsStarted.Add((gpu, kind));
                     return session.TestAnswer(gpu);
+                };
+                window.AutoTuneCard.Clock = () => session.Now;
+                window.AutoTuneCard.RunSearch = (gpu, goal) =>
+                {
+                    session.SearchesStarted.Add((gpu, goal));
+                    return session.SearchAnswer();
                 };
                 if (page is { } shown) window.SelectedPage = shown;
                 window.Start();
@@ -300,6 +326,9 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>Pushes the fake's present tests as a <c>test</c> event.</summary>
     public Task PushTestEventAsync() => FakeService.PushAsync(Connection, Tuning.TestEvent());
 
+    /// <summary>Pushes the fake's present search as a <c>search</c> event.</summary>
+    public Task PushSearchEventAsync() => FakeService.PushAsync(Connection, Tuning.SearchEvent());
+
     public Task<SectionShot> Section() => Ui.Run(() => SectionShot.Of(Card));
 
     /// <summary>The row of the profile named <paramref name="name"/>, as the card lists it now.</summary>
@@ -319,6 +348,9 @@ internal sealed class TuningSession : IAsyncDisposable
     public Task ApplyProfileAsync(string name) => Ui.RunAsync(() => Card.ApplyProfileAsync(IdOf(name)));
 
     public Task KeepProfileAsync(string name) => Ui.RunAsync(() => Card.KeepProfileAsync(IdOf(name)));
+
+    /// <summary>Presses "Lower by 30 MHz" on a profile's row and waits until the card has finished with it.</summary>
+    public Task LowerProfileAsync(string name) => Ui.RunAsync(() => Card.LowerProfileAsync(IdOf(name)));
 
     /// <summary>Presses Delete on a profile's row; the question is answered with <see cref="AnswerYes"/>.</summary>
     public Task DeleteProfileAsync(string name) => Ui.RunAsync(() => Card.DeleteProfileAsync(IdOf(name)));

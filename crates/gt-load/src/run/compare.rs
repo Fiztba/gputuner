@@ -46,10 +46,6 @@ const PARTS: [(Work, &str, u64); 3] = [
     (Work::Memory, "memory", 5_000),
 ];
 
-/// The start of each part, which is not counted: the GPU's clock follows a
-/// change of the load, and the work finds its size.
-const UNCOUNTED_MS: u64 = 2_000;
-
 /// The warm-up compares the speeds of stretches of this length, in
 /// milliseconds.
 const STRETCH_MS: u64 = 30_000;
@@ -118,15 +114,6 @@ pub struct Piece {
 pub fn most_seconds() -> u64 {
     let piece: u64 = PARTS.iter().map(|(_, _, ms)| ms).sum();
     (WARM_UP_MOST_MS + piece * ORDER.len() as u64) / 1000
-}
-
-/// What was done of a kind of work, and how long the GPU worked on it.
-type Done = (u64, f64);
-
-/// The speed between two looks, a second; `None` when nothing was done.
-fn speed((work_then, ms_then): Done, (work_now, ms_now): Done) -> Option<f64> {
-    let ms = ms_now - ms_then;
-    (ms > 0.0 && work_now > work_then).then(|| (work_now - work_then) as f64 * 1000.0 / ms)
 }
 
 impl Run<'_> {
@@ -209,20 +196,6 @@ impl Run<'_> {
             self.tell(&phase);
         }
         Ok(())
-    }
-
-    /// What was done so far of a kind of work.
-    fn done(&self, work: Work) -> Done {
-        let totals = &self.totals;
-        let of = |tallies: &[&Tally]| {
-            (tallies.iter().map(|t| t.work).sum(), tallies.iter().map(|t| t.gpu_ms).sum())
-        };
-        match work {
-            Work::Integers => of(&[&totals.integers]),
-            Work::Floats => of(&[&totals.floats]),
-            Work::Narrow => of(&[&totals.narrow]),
-            Work::Memory => of(&[&totals.memory_written, &totals.memory_read]),
-        }
     }
 }
 

@@ -135,6 +135,7 @@ public sealed partial class MainViewModel
         BudgetCard.SetClient(null);
         CpuCapCard.SetClient(null);
         TestsCard.SetClient(null);
+        AutoTuneCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsStale = false;
@@ -157,6 +158,7 @@ public sealed partial class MainViewModel
         BudgetCard.SetClient(null);
         CpuCapCard.SetClient(null);
         TestsCard.SetClient(null);
+        AutoTuneCard.SetClient(null);
         Status = reason;
         IsStale = false;
         IsConnected = false;
@@ -209,6 +211,8 @@ public sealed partial class MainViewModel
         // A test's state comes whole with its event, once a second while one runs.
         EventHandler<TestEvent> onTest = (_, e) => PostEvent(() => TestsCard.OnTestEvent(e.State));
         client.TestChanged += onTest;
+        EventHandler<SearchEvent> onSearch = (_, e) => PostEvent(() => AutoTuneCard.OnSearchEvent(e.State));
+        client.SearchChanged += onSearch;
         try
         {
             // Everything is read before any of it is shown: see SessionData.
@@ -238,6 +242,7 @@ public sealed partial class MainViewModel
             // The tests are read now, and any call of the page that goes unanswered ends the
             // session in the same way.
             TestsCard.SetClient(client, ex => lost.TrySetResult(ex));
+            AutoTuneCard.SetClient(client, ex => lost.TrySetResult(ex));
             // The window's own calls (the compatibility report) end the session in the same way.
             _dropSession = ex => lost.TrySetResult(ex);
             ServiceVersion = data.Hello.Build is null
@@ -288,6 +293,7 @@ public sealed partial class MainViewModel
             client.BudgetChanged -= onBudget;
             client.CpuCapChanged -= onCpuCap;
             client.TestChanged -= onTest;
+            client.SearchChanged -= onSearch;
             _client = null;
             _dropSession = null;
             PowerCard.SetClient(null);
@@ -297,6 +303,7 @@ public sealed partial class MainViewModel
             BudgetCard.SetClient(null);
             CpuCapCard.SetClient(null);
             TestsCard.SetClient(null);
+            AutoTuneCard.SetClient(null);
         }
     }
 
@@ -307,6 +314,7 @@ public sealed partial class MainViewModel
         PowerCard.ApplyEvent(sample);
         BudgetCard.ObserveSystem(sample);
         TestsCard.ObserveSystem(sample);
+        AutoTuneCard.ObserveSystem(sample);
         TuningCard.ObserveSystem(sample);
     }
 
@@ -322,6 +330,7 @@ public sealed partial class MainViewModel
             TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             TuningCard.ObserveSample(gpu.Id, gpu.LatestSample);
             TestsCard.ObserveSample(gpu.Id, gpu.LatestSample);
+            AutoTuneCard.ObserveSample(gpu.Id, gpu.LatestSample);
             return;
         }
     }

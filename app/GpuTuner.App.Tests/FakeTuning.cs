@@ -183,6 +183,11 @@ internal sealed partial class FakeTuning
             lock (_gate) return AnswerAboutTestsLocked(method);
         }
 
+        if (method is Methods.GetSearch or Methods.CancelSearch or Methods.DiscardSearch)
+        {
+            lock (_gate) return AnswerAboutSearchLocked(method);
+        }
+
         // The override's state decides how far the Limits page's sliders reach above factory
         // (TuningViewModel.Raise.cs). Unless a test stages one, the read is refused: the state is
         // not known, and the sliders reach what the controls report, as before the raise

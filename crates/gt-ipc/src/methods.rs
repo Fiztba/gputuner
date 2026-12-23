@@ -162,11 +162,26 @@ pub enum Method {
     EndTest,
     /// Have the test under way stopped.
     CancelTest,
+    /// The auto-tuner's search: the one under way, one that was cut short,
+    /// and how the last one ended.
+    GetSearch,
+    /// Begin a search on one GPU, or go on with one that was cut short: the
+    /// client then asks for its steps and runs their loads.
+    StartSearch,
+    /// Have the next value of the search in force, and say what to run.
+    NextSearchStep,
+    /// Have the search under way stopped: what was applied before is applied
+    /// again.
+    CancelSearch,
+    /// Forget a search that was cut short, and how the last one ended.
+    DiscardSearch,
+    /// The frame times of one program of the client's own Windows session.
+    GetFrames,
 }
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 44] = [
+    pub const ALL: [Method; 50] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -211,6 +226,12 @@ impl Method {
         Method::SwitchTest,
         Method::EndTest,
         Method::CancelTest,
+        Method::GetSearch,
+        Method::StartSearch,
+        Method::NextSearchStep,
+        Method::CancelSearch,
+        Method::DiscardSearch,
+        Method::GetFrames,
     ];
 
     /// The name used in the request's `method` field.
@@ -260,6 +281,12 @@ impl Method {
             Method::SwitchTest => SwitchTest::NAME,
             Method::EndTest => EndTest::NAME,
             Method::CancelTest => CancelTest::NAME,
+            Method::GetSearch => GetSearch::NAME,
+            Method::StartSearch => StartSearch::NAME,
+            Method::NextSearchStep => NextSearchStep::NAME,
+            Method::CancelSearch => CancelSearch::NAME,
+            Method::DiscardSearch => DiscardSearch::NAME,
+            Method::GetFrames => GetFrames::NAME,
         }
     }
 
@@ -285,7 +312,9 @@ impl Method {
             | Method::GetPowerPolicies
             | Method::GetOverride
             | Method::PlanOverride
-            | Method::GetTest => Access::Read,
+            | Method::GetTest
+            | Method::GetSearch
+            | Method::GetFrames => Access::Read,
             Method::SetAdapterRating
             | Method::StartCalibration
             | Method::CancelCalibration
@@ -303,7 +332,11 @@ impl Method {
             | Method::ReportTest
             | Method::SwitchTest
             | Method::EndTest
-            | Method::CancelTest => Access::Tune,
+            | Method::CancelTest
+            | Method::StartSearch
+            | Method::NextSearchStep
+            | Method::CancelSearch
+            | Method::DiscardSearch => Access::Tune,
             Method::PutFirmwareImage
             | Method::ReadFirmwareImage
             | Method::ApplyOverride
@@ -362,8 +395,10 @@ macro_rules! method_spec {
 mod budget;
 mod ceiling;
 mod cpu_cap;
+mod frames;
 mod power;
 mod profiles;
+mod search;
 mod tuning;
 mod validation;
 
@@ -393,10 +428,17 @@ pub use cpu_cap::{
     ClearCpuCap, ClearCpuCapParams, ClearCpuCapResult, CpuCapAsk, CpuCapEvent, GetCpuCap,
     GetCpuCapParams, GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,
 };
+pub use frames::{GetFrames, GetFramesParams, GetFramesResult};
 pub use profiles::{
     DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,
     ListProfiles, ListProfilesParams, ListProfilesResult, ProfilesEvent, PutProfile,
     PutProfileParams, PutProfileResult, PROFILES_EVENT,
+};
+pub use search::{
+    CancelSearch, CancelSearchParams, CancelSearchResult, DiscardSearch, DiscardSearchParams,
+    DiscardSearchResult, GetSearch, GetSearchParams, GetSearchResult, NextSearchStep,
+    NextSearchStepParams, NextSearchStepResult, SearchEvent, StartSearch, StartSearchParams,
+    StartSearchResult, SEARCH_EVENT,
 };
 pub use tuning::{
     Apply, ApplyParams, ApplyResult, ApplyWhat, GetControls, GetControlsParams,

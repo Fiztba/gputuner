@@ -11,7 +11,7 @@ use std::path::Path;
 use gt_platform::secure_dir::{
     self, Security, Trust, USERS_GROUP_SID, USERS_PROGRAM_RIGHTS, USERS_SERVICE_PROGRAM_RIGHTS,
 };
-use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{State, SvcError};
 
 use super::super::env::LOCK_FILE_NAME;
@@ -87,9 +87,12 @@ fn lists_are_the_new_ones(machine: &Machine) {
     let found = secure_dir::file_security(&service).unwrap();
     assert_eq!(users_entries(&found), [(USERS_SERVICE_PROGRAM_RIGHTS, 0)]);
     assert_eq!(found.owner_sid, machine.token.as_ref().unwrap().user_sid);
-    // A machine whose programs were left as they are may have no load.
-    let load = Some(LOAD_EXE_NAME).filter(|name| machine.program_dir.join(name).exists());
-    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME].into_iter().chain(load) {
+    // A machine whose programs were left as they are may have no load and no
+    // overlay.
+    let later = [LOAD_EXE_NAME, OVERLAY_EXE_NAME]
+        .into_iter()
+        .filter(|name| machine.program_dir.join(name).exists());
+    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME].into_iter().chain(later) {
         let found = secure_dir::file_security(&machine.program_dir.join(name)).unwrap();
         assert_eq!(users_entries(&found), [(USERS_PROGRAM_RIGHTS, 0)], "{name}");
     }
@@ -123,6 +126,7 @@ fn the_lock_file_and_the_new_files_get_their_own_lists() {
         (CLI_EXE_NAME, USERS_PROGRAM_RIGHTS),
         (REMOVE_EXE_NAME, USERS_PROGRAM_RIGHTS),
         (LOAD_EXE_NAME, USERS_PROGRAM_RIGHTS),
+        (OVERLAY_EXE_NAME, USERS_PROGRAM_RIGHTS),
     ] {
         programs::write_new(&env, &machine.program_dir, name, b"MZ new").unwrap();
         let path = machine.program_dir.join(new_name(name));
@@ -216,7 +220,8 @@ fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_servic
              install again.",
             service.display()
         ),
-        "Already replaced: gputuner-remove.exe, gputuner-load.exe, gputuner.exe; not replaced: \
+        "Already replaced: gputuner-remove.exe, gputuner-load.exe, gputuner-overlay.exe, \
+         gputuner.exe; not replaced: \
          gputuner-service.exe."
             .to_owned(),
     ] {
@@ -241,7 +246,8 @@ fn step_5_moves_the_remove_program_then_the_command_line_program_then_the_servic
     drop(held);
     assert!(
         message.ends_with(
-            "Already replaced: gputuner-remove.exe, gputuner-load.exe; not replaced: gputuner.exe."
+            "Already replaced: gputuner-remove.exe, gputuner-load.exe, \
+             gputuner-overlay.exe; not replaced: gputuner.exe."
         ),
         "{message}"
     );

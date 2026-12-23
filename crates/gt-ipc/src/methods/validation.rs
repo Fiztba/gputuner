@@ -122,6 +122,10 @@ pub struct EndTestParams {
     /// What a comparison measured, once it ran to its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured: Option<Measured>,
+    /// How fast the memory was, in bytes a second: with the work `memory` of
+    /// a search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes_per_s: Option<u64>,
 }
 
 /// Result of `end_test`.

@@ -53,6 +53,7 @@
 //! - [`safeguard`]: setting a limit above the factory maximum aside when it
 //!   may be causing trouble, for every case, and the count of samples that
 //!   report a hardware brake.
+//! - `searching`: what the auto-tuner's search does to a GPU.
 //! - [`boot`]: which run of Windows a journal entry was written in.
 //!
 //! The engine holds the tuning state (`Tuning`). What it knows lives in
@@ -92,6 +93,7 @@ mod journal;
 mod recover;
 mod revert;
 pub mod safeguard;
+pub(crate) mod searching;
 pub(crate) mod sharing;
 pub mod store;
 mod shutdown;
@@ -108,7 +110,7 @@ pub(crate) use fan_loop::LoopInfo;
 pub(crate) use recover::{describe, plain};
 pub use recover::{FOUND_AT_START, LEFT_UNWATCHED, LOST_ON_TRIAL, REPLACED_ON_TRIAL};
 pub use watch::DROPPED_ON_TRIAL;
-pub(crate) use write::in_place;
+pub(crate) use write::{in_place, without};
 pub(crate) use safeguard::{raised_words, Aside, Done};
 pub use safeguard::{brake_count, BrakeSample, BRAKE_SAMPLES, SET_ASIDE_PROFILE};
 pub use store::{
@@ -363,6 +365,9 @@ pub(crate) struct Tuning {
     /// folder: shared the same way, so that a test goes on in the engine
     /// that replaces another.
     pub(crate) validation: crate::validation::Validation,
+    /// The auto-tuner's search of the same folder: shared the same way, so
+    /// that it goes on in the engine opened anew after a driver reset.
+    pub(crate) search: crate::search::Searches,
 }
 
 pub(crate) fn unix_now() -> u64 {
@@ -461,6 +466,7 @@ impl Tuning {
             budget: crate::budget::Budget::load(store),
             fan_loops: fan_loop::FanLoops::default(),
             validation: crate::validation::Validation::load(store),
+            search: crate::search::Searches::load(store),
         }
     }
 

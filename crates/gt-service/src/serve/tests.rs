@@ -157,6 +157,7 @@ impl Run {
             limits,
             timing,
             adapters: watcher,
+            frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
             without_pipe: WithoutPipe::CarryOn,
         };
         Self::of(service)
@@ -255,6 +256,7 @@ fn a_console_run_whose_pipe_name_stays_held_stops_with_exit_code_2_before_it_is_
         limits,
         timing: fast(),
         adapters: crate::testing::HandWatcher::new(Vec::new()),
+        frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
         // A console run, which must not run beside the service that holds
         // the name.
         without_pipe: WithoutPipe::Stop,
@@ -449,6 +451,7 @@ pub(super) fn context() -> Context {
             crate::testing::HandWatcher::new(Vec::new()),
             crate::adapters::CLOSE_LIMIT,
         ),
+        frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
     }
 }
 

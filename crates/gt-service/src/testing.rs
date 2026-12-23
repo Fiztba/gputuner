@@ -28,10 +28,12 @@ use crate::access::{Caller, Identification};
 use crate::pipe_server::{live_identify, Identify, Pipe};
 
 mod adapters;
+mod frames;
 mod raised;
 mod start_up;
 
 pub use adapters::{adapter_at, HandWatcher};
+pub use frames::HandFrames;
 pub use raised::{raised_engine, raised_engine_sampled, raised_engine_with};
 pub use start_up::{
     draft, in_session, kept_and_marked, leave_start_record, limit_gpu_of_model, start_record,

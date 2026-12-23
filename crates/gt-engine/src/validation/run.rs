@@ -8,15 +8,17 @@
 //! see.
 
 use gt_core::validation::{
-    lasted_words, Comparison, Difference, LoadEnd, Measured, Side, TestEnding, TestFigures,
+    lasted_words, Comparison, Difference, FailedIn, LoadEnd, Measured, Side, TestEnding, TestFigures,
     TestKind, TestOutcome, TestResult, TestRun, COMPARISON_ORDER, PIECE_SECONDS,
 };
 use gt_core::{GpuId, SystemSample, TelemetrySample, TuningValues};
 
 use super::heat::{is_hot, Heat};
+use super::silence::Silence;
 
 /// How long the service waits for the next report. The client sends one a
-/// second.
+/// second, also while its load says nothing: a GPU that hangs is not a client
+/// that is gone.
 pub(crate) const SILENT_AFTER_MS: u64 = 10_000;
 
 /// How long it waits for the client to say that the load has ended, once the
@@ -35,6 +37,9 @@ const BUSY_PERCENT: u32 = 90;
 /// How much of the samples has to show a busy GPU, in percent. The cycle of
 /// the stability test rests in about a quarter of its time.
 const BUSY_SHARE: u64 = 50;
+
+/// The same for a step of a search, whose load rests more often.
+const HARD_BUSY_SHARE: u64 = 25;
 
 /// How much of the samples has to say how busy the GPU was at all, in
 /// percent.
@@ -75,6 +80,16 @@ pub(crate) struct Subject {
     pub driver_version: Option<String>,
     pub vbios_version: Option<String>,
     pub load_version: String,
+    /// For a step of a search: how long it runs at least and at most, in
+    /// seconds. `None` for a test a client asked for.
+    pub search_step: Option<(u32, u32)>,
+}
+
+impl Subject {
+    /// How long its test runs at least and at most, in seconds.
+    pub(crate) fn length(&self) -> (u32, u32) {
+        self.search_step.unwrap_or((self.kind.least_seconds(), self.kind.seconds()))
+    }
 }
 
 /// Why a test ended.
@@ -91,6 +106,9 @@ pub(crate) enum End {
     /// What was applied was found gone while it was tested, with the
     /// incident's sentence.
     Gone(String),
+    /// Something else changed what a step of a search has applied, with the
+    /// sentence about it.
+    Meddled(String),
     /// What was applied was put back or replaced on purpose.
     Changed,
     /// The test was cancelled, and the load did not say that it ended.
@@ -128,6 +146,27 @@ struct Gathered {
     power_peak_mw: Option<u32>,
     core_peak_mc: Option<i32>,
     hotspot_peak_mc: Option<i32>,
+    /// The last voltage that was read, of a busy GPU or not.
+    last_voltage_uv: Option<u32>,
+}
+
+/// An average.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Average {
+    sum: u64,
+    count: u64,
+}
+
+impl Average {
+    fn add(&mut self, value: Option<u32>) {
+        if let Some(value) = value {
+            *self = Self { sum: self.sum + u64::from(value), count: self.count + 1 };
+        }
+    }
+
+    fn value(self) -> Option<u32> {
+        u32::try_from(self.sum.checked_div(self.count)?).ok()
+    }
 }
 
 impl Gathered {
@@ -145,17 +184,18 @@ impl Gathered {
             self.power_samples += 1;
             self.power_peak_mw = self.power_peak_mw.max(Some(mw));
         }
+        self.last_voltage_uv = sample.core_voltage_uv.or(self.last_voltage_uv);
         self.core_peak_mc = self.core_peak_mc.max(sample.core_temp_mc);
         self.hotspot_peak_mc = self.hotspot_peak_mc.max(sample.hotspot_temp_mc);
     }
 
-    /// Why the samples do not show that the GPU was loaded; `None` when
-    /// they do.
-    fn not_loaded(&self) -> Option<&'static str> {
+    /// Why the samples do not show that the GPU was loaded, which `share` of
+    /// them has to, in percent; `None` when they do.
+    fn not_loaded(&self, share: u64) -> Option<&'static str> {
         if self.samples == 0 || self.use_known * 100 < self.samples * KNOWN_SHARE {
             return Some("how busy the GPU was could not be read, so it is not known that it was tested");
         }
-        (self.busy * 100 < self.use_known * BUSY_SHARE)
+        (self.busy * 100 < self.use_known * share)
             .then_some("the GPU was not busy for enough of the time, so it was not tested")
     }
 
@@ -167,6 +207,10 @@ impl Gathered {
 
 /// The full load in the cycle of a stability test.
 const HEAVY: &str = "heavy";
+
+/// The part of that cycle that draws little, in which the clock is at its
+/// highest.
+const NARROW: &str = "narrow";
 
 /// How often the battery gave power while the machine was on mains.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -253,7 +297,7 @@ pub(crate) struct Run {
     pub subject: Subject,
     pub started_at_unix_s: u64,
     began: Moment,
-    reported: Moment,
+    silence: Silence,
     told_to_stop: Option<Moment>,
     phase: Option<String>,
     /// Since when it reports that phase.
@@ -264,6 +308,21 @@ pub(crate) struct Run {
     heat: Heat,
     battery: Battery,
     compared: Compared,
+    /// The core clock under the full load, and where it is at its highest.
+    clocks: (Average, Average),
+    /// How fast the memory was, in bytes a second, once the load has said it.
+    memory_per_s: Option<u64>,
+}
+
+/// What a client says that its load counted and measured.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    /// How many answers it checked.
+    pub checks: u64,
+    /// What a comparison measured.
+    pub measured: Option<Measured>,
+    /// How fast the memory was, in bytes a second.
+    pub memory_per_s: Option<u64>,
 }
 
 impl Run {
@@ -273,7 +332,7 @@ impl Run {
             subject,
             started_at_unix_s,
             began: now,
-            reported: now,
+            silence: Silence::broken(now),
             told_to_stop: None,
             phase: None,
             phase_since: now,
@@ -283,6 +342,8 @@ impl Run {
             heat: Heat::default(),
             battery: Battery::default(),
             compared: Compared::default(),
+            clocks: Default::default(),
+            memory_per_s: None,
         }
     }
 
@@ -302,11 +363,13 @@ impl Run {
         memory_bytes: Option<u64>,
         now: Moment,
     ) -> LoadNext {
-        self.reported = now;
-        if self.phase.as_deref() != Some(phase.as_str()) {
+        self.silence = Silence::broken(now);
+        // Without one, the load has not said yet what it does.
+        let phase = Some(phase).filter(|phase| !phase.is_empty());
+        if self.phase != phase {
             self.phase_since = now;
         }
-        self.phase = Some(phase);
+        self.phase = phase;
         self.checks = self.checks.max(checks);
         self.memory_bytes = memory_bytes.or(self.memory_bytes);
         if self.told_to_stop.is_some() {
@@ -318,15 +381,21 @@ impl Run {
         }
     }
 
-    /// Whether a stability test has run long enough: its least time, and
-    /// until the heat has settled, but not past its longest. A comparison
+    /// Whether a test of the answers has run long enough: its least time,
+    /// and until the heat has settled, but not past its longest. A comparison
     /// ends by itself.
     fn has_run_enough(&self, now: Moment) -> bool {
-        let kind = self.subject.kind;
+        let (least, most) = self.subject.length();
         let has_had = |seconds: u32| self.lasted_ms(now) >= u64::from(seconds) * 1000;
-        kind == TestKind::Stability
-            && has_had(kind.least_seconds())
-            && (self.heat.has_settled(now.awake_ms) != Some(false) || has_had(kind.seconds()))
+        self.subject.kind != TestKind::Comparison
+            && has_had(least)
+            && (self.heat.has_settled(now.awake_ms) != Some(false) || has_had(most))
+    }
+
+    /// The core clock under the full load of the cycle, and where it was at
+    /// its highest, in kHz.
+    pub(crate) fn clocks_khz(&self) -> (Option<u32>, Option<u32>) {
+        (self.clocks.0.value(), self.clocks.1.value())
     }
 
     /// Has the load told to stop with the next report. False when it has
@@ -342,6 +411,12 @@ impl Run {
         let since = now.awake_ms.saturating_sub(self.phase_since.awake_ms);
         let heavy = self.phase.as_deref() == Some(HEAVY) && since >= COUNTS_AFTER_MS;
         self.heat.add(sample, heavy, now.awake_ms);
+        if heavy {
+            self.clocks.0.add(sample.core_clock_khz);
+        }
+        if self.phase.as_deref() == Some(NARROW) && since >= COUNTS_AFTER_MS {
+            self.clocks.1.add(sample.core_clock_khz);
+        }
         if self.phase.as_deref() != Some(FULL) || since < COUNTS_AFTER_MS {
             return;
         }
@@ -361,7 +436,7 @@ impl Run {
     /// Notes that `side` is in force for `piece` of a comparison. The change
     /// counts as a word of the client's.
     pub(crate) fn switched(&mut self, piece: u32, side: Side, now: Moment) {
-        self.reported = now;
+        self.silence = Silence::broken(now);
         self.phase = None;
         self.compared.piece = Some((piece, side));
         self.compared.since = now;
@@ -377,9 +452,21 @@ impl Run {
         self.told_to_stop.is_some()
     }
 
-    /// Takes what the load of a comparison measured.
-    pub(crate) fn measured(&mut self, measured: Option<Measured>) {
-        self.compared.measured = measured;
+    /// Takes what the load counted and measured, once it has ended.
+    pub(crate) fn counted(&mut self, counted: Counted) {
+        self.checks = self.checks.max(counted.checks);
+        self.compared.measured = counted.measured;
+        self.memory_per_s = counted.memory_per_s;
+    }
+
+    /// How fast the memory was, in bytes a second, where the load said it.
+    pub(crate) fn memory_per_s(&self) -> Option<u64> {
+        self.memory_per_s
+    }
+
+    /// What the load of a comparison measured, once it ran to its end.
+    pub(crate) fn speeds(&self) -> Option<&Measured> {
+        self.compared.measured.as_ref()
     }
 
     /// What a comparison came to; `None` when it did not run to its end.
@@ -401,14 +488,10 @@ impl Run {
         })
     }
 
-    /// Notes how many answers the load checked in the end.
-    pub(crate) fn checked(&mut self, checks: u64) {
-        self.checks = self.checks.max(checks);
-    }
-
     /// The end that nobody reports: the reports stopped, the machine slept,
     /// or the load did not stop when it was told to.
-    pub(crate) fn overdue(&self, now: Moment) -> Option<End> {
+    pub(crate) fn overdue(&mut self, now: Moment) -> Option<End> {
+        let silent_ms = self.silence.look(now);
         // The jitter of the two counts is far below a second.
         if now.slept_ms > self.began.slept_ms + 1000 {
             return Some(End::Slept);
@@ -417,7 +500,7 @@ impl Run {
         if self.told_to_stop.is_some_and(|told| since(told) >= STOPS_WITHIN_MS) {
             return Some(End::Cancelled);
         }
-        (since(self.reported) >= SILENT_AFTER_MS).then_some(End::Silent)
+        (silent_ms >= SILENT_AFTER_MS).then_some(End::Silent)
     }
 
     /// How long it still takes, in seconds, and whether that is at most: what
@@ -425,12 +508,12 @@ impl Run {
     /// comparison what is left of its longest while it warms up, then of its
     /// pieces.
     fn left(&self, now: Moment) -> (u32, bool) {
-        let (kind, lasted) = (self.subject.kind, self.lasted_s(now));
-        if kind == TestKind::Stability && lasted < kind.least_seconds() {
-            return (kind.least_seconds() - lasted, false);
+        let ((least, most), lasted) = (self.subject.length(), self.lasted_s(now));
+        if self.subject.kind != TestKind::Comparison && lasted < least {
+            return (least - lasted, false);
         }
         let Some((piece, _)) = self.compared.piece else {
-            return (kind.seconds().saturating_sub(lasted), true);
+            return (most.saturating_sub(lasted), true);
         };
         let into = now.awake_ms.saturating_sub(self.compared.since.awake_ms) / 1000;
         let after = (COMPARISON_ORDER.len() as u32).saturating_sub(piece) * PIECE_SECONDS;
@@ -440,6 +523,7 @@ impl Run {
     /// The test as clients see it.
     pub(crate) fn seen(&self, now: Moment) -> TestRun {
         let (left_s, at_most) = self.left(now);
+        let (_, most) = self.subject.length();
         TestRun {
             id: self.id,
             gpu: self.subject.gpu.clone(),
@@ -447,8 +531,8 @@ impl Run {
             profile: self.subject.profile.as_ref().map(|profile| profile.id.clone()),
             values: self.subject.values,
             started_at_unix_s: self.started_at_unix_s,
-            seconds: self.subject.kind.seconds(),
-            lasted_s: self.lasted_s(now).min(self.subject.kind.seconds()),
+            seconds: most,
+            lasted_s: self.lasted_s(now).min(most),
             left_s,
             at_most,
             phase: self.phase.clone(),
@@ -464,7 +548,13 @@ impl Run {
         let comparison = self.comparison().filter(|_| outcome == TestOutcome::Measured);
         let ending = (self.subject.kind == TestKind::Stability && outcome == TestOutcome::Passed)
             .then(|| self.ending(now));
-        let figures = TestFigures { ending, ..self.figures(now) };
+        let failed_in = (outcome == TestOutcome::Failed)
+            .then(|| FailedIn {
+                phase: self.phase.clone(),
+                voltage_uv: self.gathered.last_voltage_uv,
+            })
+            .filter(|seen| seen.phase.is_some() || seen.voltage_uv.is_some());
+        let figures = TestFigures { ending, failed_in, ..self.figures(now) };
         TestResult { comparison, ..result_of(&self.subject, outcome, detail, at_unix_s, figures) }
     }
 
@@ -496,13 +586,17 @@ impl Run {
             power_peak_mw: gathered.power_peak_mw,
             core_temp_peak_mc: gathered.core_peak_mc,
             hotspot_temp_peak_mc: gathered.hotspot_peak_mc,
+            failed_in: None,
             ending: None,
         }
     }
 
     fn verdict(&self, end: &End, now: Moment) -> (TestOutcome, String) {
         use TestOutcome::{Failed, Measured, NotFinished, Passed};
-        let after = format!("after {}", lasted_words(self.lasted_s(now)));
+        let after = match self.lasted_s(now) {
+            0 => "in the first second".to_owned(),
+            seconds => format!("after {}", lasted_words(seconds)),
+        };
         let said = |detail: &Option<String>| match detail {
             Some(detail) => format!(": {detail}"),
             None => String::new(),
@@ -515,19 +609,21 @@ impl Run {
         };
         match end {
             End::Load { end: LoadEnd::Clean, every_kind_checked, .. } => {
-                let whole = u64::from(self.subject.kind.least_seconds()) * 1000;
-                if self.lasted_ms(now) + SHORT_BY_MS < whole {
-                    let due = lasted_words(self.subject.kind.least_seconds());
+                let (least, _) = self.subject.length();
+                if self.lasted_ms(now) + SHORT_BY_MS < u64::from(least) * 1000 {
+                    let due = lasted_words(least);
                     return (NotFinished, format!("the load ended {after}, before its {due} were up"));
                 }
                 if !every_kind_checked {
                     return (NotFinished, "the load did not check every kind of work".to_owned());
                 }
-                if let Some(why) = self.gathered.not_loaded() {
+                let hard = self.subject.kind == TestKind::Check;
+                let share = if hard { HARD_BUSY_SHARE } else { BUSY_SHARE };
+                if let Some(why) = self.gathered.not_loaded(share) {
                     return (NotFinished, why.to_owned());
                 }
                 match (self.subject.kind, self.comparison()) {
-                    (TestKind::Stability, _) => {
+                    (TestKind::Stability | TestKind::Check, _) => {
                         // The load's count may end a moment before the service's.
                         let minutes = (self.lasted_ms(now) + SHORT_BY_MS) / 60_000;
                         let whole = lasted_words(u32::try_from(minutes * 60).unwrap_or(u32::MAX));
@@ -566,6 +662,9 @@ impl Run {
             End::Gone(incident) => {
                 (Failed, format!("what was applied was lost {after}: {incident}"))
             }
+            End::Meddled(what) => {
+                (NotFinished, format!("something else changed what was applied {after}: {what}"))
+            }
             End::Changed => (NotFinished, format!("what was applied was changed {after}")),
             End::ServiceStops(why) => (NotFinished, format!("it ended {after} {why}")),
         }
@@ -573,7 +672,7 @@ impl Run {
 }
 
 /// What a comparison found under the full load, as a sentence. Pure.
-fn compared_words(full: Difference) -> String {
+pub(crate) fn compared_words(full: Difference) -> String {
     match full.in_words() {
         Some(words) => format!("at full load it is {words} than the GPU's own settings"),
         None => "at full load no difference to the GPU's own settings was measured".to_owned(),

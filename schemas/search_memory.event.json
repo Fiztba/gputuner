@@ -1,0 +1,22 @@
+{
+  "event": "search",
+  "data": {
+    "state": {
+      "run": {
+        "id": 1762800000,
+        "gpu": "pci-10de-2860-0100",
+        "goal": "memory",
+        "stage": "climbing",
+        "offset_khz": 600000,
+        "held_khz": 400000,
+        "memory_gain_hundredths": 221,
+        "failures": [],
+        "started_at_unix_s": 1762800000,
+        "left_s": 2010,
+        "stopping": false
+      },
+      "left": null,
+      "last": null
+    }
+  }
+}

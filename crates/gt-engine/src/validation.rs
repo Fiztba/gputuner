@@ -30,10 +30,12 @@ use crate::tuning::{unix_now, Home, Target, Tuning};
 pub mod file;
 mod heat;
 mod run;
+pub(crate) mod silence;
 
-use file::{Stamp, ValidationFile};
+use file::{FailedValues, Stamp, ValidationFile};
 pub use run::{LoadNext, Moment};
-use run::{found_at_start, End, Run, Subject, Tested};
+pub(crate) use run::{compared_words, End, Run, Subject};
+use run::{found_at_start, Counted, Tested};
 
 /// Why a call about a test changed nothing. The texts are plain sentences
 /// for the client.
@@ -134,6 +136,35 @@ impl Validation {
         self.mem().run.is_some()
     }
 
+    /// What is left of the test under way, in seconds. From memory.
+    pub(crate) fn step_left_s(&self) -> Option<u32> {
+        let now = self.now();
+        self.mem().run.as_ref().map(|run| run.seen(now).left_s)
+    }
+
+    /// Keeps `tests` as the newest results of their GPUs.
+    pub(crate) fn keep(&self, home: &Home<'_>, tests: Vec<StoredTest>) {
+        // The profile holds them too, so a file that cannot be written
+        // loses nothing that is not there.
+        let _ = self.store(home, |file| tests.into_iter().for_each(|test| file.keep(test)));
+    }
+
+    /// Notes `values` that failed.
+    pub(crate) fn note_failed(&self, home: &Home<'_>, values: Vec<FailedValues>) {
+        if values.is_empty() {
+            return;
+        }
+        // A later search may miss it then, which is all that is lost.
+        let _ = self.store(home, |file| values.into_iter().for_each(|one| file.note_failed(one)));
+    }
+
+    /// What has failed on `gpu` with the graphics driver `driver`. From memory.
+    pub(crate) fn failed(&self, gpu: &GpuId, driver: &str) -> Vec<FailedValues> {
+        let of_both = |one: &&FailedValues| &one.gpu == gpu && one.driver_version == driver;
+        let mem = self.mem();
+        mem.file.as_ref().map(|file| file.failed.iter().filter(of_both).cloned().collect()).unwrap_or_default()
+    }
+
     /// Whether a comparison is under way on `gpu`. From memory.
     pub(crate) fn compares(&self, gpu: &GpuId) -> bool {
         let compares = |run: &Run| {
@@ -213,6 +244,9 @@ impl Tuning {
         if let Some(why) = why_not {
             return refuse(&why);
         }
+        if self.search.under_way() {
+            return refuse("the auto-tuner is at work; `gputuner tune auto stop` stops it");
+        }
         if self.validation.under_way() {
             return refuse("a test is under way already; `gputuner test cancel` stops it");
         }
@@ -271,6 +305,7 @@ impl Tuning {
             driver_version: target.driver_version.clone(),
             vbios_version: target.vbios_version.clone(),
             load_version: load_version.to_owned(),
+            search_step: None,
         };
         let stamp = Stamp::of(&subject, boot_session);
         if let Err(error) = self.validation.store(home, |file| file.under_way = Some(stamp)) {
@@ -278,8 +313,19 @@ impl Tuning {
             let _ = self.validation.store(home, |file| file.under_way = None);
             return Err(TestError::Store(error));
         }
-        let started = unix_now();
-        let (now, line) = (self.validation.now(), begun_line(&subject));
+        let line = begun_line(&subject);
+        let id = self.begin_run(home, subject);
+        Ok(TestBegun {
+            id,
+            seconds: kind.seconds(),
+            change: TestChange { state: self.validation.state(), lines: vec![line] },
+        })
+    }
+
+    /// Has the test of `subject` under way and returns its number. The
+    /// caller holds the operation, and no other is under way.
+    pub(crate) fn begin_run(&self, home: &Home<'_>, subject: Subject) -> u64 {
+        let (started, now) = (unix_now(), self.validation.now());
         let id = {
             let mut mem = self.validation.mem();
             // The time, unless two begin within a second.
@@ -287,12 +333,15 @@ impl Tuning {
             mem.run = Some(Run::new(id, subject, started, now));
             id
         };
-        let state = self.publish_test(home);
-        Ok(TestBegun {
-            id,
-            seconds: kind.seconds(),
-            change: TestChange { state, lines: vec![line] },
-        })
+        self.publish_test(home);
+        id
+    }
+
+    /// How the test of `subject` ends when what it tests is no longer in
+    /// force. During a search a loss is not in the state of the GPU.
+    fn taken_from(&self, subject: &Subject, began_unix_s: u64) -> Option<End> {
+        let lost = subject.search_step.and_then(|_| self.search_loss(&subject.gpu));
+        lost.or_else(|| no_longer_applied(subject, began_unix_s, &self.state(&subject.gpu)))
     }
 
     /// Takes a report of the test `id`. What its load is to do next.
@@ -318,6 +367,9 @@ impl Tuning {
             }
         };
         self.publish_test(home);
+        if self.search.under_way() {
+            self.publish_search(home);
+        }
         Ok(next)
     }
 
@@ -353,7 +405,7 @@ impl Tuning {
             return Err(TestError::NotAvailable(why.to_owned()));
         }
         // The next look of the watch ends a test of what is gone.
-        if stopping || no_longer_applied(&subject, began, &self.state(&subject.gpu)).is_some() {
+        if stopping || self.taken_from(&subject, began).is_some() {
             return unchanged(true);
         }
         let Some(target) = targets.iter().find(|target| target.id == &subject.gpu) else {
@@ -368,6 +420,7 @@ impl Tuning {
                 }
             });
         };
+        let marks = subject.search_step.map(|_| self.marks(target.id));
         let done = match (side, self.is_aside(target.id)) {
             (Side::Own, true) | (Side::Tune, false) => Ok(()),
             (Side::Own, false) => self.lay_aside(home, target).map(|()| stamp(true)),
@@ -377,6 +430,9 @@ impl Tuning {
             }
         };
         if let Err(why) = done {
+            if let Some(marks) = marks {
+                self.restore_marks(home, target.id, marks);
+            }
             let end = End::NotSwitched(why);
             let (_, change) = self.end_test_locked(home, targets, id, end, None)?;
             return Ok((true, change));
@@ -423,10 +479,9 @@ impl Tuning {
     ) -> Vec<String> {
         let now = self.validation.now();
         let (id, end) = {
-            let mem = self.validation.mem();
-            let Some(run) = &mem.run else { return Vec::new() };
-            let state = self.state(&run.subject.gpu);
-            let gone = no_longer_applied(&run.subject, run.started_at_unix_s, &state);
+            let mut mem = self.validation.mem();
+            let Some(run) = &mut mem.run else { return Vec::new() };
+            let gone = self.taken_from(&run.subject, run.started_at_unix_s);
             let battery = on_battery.then_some(End::OnBattery);
             let Some(end) = gone.or(battery).or_else(|| run.overdue(now)) else { return Vec::new() };
             (run.id, end)
@@ -443,7 +498,7 @@ impl Tuning {
         targets: &[Target<'_>],
         id: u64,
         end: End,
-        said: Option<(u64, Option<Measured>)>,
+        said: Option<Counted>,
     ) -> Result<(TestResult, TestChange), TestError> {
         let _op = self.begin();
         self.end_test_locked(home, targets, id, end, said)
@@ -460,7 +515,7 @@ impl Tuning {
         targets: &[Target<'_>],
         id: u64,
         end: End,
-        said: Option<(u64, Option<Measured>)>,
+        said: Option<Counted>,
     ) -> Result<(TestResult, TestChange), TestError> {
         let now = self.validation.now();
         let run = {
@@ -478,18 +533,25 @@ impl Tuning {
             }
         };
         let mut run = run;
-        if let Some((checks, measured)) = said {
-            run.checked(checks);
-            run.measured(measured);
+        if let Some(counted) = said {
+            run.counted(counted);
         }
         // What the client says is judged against what is in force now: the
         // watch may not have looked since the driver was reset.
-        let state = self.state(&run.subject.gpu);
-        let end = match (&end, no_longer_applied(&run.subject, run.started_at_unix_s, &state)) {
+        let end = match (&end, self.taken_from(&run.subject, run.started_at_unix_s)) {
             (End::Load { end: gt_core::validation::LoadEnd::Clean, .. }, Some(gone)) => gone,
             _ => end,
         };
         let mut result = run.result(&end, now, unix_now());
+        if run.subject.search_step.is_some() {
+            // The search puts back what there is to put back, and it alone
+            // says what this comes to.
+            self.forget_aside();
+            self.search_took(home, &run, &end, &result);
+            self.validation.mem().last = Some((id, result.clone()));
+            let state = self.publish_test(home);
+            return Ok((result, TestChange { state, lines: Vec::new() }));
+        }
         let mut lines = Vec::new();
         let target = targets.iter().find(|target| target.id == &run.subject.gpu);
         if let Some(target) = target.filter(|target| self.is_aside(target.id)) {
@@ -563,11 +625,23 @@ impl Tuning {
             values: subject.values,
             result: result.clone(),
         };
+        let failed = result.outcome == TestOutcome::Failed;
+        let failed = subject.values.zip(subject.driver_version.clone()).filter(|_| failed);
+        let failed = failed.map(|(values, driver_version)| FailedValues {
+            gpu: subject.gpu.clone(),
+            driver_version,
+            values,
+            after_s: result.figures.lasted_s,
+            at_unix_s: result.at_unix_s,
+        });
         let mut lines = vec![ended_line(subject, result)];
         let stored = self.validation.store(home, |file| {
             file.under_way = None;
             if keep {
                 file.keep(kept);
+            }
+            if let Some(failed) = failed {
+                file.note_failed(failed);
             }
         });
         if let Err(error) = stored {
@@ -632,7 +706,8 @@ impl Tuning {
     ) -> Result<(TestResult, TestChange), TestError> {
         let detail = said.detail.map(|text| text.chars().take(MOST_DETAIL).collect());
         let end = End::Load { end: said.end, every_kind_checked: said.every_kind_checked, detail };
-        self.end_test(home, targets, id, end, Some((said.checks, said.measured)))
+        let LoadSaid { checks, measured, memory_bytes_per_s: memory_per_s, .. } = said;
+        self.end_test(home, targets, id, end, Some(Counted { checks, measured, memory_per_s }))
     }
 }
 
@@ -652,6 +727,8 @@ pub struct LoadSaid {
     pub checks: u64,
     /// What a comparison measured, once it ran to its end.
     pub measured: Option<Measured>,
+    /// How fast the memory was, in bytes a second, where the load measures it.
+    pub memory_bytes_per_s: Option<u64>,
 }
 
 fn what(subject: &Subject) -> String {

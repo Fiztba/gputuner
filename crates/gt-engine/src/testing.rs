@@ -201,6 +201,8 @@ pub struct Fake {
     /// when a vendor library is not up yet. Tests clear it to let a later
     /// read succeed.
     pub limits_not_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// How busy each sample says the GPU is, in percent, when set.
+    pub busy: Option<u32>,
     /// What the backend says about its own health.
     pub health: BackendHealth,
     /// The GPU temperature limit this backend reads and writes; `None` is a
@@ -366,6 +368,7 @@ impl GpuBackend for Fake {
         if self.reads.as_ref().is_some_and(|reads| reads.load(std::sync::atomic::Ordering::SeqCst)) {
             (sample.power_mw, sample.gpu_util_percent) = (Some(20_000), Some(3));
         }
+        sample.gpu_util_percent = self.busy.or(sample.gpu_util_percent);
         if let Some(fans) = &self.fans {
             (sample.core_temp_mc, sample.temp_limit_mc) = fans.temps();
             sample.fans = fans.sample_fans();

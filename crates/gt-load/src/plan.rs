@@ -91,6 +91,37 @@ const CYCLE: [Phase; 6] = [
     Phase { name: "bursts", work: Work::Floats, pace: Pace::Bursts, seconds: 8 },
 ];
 
+/// A minute for a search of the auto-tuner: more of the quick changes between
+/// work and rest, where a tune was seen to fail first.
+const HARD: [Phase; 5] = [
+    Phase { name: "heavy", work: Work::Floats, pace: Pace::Full, seconds: 10 },
+    Phase {
+        name: "middle",
+        work: Work::Floats,
+        pace: Pace::Rests { work_ms: 40, rest_ms: 40 },
+        seconds: 25,
+    },
+    Phase { name: "narrow", work: Work::Narrow, pace: Pace::Full, seconds: 10 },
+    Phase { name: "bursts", work: Work::Floats, pace: Pace::Bursts, seconds: 10 },
+    Phase { name: "memory", work: Work::Memory, pace: Pace::Full, seconds: 5 },
+];
+
+/// A minute for a search of the memory clock: more than half of it is memory.
+/// With every kind of work in it, it is a stability test as well.
+const MEMORY: [Phase; 6] = [
+    Phase { name: "heavy", work: Work::Floats, pace: Pace::Full, seconds: 10 },
+    Phase { name: "memory", work: Work::Memory, pace: Pace::Full, seconds: 22 },
+    Phase { name: "memory bursts", work: Work::Memory, pace: Pace::Bursts, seconds: 10 },
+    Phase {
+        name: "middle",
+        work: Work::Floats,
+        pace: Pace::Rests { work_ms: 40, rest_ms: 40 },
+        seconds: 8,
+    },
+    Phase { name: "integers", work: Work::Integers, pace: Pace::Full, seconds: 4 },
+    Phase { name: "narrow", work: Work::Narrow, pace: Pace::Full, seconds: 6 },
+];
+
 /// The phases of a run, repeated until its time is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -104,6 +135,16 @@ impl Plan {
     /// Every kind of load in turn.
     pub fn cycle(seconds: u64) -> Plan {
         Plan { phases: CYCLE.to_vec(), seconds }
+    }
+
+    /// The load of a search.
+    pub fn hard(seconds: u64) -> Plan {
+        Plan { phases: HARD.to_vec(), seconds }
+    }
+
+    /// The load of a search of the memory clock.
+    pub fn memory(seconds: u64) -> Plan {
+        Plan { phases: MEMORY.to_vec(), seconds }
     }
 
     /// One kind of work without a gap.
@@ -140,6 +181,34 @@ mod tests {
         assert_eq!(CYCLE.iter().map(|phase| phase.seconds).sum::<u64>(), 60);
         for work in Work::ALL {
             assert!(CYCLE.iter().any(|phase| phase.work == work), "{work:?}");
+        }
+    }
+
+    #[test]
+    fn the_hard_minute_changes_between_work_and_rest_for_most_of_it() {
+        assert_eq!(HARD.iter().map(|phase| phase.seconds).sum::<u64>(), 60);
+        let changing: u64 =
+            HARD.iter().filter(|phase| phase.pace != Pace::Full).map(|phase| phase.seconds).sum();
+        assert_eq!(changing, 35);
+        assert_eq!(Plan::hard(60).at(10_000).map(|(phase, ends)| (phase.name, ends)), Some(("middle", 35_000)));
+        // The service takes its clocks from phases with these names.
+        for name in ["heavy", "narrow"] {
+            assert!(HARD.iter().any(|phase| phase.name == name && phase.pace == Pace::Full), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_memory_minute_is_mostly_memory_and_holds_every_kind_of_work() {
+        assert_eq!(MEMORY.iter().map(|phase| phase.seconds).sum::<u64>(), 60);
+        let memory: u64 =
+            MEMORY.iter().filter(|phase| phase.work == Work::Memory).map(|phase| phase.seconds).sum();
+        assert_eq!(memory, 32);
+        for work in Work::ALL {
+            assert!(MEMORY.iter().any(|phase| phase.work == work), "{work:?}");
+        }
+        // The service takes its clocks and its heat from phases with these names.
+        for name in ["heavy", "narrow"] {
+            assert!(MEMORY.iter().any(|phase| phase.name == name && phase.pace == Pace::Full), "{name}");
         }
     }
 

@@ -43,10 +43,12 @@ public partial class PagesView : UserControl
     {
         InitializeComponent();
         // The Clocks and Fans entries are listed only while the GPU has the page, that of
-        // the tests only while the service knows them.
+        // the tests only while the service knows them, that of the overlay only where it is
+        // installed.
         PageList.Items.Remove(ClocksEntry);
         PageList.Items.Remove(FansEntry);
         PageList.Items.Remove(TestsEntry);
+        PageList.Items.Remove(OverlayEntry);
         PageList.SelectedItem = EntryOf(Pages.SelectedIndex);
         DataContextChanged += (_, _) => Follow(DataContext as MainViewModel);
         Follow(DataContext as MainViewModel);
@@ -77,6 +79,8 @@ public partial class PagesView : UserControl
 
     internal TestsView TestsViewPage => TestsPage;
 
+    internal OverlayView OverlayViewPage => OverlayPage;
+
     /// <summary>The page each entry of the sidebar leads to, by the page's index.</summary>
     private int PageOf(ListBoxItem entry) =>
         ReferenceEquals(entry, OverviewEntry) ? MainViewModel.OverviewPageIndex
@@ -85,6 +89,7 @@ public partial class PagesView : UserControl
         : ReferenceEquals(entry, FansEntry) ? MainViewModel.FansPageIndex
         : ReferenceEquals(entry, ProfilesEntry) ? MainViewModel.ProfilesPageIndex
         : ReferenceEquals(entry, TestsEntry) ? MainViewModel.TestsPageIndex
+        : ReferenceEquals(entry, OverlayEntry) ? MainViewModel.OverlayPageIndex
         : MainViewModel.BudgetPageIndex;
 
     private ListBoxItem EntryOf(int page) => page switch
@@ -95,6 +100,7 @@ public partial class PagesView : UserControl
         MainViewModel.FansPageIndex => FansEntry,
         MainViewModel.ProfilesPageIndex => ProfilesEntry,
         MainViewModel.TestsPageIndex => TestsEntry,
+        MainViewModel.OverlayPageIndex => OverlayEntry,
         _ => BudgetEntry,
     };
 
@@ -145,6 +151,8 @@ public partial class PagesView : UserControl
         ShowClocksEntry(window.HasClocksPage);
         ShowFansEntry(window.HasFansPage);
         ShowTestsEntry(window.HasTestsPage);
+        // Known from the start and for good: the overlay is installed with the window.
+        ShowEntry(OverlayEntry, MainViewModel.OverlayPageIndex, window.OverlayCard.IsListed, BudgetEntry);
         // The frame shows the page the window is on (the first, when it opens).
         if (Shows(window.SelectedPage)) Pages.SelectedIndex = window.SelectedPage;
         else window.SelectedPage = Pages.SelectedIndex;
@@ -155,7 +163,8 @@ public partial class PagesView : UserControl
         page >= 0 && page < Pages.Items.Count
         && (page != MainViewModel.FansPageIndex || PageList.Items.Contains(FansEntry))
         && (page != MainViewModel.ClocksPageIndex || PageList.Items.Contains(ClocksEntry))
-        && (page != MainViewModel.TestsPageIndex || PageList.Items.Contains(TestsEntry));
+        && (page != MainViewModel.TestsPageIndex || PageList.Items.Contains(TestsEntry))
+        && (page != MainViewModel.OverlayPageIndex || PageList.Items.Contains(OverlayEntry));
 
     private void OnWindowChanged(object? sender, PropertyChangedEventArgs e)
     {

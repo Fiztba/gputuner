@@ -10,56 +10,6 @@
          the chosen mode's own controls; Apply and Put back with the outcome of the last press.
          No sentence says what a mode does. -->
     <UserControl.Resources>
-        <!-- One of the five modes: a segment of the row, the chosen one as the sidebar marks its page -->
-        <Style x:Key="ModeChoice" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-            <Setter Property="Background" Value="{DynamicResource ControlBrush}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
-            <Setter Property="FontSize" Value="14" />
-            <Setter Property="MinHeight" Value="32" />
-            <Setter Property="MinWidth" Value="84" />
-            <Setter Property="Padding" Value="14,5" />
-            <Setter Property="Margin" Value="0,0,6,6" />
-            <Setter Property="GroupName" Value="FanMode" />
-            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Back" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="1" CornerRadius="4" SnapsToDevicePixels="True">
-                            <Grid>
-                                <Border x:Name="Pill" Width="16" Height="3" CornerRadius="1.5" VerticalAlignment="Bottom" Margin="0,0,0,2"
-                                        Background="{DynamicResource AccentBrush}" Visibility="Collapsed" />
-                                <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Grid>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Pill" Property="Visibility" Value="Visible" />
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource DisabledTextBrush}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
-                </Trigger>
-                <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource StrongBorderBrush}" />
-                    <Setter Property="Foreground" Value="{DynamicResource SelectedTextBrush}" />
-                    <Setter Property="FontWeight" Value="SemiBold" />
-                </Trigger>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Foreground" Value="{DynamicResource DisabledTextBrush}" />
-                    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
-                </Trigger>
-            </Style.Triggers>
-        </Style>
         <!-- The small named buttons of the curve -->
         <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="MinHeight" Value="28" />
@@ -138,7 +88,7 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <RadioButton Style="{StaticResource ModeChoice}" Content="{Binding Label}"
+                                <RadioButton Style="{StaticResource Segment}" GroupName="FanMode" Content="{Binding Label}"
                                              IsChecked="{Binding IsChecked, Mode=TwoWay}"
                                              IsEnabled="{Binding DataContext.Fans.CanChoose, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
                                              AutomationProperties.Name="{Binding Label}" />

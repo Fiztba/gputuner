@@ -35,6 +35,11 @@ const MOST_ROUNDS: u32 = 1 << 24;
 /// How many different pieces of float work take turns.
 const FLOAT_SEEDS: u32 = 4;
 
+/// The start of a stretch of work whose speed is measured, which is not
+/// counted: the GPU's clock follows a change of the load, and the work finds
+/// its size.
+const UNCOUNTED_MS: u64 = 2_000;
+
 /// How often the run says how far it is, in milliseconds.
 const SAY_EVERY_MS: u64 = 1000;
 
@@ -120,6 +125,10 @@ pub struct Totals {
     /// How often the float answers changed for the whole GPU at once: the
     /// driver had compiled the shader anew. That is no error.
     pub answers_renewed: u32,
+    /// How fast the memory was, written and read, in bytes a second, over the
+    /// last phase that worked on nothing else without a gap and ran to its
+    /// end. The last, because hot memory can be slower at the same clock.
+    pub memory_bytes_per_s: Option<f64>,
 }
 
 impl Totals {
@@ -153,6 +162,15 @@ impl Totals {
 /// A tally as bytes a second, for the memory work.
 pub fn bytes_per_second(tally: &Tally) -> Option<f64> {
     tally.per_second().map(|groups| groups * GROUP_BYTES as f64)
+}
+
+/// What was done of a kind of work, and how long the GPU worked on it.
+type Done = (u64, f64);
+
+/// The speed between two looks, a second; `None` when nothing was done.
+fn speed((work_then, ms_then): Done, (work_now, ms_now): Done) -> Option<f64> {
+    let ms = ms_now - ms_then;
+    (ms > 0.0 && work_now > work_then).then(|| (work_now - work_then) as f64 * 1000.0 / ms)
 }
 
 /// Why the run ends before its time.
@@ -296,7 +314,23 @@ impl<'a> Run<'a> {
         self.drain()
     }
 
+    /// One phase, until `ends`, with the speed of the memory where it works on
+    /// nothing else.
     fn phase(&mut self, phase: &Phase, ends: u64) -> Result<(), Halt> {
+        if phase.work != Work::Memory || phase.pace != Pace::Full {
+            return self.stretches(phase, ends);
+        }
+        self.stretches(phase, ends.min(self.clock.now_ms() + UNCOUNTED_MS))?;
+        let from = self.done(Work::Memory);
+        self.stretches(phase, ends)?;
+        if self.clock.now_ms() >= ends {
+            let measured = speed(from, self.done(Work::Memory));
+            self.totals.memory_bytes_per_s = measured.or(self.totals.memory_bytes_per_s);
+        }
+        Ok(())
+    }
+
+    fn stretches(&mut self, phase: &Phase, ends: u64) -> Result<(), Halt> {
         // With rests between the work, one submission at a time: what waits
         // behind it would run into the rest.
         let depth = if phase.pace == Pace::Full { self.device.depth() } else { 1 };
@@ -318,6 +352,20 @@ impl<'a> Run<'a> {
                 self.clock.rest(rest.min(ends.saturating_sub(self.clock.now_ms())));
                 self.tell(phase);
             }
+        }
+    }
+
+    /// What was done so far of a kind of work.
+    fn done(&self, work: Work) -> Done {
+        let totals = &self.totals;
+        let of = |tallies: &[&Tally]| {
+            (tallies.iter().map(|t| t.work).sum(), tallies.iter().map(|t| t.gpu_ms).sum())
+        };
+        match work {
+            Work::Integers => of(&[&totals.integers]),
+            Work::Floats => of(&[&totals.floats]),
+            Work::Narrow => of(&[&totals.narrow]),
+            Work::Memory => of(&[&totals.memory_written, &totals.memory_read]),
         }
     }
 

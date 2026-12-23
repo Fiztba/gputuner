@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use gt_core::idle::{gpu_state, GpuFacts, KeepsAwake};
+use gt_core::idle::{gpu_state, GpuFacts, KeepsAwake, IN_USE_BY_DRIVER_PERCENT};
 use gt_core::{GpuId, GpuIdentity, GpuState};
 
 use super::{change_line, Watch, WindowsGpuFacts, WindowsSays};
@@ -39,6 +39,9 @@ struct Track {
     gpu: GpuId,
     /// For how long, in the sampler's time, it has been known to be unused.
     unused_ms: u64,
+    /// How busy its driver said it was in the newest sample, if the pass
+    /// before took one.
+    driver_percent: Option<u32>,
     /// The newest verdict.
     now: Verdict,
     /// What Windows said in the newest pass.
@@ -56,6 +59,7 @@ impl Track {
         Self {
             gpu,
             unused_ms: 0,
+            driver_percent: None,
             now: AWAKE,
             says: WindowsSays::default(),
             said: AWAKE,
@@ -147,6 +151,15 @@ impl Gate {
         track.map_or(GpuState::Awake, |track| track.now.state)
     }
 
+    /// Notes how busy the driver of `gpu` said it was in the sample just
+    /// taken, for the next pass.
+    pub(crate) fn saw(&self, gpu: &GpuId, driver_percent: Option<u32>) {
+        let mut passes = lock(&self.passes);
+        if let Some(track) = passes.tracks.iter_mut().find(|track| &track.gpu == gpu) {
+            track.driver_percent = driver_percent;
+        }
+    }
+
     /// The GPUs the newest pass found not awake.
     pub(crate) fn left_alone(&self) -> Vec<GpuId> {
         let passes = lock(&self.passes);
@@ -206,14 +219,19 @@ impl Gate {
                 }
             };
             let track = &mut passes.tracks[index];
-            track.unused_ms = match says.in_use {
+            // Windows' counters can read nothing of a GPU at full load, as
+            // seen after a reset of its driver: then the driver is believed.
+            let by_driver = track.driver_percent.take();
+            let busy = by_driver.is_some_and(|percent| percent >= IN_USE_BY_DRIVER_PERCENT);
+            let in_use = if busy { Some(true) } else { says.in_use };
+            track.unused_ms = match in_use {
                 Some(false) => track.unused_ms.saturating_add(pass_ms),
                 _ => 0,
             };
             track.says = says;
             let mut facts = GpuFacts {
                 device_on: says.device_on,
-                in_use: says.in_use,
+                in_use,
                 has_display: says.has_display,
                 watched: None,
                 unused_for_s: track.unused_for_s(),

@@ -256,6 +256,7 @@ fn in_safe_mode_the_cap_is_neither_set_nor_put_back() {
             crate::testing::HandWatcher::new(Vec::new()),
             crate::adapters::CLOSE_LIMIT,
         ),
+        frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
     });
     let name = test_pipe_name("serve-cap-safe-mode");
     let server = {

@@ -296,6 +296,7 @@ impl Shared {
             sample.late = late && sample.state.may_be_asked();
             if sample.state.may_be_asked() {
                 lock(&slot.touch).saw(&sample, self.counted_ms);
+                self.gate.saw(&slot.source.id, sample.gpu_util_percent);
             }
             lock(&slot.history).push(sample.clone());
             self.publish(&SampleEvent::Gpu { gpu: slot.source.id.clone(), sample });

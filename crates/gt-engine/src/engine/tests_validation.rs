@@ -51,7 +51,7 @@ fn mem(khz: i32) -> TuningValues {
 }
 
 fn said(end: LoadEnd) -> LoadSaid {
-    LoadSaid { end, detail: None, every_kind_checked: true, checks: 4_000, measured: None }
+    LoadSaid { end, detail: None, every_kind_checked: true, checks: 4_000, measured: None, memory_bytes_per_s: None }
 }
 
 /// The profile `profile` with the mark "apply at start" or without it.

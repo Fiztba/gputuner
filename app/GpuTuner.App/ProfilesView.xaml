@@ -93,6 +93,11 @@
                                                                Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
                                                     <TextBlock Text="{Binding TestNote}" Style="{StaticResource Caption}" VerticalAlignment="Center" />
                                                 </DockPanel>
+                                                <!-- It failed with a raised core clock -->
+                                                <Button Content="{x:Static vm:TuningViewModel.LowerText}" Click="OnLowerProfile"
+                                                        IsEnabled="{Binding CanLower}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                                        AutomationProperties.Name="{Binding LowerLabel}"
+                                                        Visibility="{Binding ShowsLower, Converter={StaticResource BoolToVisibility}}" />
                                             </StackPanel>
                                             <!-- Shows what the service has stored; a click asks it -->
                                             <CheckBox Grid.Column="1" Style="{StaticResource Switch}" Click="OnProfileAtStart"

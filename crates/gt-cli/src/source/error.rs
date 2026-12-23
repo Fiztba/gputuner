@@ -59,6 +59,11 @@ pub enum CliError {
          service, run 'gputuner service install' from an administrator terminal"
     )]
     NeedsService(String),
+    #[error("'frames' needs the running GPUTuner service, which measures them")]
+    FramesNeedService,
+    /// There was nothing to measure, in a sentence.
+    #[error("{0}")]
+    NoFrames(String),
     #[error(
         "changing the adapter rating was not permitted for this Windows account.\n\
          It may be changed by a member of this computer's Administrators group (no elevated \
@@ -250,6 +255,21 @@ pub enum CliError {
          install' again from an administrator terminal"
     )]
     TestServiceTooOld { method: String },
+    /// The service answered `unknown_method` to a method of the auto-tuner.
+    #[error(
+        "the GPUTuner service that answered is an older version than this program: it does not \
+         know '{method}' and has no auto-tuner. To replace it with this version, run 'gputuner \
+         service install' again from an administrator terminal"
+    )]
+    AutoTuneServiceTooOld { method: String },
+    /// A `tune auto` form that runs, stops or forgets a search (the field
+    /// says which) without the service, which does the searching.
+    #[error(
+        "'gputuner {0}' needs the installed GPUTuner service: it applies every value and puts back \
+         one that fails. To install the service, run 'gputuner service install' from an \
+         administrator terminal"
+    )]
+    AutoTuneNeedsService(&'static str),
     /// A test that was not passed: it failed, or it ended before it could
     /// say anything. `report` is printed on standard output first. Exit
     /// code 1.

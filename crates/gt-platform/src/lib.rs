@@ -90,6 +90,19 @@ pub const REMOVE_EXE_NAME: &str = "gputuner-remove.exe";
 /// starts it from its own folder. Every build holds it.
 pub const LOAD_EXE_NAME: &str = "gputuner-load.exe";
 
+/// File name of the overlay in the program folder: the small window with
+/// the frame rate and the readings, shown over a game ("Milestone 5: the
+/// overlay" in docs/ARCHITECTURE.md). The window starts it, and Windows does
+/// at sign-in while it is switched on. Every build holds it.
+pub const OVERLAY_EXE_NAME: &str = "gputuner-overlay.exe";
+
+/// The name of the value under the user's
+/// `Software\Microsoft\Windows\CurrentVersion\Run` that starts the
+/// overlay at sign-in. The window writes it and takes it away
+/// (`OverlayProgram.cs` holds the same name), and uninstall takes away the
+/// one of the user who runs it.
+pub const OVERLAY_RUN_VALUE: &str = "GPUTuner overlay";
+
 /// The name under which the app is listed in Windows' "Installed apps", and
 /// its product name in the programs' version resources.
 pub const PRODUCT_NAME: &str = "GPUTuner";
@@ -155,12 +168,14 @@ pub mod elevation;
 pub mod energy_meter;
 pub mod event_log;
 mod file_info;
+pub mod front;
 pub mod hash;
 pub mod installed_apps;
 pub mod machine;
 pub mod pipe_peer;
 pub mod power_plan;
 pub mod power;
+pub mod present_trace;
 pub mod process;
 pub mod processor_busy;
 pub mod safe_mode;

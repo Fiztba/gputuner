@@ -24,6 +24,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gt_core::budget::BudgetState;
 use gt_core::cpu_cap::CpuCapState;
+use gt_core::search::SearchState;
 use gt_core::validation::TestState;
 use gt_core::{OverrideState, Profile, TuningState};
 
@@ -75,6 +76,12 @@ pub enum EngineEvent {
         /// The state after the change, as `get_test` gives it.
         state: TestState,
     },
+    /// The auto-tuner's search began, went on or ended. It is not an event
+    /// of one GPU: every listener is told.
+    Search {
+        /// The state after the change, as `get_search` gives it.
+        state: SearchState,
+    },
 }
 
 /// The listeners of one engine.
@@ -124,6 +131,11 @@ impl Subscribers {
     /// Tells the listeners about a test of a tune.
     pub(crate) fn publish_test(&self, state: &TestState) {
         send_to_all(&self.events, &EngineEvent::Test { state: state.clone() });
+    }
+
+    /// Tells the listeners about the auto-tuner's search.
+    pub(crate) fn publish_search(&self, state: &SearchState) {
+        send_to_all(&self.events, &EngineEvent::Search { state: state.clone() });
     }
 
     /// Tells the listeners for tuning changes about a GPU's new state.

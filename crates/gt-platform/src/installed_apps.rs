@@ -18,7 +18,9 @@
 //! the first deletes a key that is there (refusing one with subkeys, with
 //! nothing changed), creates it new and sets every value it is given (every
 //! value written and none kept); the second deletes the key, one key without subkeys and
-//! never a tree (`RegDeleteKeyExW`). They are called by the command line's
+//! never a tree (`RegDeleteKeyExW`). [`delete_value`] deletes one value of
+//! a key: uninstall takes the overlay's out of the user's
+//! [`RUN_KEY_PATH`] with it. They are called by the command line's
 //! `service install` and `service uninstall` alone. Before any key is
 //! opened each refuses a path that [`check_key_path`] refuses (pure). No
 //! test that runs by default calls either.
@@ -48,13 +50,19 @@ use crate::devices::{wide_to_string, DeviceError};
 pub const UNINSTALL_KEY_PATH: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\GPUTuner2";
 
+/// The path under `HKEY_CURRENT_USER` of the programs that start when the
+/// user signs in (Microsoft Learn, "Run and RunOnce Registry Keys"). The
+/// window puts the overlay there ([`crate::OVERLAY_RUN_VALUE`]).
+pub const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
 /// The root key a path is under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Root {
     /// `HKEY_LOCAL_MACHINE`, where the entry of an app installed for all
     /// users is.
     LocalMachine,
-    /// `HKEY_CURRENT_USER`: the test's own key.
+    /// `HKEY_CURRENT_USER`: the user's own list of programs that start at
+    /// sign-in, and the test's own key.
     CurrentUser,
 }
 
@@ -428,6 +436,26 @@ pub fn write_values(root: Root, path: &str, values: &[(&str, RegData)]) -> Resul
     Ok(())
 }
 
+/// Deletes the value `name` of the key `path` under `root` and leaves the
+/// rest of the key as it is. Returns whether it was there; a value or a key
+/// that is not there is success. **WRITES THE REGISTRY.** A path that
+/// [`check_key_path`] refuses, or an empty name (which is the key's default
+/// value), is refused before any key is opened. Safe to repeat.
+pub fn delete_value(root: Root, path: &str, name: &str) -> Result<bool, DeviceError> {
+    check_key_path(path)?;
+    check_values(&[(name, RegData::Number(0))])?;
+    let Some(key) = open(root, path, KEY_SET_VALUE.0)? else { return Ok(false) };
+    let wide = wide_name(name);
+    // SAFETY: `key` is an open key owned by its guard; `wide` is a
+    // NUL-terminated UTF-16 string that outlives the call.
+    let status = unsafe { RegDeleteValueW(key.0, PCWSTR(wide.as_ptr())) };
+    match status {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        _ => Err(DeviceError::Api { call: "RegDeleteValueW", code: status.0 }),
+    }
+}
+
 /// Deletes the key `path` under `root` in the 64-bit view: one key, which
 /// must have no subkeys (`RegDeleteKeyExW` never deletes a tree). Returns
 /// whether a key was there; a key that is not there is success. **WRITES
@@ -536,6 +564,16 @@ mod tests {
     fn a_key_that_is_not_there_reads_as_none() {
         let path = format!(r"Software\GPUTuner2-test-absent-{}", std::process::id());
         assert_eq!(read_values(Root::CurrentUser, &path).unwrap(), None);
+        assert!(!delete_value(Root::CurrentUser, &path, "Value").unwrap());
+    }
+
+    #[test]
+    fn a_value_without_a_name_is_not_deleted() {
+        assert!(check_key_path(RUN_KEY_PATH).is_ok());
+        for bad in ["", "A\0B"] {
+            let refused = delete_value(Root::CurrentUser, RUN_KEY_PATH, bad).unwrap_err();
+            assert!(matches!(refused, DeviceError::Refused(_)), "{bad:?}");
+        }
     }
 
     #[test]
@@ -581,6 +619,12 @@ mod tests {
             values.iter().map(|(name, data)| ((*name).to_owned(), data.clone())).collect();
         expected.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(read, expected);
+        // One value taken away, and put back with the others.
+        assert!(delete_value(Root::CurrentUser, path, "noREPAIR").unwrap());
+        assert!(!delete_value(Root::CurrentUser, path, "NoRepair").unwrap());
+        let left = read_values(Root::CurrentUser, path).unwrap().unwrap();
+        assert_eq!(left.len(), expected.len() - 1);
+        write_values(Root::CurrentUser, path, &values).unwrap();
         assert!(!read.iter().any(|(name, _)| name == "Extra"), "{read:?}");
         // A key with a subkey is refused and left as it was.
         let sub = format!(r"{path}\Sub");

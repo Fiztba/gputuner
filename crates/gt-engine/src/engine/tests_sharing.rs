@@ -59,10 +59,12 @@ fn a_limit_the_driver_lets_go_of_is_written_again_for_as_long_as_it_shares_out_a
     laptop.on(true, 30);
     assert_eq!(laptop.state(), before);
     lets_go(&laptop);
-    assert_eq!(laptop.engine.check_applied().len(), 1);
+    assert_eq!(laptop.engine.check_applied_logged().1.len(), 1);
     let incident = laptop.state().last_incident.unwrap();
     assert_eq!(incident.kind, IncidentKind::Dropped);
     assert!(incident.detail.contains("the power limit reads 175.0 W where 120.0 W was applied"), "{incident:?}");
+    assert_eq!(laptop.state().status, TuningStatus::None);
+    assert_eq!(laptop.controls.mem_clock().current(), Some(0), "the clock applied with it is put back");
     laptop.finish();
 }
 
@@ -117,8 +119,12 @@ fn anything_else_that_reads_otherwise_is_a_loss_on_battery_too() {
         laptop.on(false, 1);
         happens(&laptop);
         let writes = laptop.controls.writes().len();
-        assert_eq!(laptop.engine.check_applied().len(), 1, "{name}");
-        assert_eq!(laptop.controls.writes().len(), writes, "{name}: nothing is written");
+        let (dropped, lines) = laptop.engine.check_applied_logged();
+        assert_eq!(dropped.len() + lines.len(), 1, "{name}");
+        // The limit is not written; the clock that is still there is put back.
+        let clocks = usize::from(name == "lower");
+        assert_eq!(laptop.controls.writes().len(), writes + clocks, "{name}");
+        assert_eq!(laptop.state().status, TuningStatus::None, "{name}");
         assert_eq!(laptop.state().last_incident.unwrap().kind, IncidentKind::Dropped, "{name}");
         laptop.on(true, 1);
     }

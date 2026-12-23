@@ -30,7 +30,7 @@ pub struct Packed {
 
 /// The files of the build in `folder`, by their payload names, in a fixed
 /// order: the programs, then the libraries. Refuses a name that is not a
-/// program or a library of the window, a build without the four programs
+/// program or a library of the window, a build without the five programs
 /// every build holds, libraries without a window, and a window without all
 /// of them.
 pub fn build_files(folder: &Path) -> Result<Vec<(&'static str, PathBuf)>, String> {

@@ -55,6 +55,9 @@ public static class Protocol
     /// <summary>Sent when a test of a tune began, went on or ended.</summary>
     public const string TestEvent = "test";
 
+    /// <summary>Sent when a search of the auto-tuner began, went on or ended.</summary>
+    public const string SearchEvent = "search";
+
     /// <summary>
     /// The longest firmware image file the service takes, in bytes (2 MiB). Must match
     /// <c>gt_core::FIRMWARE_IMAGE_MAX_BYTES</c>.
@@ -183,4 +186,16 @@ public static class Methods
 
     /// <summary>Has the test under way stopped. Needs <c>tune</c>.</summary>
     public const string CancelTest = "cancel_test";
+
+    /// <summary>The auto-tuner's search under way, one that was cut short, and the last one's end. Open to every client.</summary>
+    public const string GetSearch = "get_search";
+
+    /// <summary>Has the search under way stopped. Needs <c>tune</c>.</summary>
+    public const string CancelSearch = "cancel_search";
+
+    /// <summary>Forgets a search that was cut short, and how the last one ended. Needs <c>tune</c>.</summary>
+    public const string DiscardSearch = "discard_search";
+
+    /// <summary>The frame times of a program of the caller's session, for the overlay. Open to every client.</summary>
+    public const string GetFrames = "get_frames";
 }

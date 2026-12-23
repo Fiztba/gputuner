@@ -97,29 +97,51 @@ fn the_watch_notices_a_power_limit_the_platform_changed_and_writes_nothing() {
 }
 
 #[test]
-fn one_changed_value_drops_the_apply_and_the_sentence_says_what_is_still_in_place() {
+fn one_changed_value_of_an_apply_by_hand_puts_the_others_back_and_leaves_itself_alone() {
     let rig = power_rig("power-dropped-one");
     rig.apply(both(150_000, 250_000)).unwrap();
     rig.written();
+    let events = rig.engine.subscribe_events();
     // The platform changes the GPU target and leaves the budget alone.
     rig.controls.power_limit().set_current(170_000);
-    let dropped = rig.engine.check_applied();
-    let [state] = &dropped[..] else { panic!("one GPU dropped: {dropped:?}") };
-    assert_eq!(state.status, TuningStatus::None);
+    let (dropped, lines) = rig.engine.check_applied_logged();
+    assert!(dropped.is_empty(), "not the line that says nothing was written: {dropped:?}");
+    let detail = rig.closed_with(IncidentKind::Dropped);
     assert_eq!(
-        state.last_incident.as_ref().unwrap().detail,
+        detail,
         "the power limit reads 170.0 W where 150.0 W was applied: the driver was reset or \
-         another program changed it; the platform power budget of 250.0 W, applied with it, is \
-         still in place: it is no longer watched, and nothing puts it back"
+         another program changed it; the platform power budget of 250.0 W, applied with it, was \
+         put back to 305.0 W"
     );
-    // The whole apply is dropped: nothing is written, the entry is closed,
-    // and the budget stays where this app put it.
-    assert!(rig.written().is_empty());
-    assert!(rig.journal().entries.is_empty());
-    assert_eq!(rig.held(), (Some(170_000), Some(250_000)));
-    assert!(rig.engine.revert(&id()).unwrap().restored.is_empty(), "nothing left to revert");
-    let budget = rig.control(BUDGET);
-    assert_eq!((budget.applied, budget.max), (None, Some(250_000)), "where it is now is all that is known");
+    assert_eq!(lines, [format!("tuning: part of what was applied to GPU g0 is gone: {detail}")]);
+    // The budget is put back; what somebody else set is not written over.
+    assert_eq!(rig.written(), [(BUDGET, 305_000)]);
+    assert_eq!(rig.held(), (Some(170_000), Some(305_000)));
+    assert_eq!(tuning_events(&events), [rig.state()], "told once");
+    assert!(rig.engine.check_applied().is_empty());
+    rig.finish();
+
+    // The put-back fails: the budget stays applied and can be reverted.
+    let rig = power_rig("power-dropped-stuck");
+    rig.apply(both(150_000, 250_000)).unwrap();
+    rig.controls.power_limit().set_current(170_000);
+    rig.controls.budget().fail_next_writes(1, GpuError::vendor_call("NVAPI", -5));
+    let (_, lines) = rig.engine.check_applied_logged();
+    assert!(
+        lines[0].ends_with(
+            "the platform power budget of 250.0 W, applied with it, could not be put back to \
+             305.0 W: the platform power budget: the driver did not accept the write (NVAPI \
+             failed with vendor status -5); the platform power budget of 250.0 W stays applied \
+             and a revert can be tried again"
+        ),
+        "{lines:?}"
+    );
+    let state = rig.state();
+    assert_eq!(state.last_incident.unwrap().kind, IncidentKind::PutBackFailed);
+    assert_eq!((state.applied, state.before), (Some(power(None, Some(250_000))), Some(power(None, Some(305_000)))));
+    assert!(rig.engine.check_applied().is_empty(), "watched, and still there");
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, power(None, Some(305_000)));
+    assert_eq!(rig.held(), (Some(170_000), Some(305_000)));
     rig.finish();
 
     // Both changed: both are named.
@@ -140,13 +162,11 @@ fn one_changed_value_drops_the_apply_and_the_sentence_says_what_is_still_in_plac
     rig.controls.budget().fail_reads(Some(GpuError::DeviceNotFound));
     assert!(rig.engine.check_applied().is_empty());
     rig.controls.power_limit().set_current(175_000);
-    let dropped = rig.engine.check_applied();
-    assert_eq!(
-        dropped[0].last_incident.as_ref().unwrap().detail,
-        "the power limit reads 175.0 W where 150.0 W was applied: the driver was reset or \
-         another program changed it; the GPU temperature limit of 80.0 C, applied with it, is \
-         still in place: it is no longer watched, and nothing puts it back"
-    );
+    let (_, lines) = rig.engine.check_applied_logged();
+    assert!(lines[0].contains("the power limit reads 175.0 W where 150.0 W was applied: the"), "{lines:?}");
+    assert!(!lines[0].contains("the platform power budget reads"), "{lines:?}");
+    // It cannot be shown to be back either, so it stays in the journal.
+    assert_eq!(rig.state().applied, Some(power(None, Some(250_000))), "{lines:?}");
     rig.finish();
 }
 
@@ -157,22 +177,46 @@ fn a_profile_on_trial_fails_when_its_power_limit_is_dropped_and_a_kept_one_stays
     rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     assert_eq!(rig.profile_state(&quiet.id), (ProfileState::OnTrial, None));
     rig.controls.power_limit().set_current(175_000);
-    assert_eq!(rig.engine.check_applied().len(), 1);
+    assert_eq!(rig.engine.check_applied_logged().1.len(), 1);
     assert_eq!(
         rig.profile_state(&quiet.id),
         (ProfileState::Failed, Some(DROPPED_ON_TRIAL.to_owned()))
     );
+    // Nothing of a trial that failed stays in the driver.
+    assert_eq!(rig.held(), (Some(175_000), Some(305_000)));
+    assert_eq!(rig.state().status, TuningStatus::None);
     // Applied again by hand, and kept: a later drop leaves it kept.
-    rig.controls.budget().set_current(305_000);
     rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
     rig.engine.keep(&id()).unwrap();
     rig.controls.power_limit().set_current(175_000);
-    let dropped = rig.engine.check_applied();
-    assert_eq!(dropped[0].last_incident.as_ref().unwrap().kind, IncidentKind::Dropped);
+    rig.written();
+    let (dropped, lines) = rig.engine.check_applied_logged();
+    assert!(dropped.is_empty());
+    assert!(
+        lines[0].ends_with("the platform power budget of 250.0 W, applied with it, stays applied"),
+        "{lines:?}"
+    );
     assert_eq!(rig.profile_state(&quiet.id), (ProfileState::Kept, None));
-    // Nothing is applied again by itself.
-    assert_eq!(rig.state().status, TuningStatus::None);
+    // Nothing is written, and the rest of it stays applied and watched.
+    assert!(rig.written().is_empty());
+    let state = rig.state();
+    assert_eq!(state.last_incident.as_ref().unwrap().kind, IncidentKind::Dropped);
+    assert_eq!((state.applied, state.before), (Some(power(None, Some(250_000))), Some(power(None, Some(305_000)))));
+    assert_eq!(state.profile.as_deref(), Some(quiet.id.as_str()));
+    assert!(rig.engine.check_applied().is_empty(), "told once");
     assert_eq!(rig.held(), (Some(175_000), Some(250_000)));
+    // It can be put back, and the limit somebody else set is left alone.
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, power(None, Some(305_000)));
+    assert_eq!(rig.held(), (Some(175_000), Some(305_000)));
+
+    // The rest of it gone as well: nothing is applied any more.
+    rig.engine.apply_profile(&id(), &quiet.id, crate::ApplyLevel::Tune).unwrap();
+    rig.controls.power_limit().set_current(160_000);
+    assert!(rig.engine.check_applied().is_empty());
+    rig.controls.budget().set_current(305_000);
+    assert_eq!(rig.engine.check_applied().len(), 1);
+    assert_eq!(rig.state().status, TuningStatus::None);
+    assert_eq!(rig.profile_state(&quiet.id), (ProfileState::Kept, None));
     rig.finish();
 }
 
@@ -257,14 +301,67 @@ fn something_else_at_start_is_left_alone() {
     assert_eq!(rig.held(), (Some(175_000), Some(280_000)));
     rig.finish();
 
-    // One still applied and one gone: not this app's to sort out by itself.
+}
+
+#[test]
+fn what_is_still_applied_at_start_beside_what_is_not_is_put_back() {
+    // The power limit went, as it does when the power source changes, and
+    // the service died with the budget still in place.
     let rig = after_a_crash("power-recover-mixed");
     rig.controls.power_limit().set_current(175_000);
     rig.recover();
-    let detail = rig.closed_with(IncidentKind::UnresolvedAtStart);
-    assert!(detail.contains("some values are still applied and others are not"), "{detail}");
-    assert!(detail.contains("the power limit reads 175.0 W"), "{detail}");
+    assert_eq!(
+        rig.closed_with(IncidentKind::RevertedAtStart),
+        "the power limit of 100.0 W, the platform power budget of 200.0 W, applied earlier, \
+         could not all be accounted for at start: some values are still applied and others are \
+         not (the power limit reads 175.0 W); the platform power budget of 200.0 W was put back \
+         to 305.0 W"
+    );
+    assert_eq!(rig.written(), [(BUDGET, 305_000)]);
+    assert_eq!(rig.held(), (Some(175_000), Some(305_000)));
+    rig.finish();
+
+    // Beside a value of somebody else's, which is left alone.
+    let rig = after_a_crash("power-recover-mixed-other");
+    rig.controls.power_limit().set_current(90_000);
+    rig.recover();
+    let detail = rig.closed_with(IncidentKind::RevertedAtStart);
+    assert!(detail.contains("the power limit reads 90.0 W, which is neither"), "{detail}");
+    assert_eq!(rig.held(), (Some(90_000), Some(305_000)));
+    rig.finish();
+
+    // The put-back fails: it stays applied, watched, and can be reverted.
+    let rig = after_a_crash("power-recover-mixed-stuck");
+    rig.controls.power_limit().set_current(175_000);
+    rig.controls.budget().fail_next_writes(1, GpuError::vendor_call("NVAPI", -5));
+    let line = rig.recover();
+    assert!(line.contains("stays applied and a revert can be tried again"), "{line}");
+    assert_eq!(rig.state().applied, Some(power(None, Some(200_000))));
+    assert_eq!(rig.state().last_incident.unwrap().kind, IncidentKind::PutBackFailed);
+    assert!(rig.engine.check_applied().is_empty());
+    assert_eq!(rig.engine.revert(&id()).unwrap().restored, power(None, Some(305_000)));
+    rig.finish();
+}
+
+#[test]
+fn a_value_applied_where_it_was_already_does_not_hide_that_the_rest_is_gone() {
+    // The budget was applied at the value it had: after a restart of Windows
+    // it reads the same.
+    let first = power_rig("power-recover-same");
+    first.apply(both(100_000, 305_000)).unwrap();
+    let rig = first.restarted();
+    rig.written();
+    rig.controls.power_limit().set_current(175_000);
+    rig.recover();
+    rig.closed_with(IncidentKind::Lost);
     assert!(rig.written().is_empty());
+    rig.finish();
+    // With nothing gone it is still there, as before.
+    let first = power_rig("power-recover-same-there");
+    first.apply(power(None, Some(305_000))).unwrap();
+    let rig = first.restarted();
+    rig.recover();
+    rig.closed_with(IncidentKind::RevertedAtStart);
     rig.finish();
 }
 

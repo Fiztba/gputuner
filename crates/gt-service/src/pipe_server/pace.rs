@@ -62,6 +62,8 @@ pub fn reads_afresh(method: Method) -> bool {
         // measured total is the newest pass's, and no GPU is read for it.
         | Method::GetBudget
         | Method::GetTest
+        | Method::GetSearch
+        | Method::GetFrames
         | Method::GetBaseline
         | Method::GetTelemetry
         | Method::GetHistory
@@ -97,7 +99,11 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::ReportTest
         | Method::SwitchTest
         | Method::EndTest
-        | Method::CancelTest => false,
+        | Method::CancelTest
+        | Method::StartSearch
+        | Method::NextSearchStep
+        | Method::CancelSearch
+        | Method::DiscardSearch => false,
     }
 }
 

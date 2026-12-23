@@ -1,0 +1,40 @@
+{
+  "id": 100,
+  "ok": true,
+  "result": {
+    "state": {
+      "run": null,
+      "left": null,
+      "last": {
+        "gpu": "pci-10de-2860-0100",
+        "goal": "quieter",
+        "outcome": "found",
+        "detail": "+90 MHz with a voltage limit of 925 mV and a power limit of 131 W held for 20 min; at full load it draws 131 W instead of 150 W and is as fast as at the GPU's own settings",
+        "at_unix_s": 1762804200,
+        "offset_khz": 90000,
+        "limit_uv": 925000,
+        "power_limit_mw": 131000,
+        "profile": "p-7b1d40c9e2f6a385",
+        "failures": [
+          {
+            "offset_khz": 180000,
+            "stage": "climbing",
+            "after_s": 41,
+            "fault": "reset",
+            "detail": "the GPU stopped answering after 41 s"
+          },
+          {
+            "offset_khz": 120000,
+            "limit_uv": 905000,
+            "power_limit_mw": 128000,
+            "stage": "proving",
+            "after_s": 704,
+            "fault": "reset",
+            "detail": "the GPU stopped answering after 11 min 44 s"
+          }
+        ],
+        "failed_before": null
+      }
+    }
+  }
+}

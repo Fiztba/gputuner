@@ -39,7 +39,7 @@ use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir::{self, Kind, Trust};
 use gt_platform::token::{self, TokenFacts, LOCAL_SYSTEM_SID};
 use gt_platform::installed_apps::{RegData, UninstallEntry};
-use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
 use gt_svcctl::{Clock, State};
 
 use super::env::{
@@ -67,12 +67,14 @@ pub const NEW_SERVICE_BYTES: &[u8] = b"service program, new build";
 pub const NEW_CLI_BYTES: &[u8] = b"command line program, new build";
 pub const NEW_REMOVE_BYTES: &[u8] = b"remove program, new build";
 pub const NEW_LOAD_BYTES: &[u8] = b"load, new build";
+pub const NEW_OVERLAY_BYTES: &[u8] = b"overlay, new build";
 /// What the remove program of an earlier install holds.
 pub const OLD_REMOVE_BYTES: &[u8] = b"remove program, old build";
-/// The four programs of every build, as a folder listing sorts them.
-pub const PROGRAMS_SORTED: [&str; 4] =
-    [LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME];
-/// Those of an earlier install in these tests: it is from before the load.
+/// The five programs of every build, as a folder listing sorts them.
+pub const PROGRAMS_SORTED: [&str; 5] =
+    [LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME];
+/// Those of an earlier install in these tests: it is from before the load
+/// and the overlay.
 pub const OLD_PROGRAMS_SORTED: [&str; 3] = [REMOVE_EXE_NAME, SERVICE_EXE_NAME, CLI_EXE_NAME];
 
 /// The parts of a failed step: its name, the message and the aftermath.
@@ -468,6 +470,8 @@ pub struct FakeInstalledApps {
     pub write_fails: RefCell<Option<String>>,
     /// When set, removing fails with this.
     pub remove_fails: RefCell<Option<String>>,
+    /// Whether the overlay starts at sign-in, or why that cannot be changed.
+    pub overlay_starts: RefCell<Result<bool, String>>,
 }
 
 /// The key the fake entry stands for.
@@ -501,6 +505,11 @@ impl InstalledApps for FakeInstalledApps {
             return Err(why);
         }
         Ok(self.values.borrow_mut().take().is_some())
+    }
+
+    fn remove_overlay_start(&self) -> Result<bool, String> {
+        let mut starts = self.overlay_starts.borrow_mut();
+        starts.as_mut().map(std::mem::take).map_err(|why| why.clone())
     }
 }
 
@@ -556,6 +565,7 @@ impl Machine {
         std::fs::write(source_dir.join(CLI_EXE_NAME), NEW_CLI_BYTES).unwrap();
         std::fs::write(source_dir.join(REMOVE_EXE_NAME), NEW_REMOVE_BYTES).unwrap();
         std::fs::write(source_dir.join(LOAD_EXE_NAME), NEW_LOAD_BYTES).unwrap();
+        std::fs::write(source_dir.join(OVERLAY_EXE_NAME), NEW_OVERLAY_BYTES).unwrap();
         let events: Events = Rc::default();
         let control = Rc::new(FakeControl::new(Rc::clone(&events)));
         let hooks = FakeHooks::new(Rc::clone(&events), Rc::clone(&control));
@@ -566,6 +576,7 @@ impl Machine {
             read_fails: RefCell::new(None),
             write_fails: RefCell::new(None),
             remove_fails: RefCell::new(None),
+            overlay_starts: RefCell::new(Ok(false)),
         };
         Self {
             at_restart: FakeAtRestart::default(),

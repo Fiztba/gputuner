@@ -36,7 +36,7 @@ fn told(events: &Receiver<EngineEvent>) -> Vec<OverrideState> {
             | EngineEvent::Profiles { .. }
             | EngineEvent::CpuCap { .. }
             | EngineEvent::Budget { .. }
-            | EngineEvent::Test { .. } => None,
+            | EngineEvent::Test { .. } | EngineEvent::Search { .. } => None,
         })
         .collect()
 }

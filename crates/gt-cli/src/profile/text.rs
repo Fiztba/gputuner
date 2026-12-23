@@ -48,6 +48,8 @@ pub(super) fn state_words(profile: &Value) -> String {
     match profile["state"].as_str() {
         Some("untested") => match detail {
             Some(why) => format!("untested ({why})"),
+            // Its trial was put back, or its values were tested by hand.
+            None if profile["tests"]["stability"]["outcome"] == "passed" => "not kept yet".to_owned(),
             None => "untested (never applied, or its values changed since)".to_owned(),
         },
         Some("on_trial") => "on trial (applied and not yet kept)".to_owned(),

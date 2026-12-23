@@ -152,7 +152,7 @@ fn a_stop_puts_both_back_in_the_fixed_order_and_a_shutdown_writes_nothing() {
 }
 
 #[test]
-fn a_look_logs_a_power_limit_the_platform_changed_once_and_writes_nothing() {
+fn a_look_logs_a_power_limit_the_platform_changed_once_and_puts_the_rest_back() {
     let dir = temp_dir("applied-power-look");
     let (gpu, controls) = (unique_gpu("power-look"), FakeControls::laptop());
     let engine = controls_engine(&dir, &gpu, &controls);
@@ -164,20 +164,19 @@ fn a_look_logs_a_power_limit_the_platform_changed_once_and_writes_nothing() {
 
     // Something else sets the power limit behind the engine's back.
     controls.power_limit().set_current(170_000);
-    assert_eq!(look(&engine), 1);
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert_eq!(look(&engine), 0);
     }
     let gone = lines(&gpu, "is gone");
     assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(gone[0].contains("part of what was applied"), "{gone:?}");
     assert!(gone[0].contains("the power limit reads 170.0 W where 150.0 W was applied"), "{gone:?}");
-    // What is still in place is said, so that it is not taken for gone.
+    // What became of the rest is said, and nothing else was written.
     assert!(
-        gone[0].contains("the platform power budget of 250.0 W, applied with it, is still in place"),
+        gone[0].contains("the platform power budget of 250.0 W, applied with it, was put back to 305.0 W"),
         "{gone:?}"
     );
-    assert!(gone[0].contains("nothing was written"), "{gone:?}");
-    assert!(controls.writes().is_empty());
+    assert_eq!(controls.writes().len(), 1);
     let state = engine.tuning_state(&id);
     assert!(!state.is_applied());
     assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::Dropped));

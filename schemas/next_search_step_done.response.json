@@ -1,0 +1,59 @@
+{
+  "id": 104,
+  "ok": true,
+  "result": {
+    "step": {
+      "do": "done",
+      "result": {
+        "gpu": "pci-10de-2860-0100",
+        "goal": "faster",
+        "outcome": "found",
+        "detail": "+90 MHz held for 20 min; at full load it is 2.0 % faster than the GPU's own settings",
+        "at_unix_s": 1762802520,
+        "offset_khz": 90000,
+        "profile": "p-7b1d40c9e2f6a385",
+        "failures": [
+          {
+            "offset_khz": 150000,
+            "stage": "climbing",
+            "after_s": 41,
+            "fault": "reset",
+            "detail": "the GPU stopped answering after 41 s"
+          }
+        ],
+        "failed_before": {
+          "offset_khz": 60000,
+          "after_s": 511,
+          "at_unix_s": 1762759620
+        }
+      }
+    },
+    "state": {
+      "run": null,
+      "left": null,
+      "last": {
+        "gpu": "pci-10de-2860-0100",
+        "goal": "faster",
+        "outcome": "found",
+        "detail": "+90 MHz held for 20 min; at full load it is 2.0 % faster than the GPU's own settings",
+        "at_unix_s": 1762802520,
+        "offset_khz": 90000,
+        "profile": "p-7b1d40c9e2f6a385",
+        "failures": [
+          {
+            "offset_khz": 150000,
+            "stage": "climbing",
+            "after_s": 41,
+            "fault": "reset",
+            "detail": "the GPU stopped answering after 41 s"
+          }
+        ],
+        "failed_before": {
+          "offset_khz": 60000,
+          "after_s": 511,
+          "at_unix_s": 1762759620
+        }
+      }
+    }
+  }
+}

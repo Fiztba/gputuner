@@ -217,6 +217,9 @@ fn run(adapter: &Adapter, job: Job<'_>, most_memory: u64, told: &Told) -> u8 {
         "every_kind_checked": covered,
         "counts": counts(&totals),
     });
+    if let Some(speed) = totals.memory_bytes_per_s {
+        end["memory_bytes_per_s"] = json!(speed as u64);
+    }
     if let Some(compared) = compared {
         end["compared"] = json!(compared);
     }

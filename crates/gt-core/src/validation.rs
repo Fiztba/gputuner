@@ -37,7 +37,13 @@ pub enum TestKind {
     Stability,
     /// How fast is the tune against the GPU's own settings?
     Comparison,
+    /// A step of the auto-tuner's search: a short stretch of the hard load.
+    /// Only the service begins one, and it is no result of a profile's.
+    Check,
 }
+
+/// How long a step of a search up the curve lasts, in seconds.
+pub const CHECK_SECONDS: u32 = 60;
 
 impl TestKind {
     /// How long it runs at most, in seconds.
@@ -45,6 +51,7 @@ impl TestKind {
         match self {
             TestKind::Stability => STABILITY_MOST_SECONDS,
             TestKind::Comparison => COMPARISON_SECONDS,
+            TestKind::Check => CHECK_SECONDS,
         }
     }
 
@@ -53,6 +60,7 @@ impl TestKind {
         match self {
             TestKind::Stability => STABILITY_SECONDS,
             TestKind::Comparison => COMPARISON_LEAST_SECONDS,
+            TestKind::Check => CHECK_SECONDS,
         }
     }
 }
@@ -254,10 +262,23 @@ pub struct TestFigures {
     pub core_temp_peak_mc: Option<i32>,
     /// The highest hotspot temperature.
     pub hotspot_temp_peak_mc: Option<i32>,
+    /// Where a test failed; left out for one that did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_in: Option<FailedIn>,
     /// How the GPU ran at the end of a stability test that was passed; left
     /// out for any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ending: Option<TestEnding>,
+}
+
+/// What the GPU did when a test failed, as far as it was seen: what the load
+/// last said, and the service's last reading before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedIn {
+    /// The part of the load, in its own word.
+    pub phase: Option<String>,
+    /// The core voltage, in microvolts.
+    pub voltage_uv: Option<u32>,
 }
 
 /// How the GPU ran over the last two minutes of a stability test, by the

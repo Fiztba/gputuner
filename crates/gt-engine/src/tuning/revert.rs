@@ -36,7 +36,9 @@ impl Tuning {
         target: &Target<'_>,
     ) -> Result<Reverted, TuningError> {
         let _op = self.begin();
-        self.revert_locked(home, target)
+        let reverted = self.revert_locked(home, target)?;
+        self.search_put_back(home, target.id);
+        Ok(reverted)
     }
 
     /// When anything the journal names as applied to `target` lies above its

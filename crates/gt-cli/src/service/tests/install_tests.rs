@@ -5,7 +5,7 @@
 use std::os::windows::fs::OpenOptionsExt;
 
 use gt_platform::secure_dir::{self, Kind};
-use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME};
+use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WARNING_PREFIX, WINDOW_EXE_NAME};
 use gt_svcctl::{StartType, State};
 
 use super::super::env::{desired, wanted_failure_actions, LOCK_FILE_NAME};
@@ -99,7 +99,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
     // created to pass.
     secure_dir::check_dir(&machine.program_dir, &machine.trust).unwrap();
     secure_dir::check_dir(&machine.data_dir, &machine.trust).unwrap();
-    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME] {
+    for name in [SERVICE_EXE_NAME, CLI_EXE_NAME, REMOVE_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME] {
         secure_dir::check_file(&machine.program_dir.join(name), &machine.trust).unwrap();
     }
     assert!(Machine::names_in(&machine.data_dir).is_empty());
@@ -124,7 +124,7 @@ fn a_fresh_install_runs_the_steps_in_order_and_sets_the_failure_actions_last() {
         "Created the program folder",
         "Created the data folder",
         "No service is registered yet",
-        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe and gputuner-load.exe",
+        "Copied gputuner-service.exe, gputuner.exe, gputuner-remove.exe, gputuner-load.exe and gputuner-overlay.exe",
         "Registered the service GPUTuner2Service",
         "Registered the service for Safe Mode: it also starts in Safe Mode, where it removes \
          GPUTuner's override values by itself.",

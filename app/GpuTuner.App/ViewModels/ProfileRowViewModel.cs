@@ -10,7 +10,7 @@ namespace GpuTuner.App.ViewModels;
 /// </summary>
 internal readonly record struct ProfileSwitches(
     bool IsApplied, bool CanApply, bool CanKeep, bool CanDelete, bool CanSetAtStart, string ElevationText = "",
-    bool CanSetOnBattery = false, bool HasBattery = false)
+    bool CanSetOnBattery = false, bool HasBattery = false, bool CanLower = false)
 {
     /// <summary>The line about rights, never null (a default value of the struct has none).</summary>
     public string Elevation => ElevationText ?? string.Empty;
@@ -64,6 +64,7 @@ public sealed class ProfileRowViewModel : ObservableObject
             Raise(nameof(ApplyLabel));
             Raise(nameof(KeepLabel));
             Raise(nameof(DeleteLabel));
+            Raise(nameof(LowerLabel));
             Raise(nameof(AtStartLabel));
             Raise(nameof(OnBatteryLabel));
         }
@@ -92,6 +93,12 @@ public sealed class ProfileRowViewModel : ObservableObject
 
     /// <summary>True while Delete may be pressed. False while the profile is applied.</summary>
     public bool CanDelete => _switches.CanDelete;
+
+    /// <summary>True while the row offers a lower core clock: it failed, or the PC went down under it, with a raised one.</summary>
+    public bool ShowsLower => !IsApplied && TuningViewModel.Lowered(Profile) is not null;
+
+    /// <summary>True while that may be pressed.</summary>
+    public bool CanLower => _switches.CanLower;
 
     /// <summary>True on a PC with a battery: then the row has a switch for each power source.</summary>
     public bool HasBattery => _switches.HasBattery;
@@ -122,6 +129,8 @@ public sealed class ProfileRowViewModel : ObservableObject
 
     public string DeleteLabel => "Delete " + TuningViewModel.ProfileNamed(_name);
 
+    public string LowerLabel => "Lower the core clock of " + TuningViewModel.ProfileNamed(_name) + " by 30 MHz";
+
     public string AtStartLabel => "Apply " + TuningViewModel.ProfileNamed(_name)
         + (HasBattery ? " when plugged in" : " when Windows starts");
 
@@ -150,6 +159,7 @@ public sealed class ProfileRowViewModel : ObservableObject
         Raise(nameof(BadgeKind));
         Raise(nameof(HasBadge));
         Raise(nameof(ShowsKeep));
+        Raise(nameof(ShowsLower));
     }
 
     /// <summary>Puts in place what the row may do now.</summary>
@@ -167,6 +177,7 @@ public sealed class ProfileRowViewModel : ObservableObject
         if (before.CanApply != switches.CanApply) Raise(nameof(CanApply));
         if (before.CanKeep != switches.CanKeep) Raise(nameof(CanKeep));
         if (before.CanDelete != switches.CanDelete) Raise(nameof(CanDelete));
+        if (before.CanLower != switches.CanLower) Raise(nameof(CanLower));
         if (before.CanSetAtStart != switches.CanSetAtStart) Raise(nameof(CanSetAtStart));
         if (before.CanSetOnBattery != switches.CanSetOnBattery) Raise(nameof(CanSetOnBattery));
         if (before.HasBattery != switches.HasBattery)

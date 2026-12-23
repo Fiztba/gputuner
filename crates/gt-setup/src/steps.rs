@@ -7,7 +7,7 @@
 //!
 //! 1. *Before anything* (the narrowing of the library search is done by
 //!    `main` itself, before this runs): rights, checked as install checks
-//!    them; the payload's names, the four programs every build holds
+//!    them; the payload's names, the five programs every build holds
 //!    (service, command line, remove program) among them. Without rights,
 //!    or without a payload, or with one that is not a build, it says so
 //!    and ends.

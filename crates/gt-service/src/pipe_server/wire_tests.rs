@@ -57,6 +57,8 @@ pub(crate) fn lone_pipe(name: &str, descriptor: &Descriptor) -> Pipe {
 pub(crate) struct Server {
     pub(crate) name: String,
     pub(crate) ctx: Arc<Context>,
+    /// The presents `get_frames` measures.
+    pub(crate) hand: Arc<crate::testing::HandFrames>,
     thread: JoinHandle<Result<(), ServerError>>,
 }
 
@@ -89,6 +91,7 @@ impl Server {
         adapters: Arc<crate::adapters::Adapters>,
     ) -> Self {
         let name = test_pipe_name(tag);
+        let frames = crate::testing::HandFrames::new();
         let ctx = Arc::new(Context {
             slot: Arc::new(crate::slot::EngineSlot::new()),
             stop: crate::stop::Stop::new(),
@@ -96,6 +99,7 @@ impl Server {
             identify,
             limits,
             adapters,
+            frames: crate::frames::Frames::new(Arc::clone(&frames)),
         });
         if let Some(engine) = engine {
             ctx.slot.install(engine);
@@ -110,7 +114,7 @@ impl Server {
                 listener.run(&ctx, &mut || {})
             })
         };
-        Self { name, ctx, thread }
+        Self { name, ctx, hand: frames, thread }
     }
 
     pub(crate) fn connect(&self) -> Client {

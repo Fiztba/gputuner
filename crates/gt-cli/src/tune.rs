@@ -15,6 +15,7 @@
 //!   into the offset of every point against the curve it reads then.
 //! - `tune revert [--gpu <id>]` asks the service to put back what was there
 //!   before this app's first change (`revert`).
+//! - `tune auto` is the auto-tuner's ([`crate::auto`]).
 //!
 //! Nothing here knows a hardware value. Whether a value is allowed is the
 //! service's decision, from the range the GPU reports at that moment; this
@@ -107,7 +108,7 @@ pub fn parse(words: &[&str], gpu: Option<&str>) -> Result<Tune, CliError> {
         }
         [other, ..] => {
             return Err(usage(format!(
-                "unknown tune action '{other}' (use: set <control> <value>, revert)"
+                "unknown tune action '{other}' (use: set <control> <value>, revert, auto)"
             )))
         }
     };

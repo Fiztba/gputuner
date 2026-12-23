@@ -13,12 +13,22 @@ use crate::testing::{Fake, FakeAsked, FakeSystem};
 /// A sampler over `names`, each on a fake that counts its samples, behind
 /// a gate with `facts` and `watch`; every pass counts as one second.
 fn sampler(names: &[&str], facts: Arc<dyn WindowsGpuFacts>, watch: Option<Watching>) -> (Sampler, Vec<FakeAsked>) {
+    sampler_of_busy(names, facts, watch, None)
+}
+
+/// The same, on fakes whose driver says that they are `busy`, in percent.
+fn sampler_of_busy(
+    names: &[&str],
+    facts: Arc<dyn WindowsGpuFacts>,
+    watch: Option<Watching>,
+    busy: Option<u32>,
+) -> (Sampler, Vec<FakeAsked>) {
     let asked: Vec<FakeAsked> = names.iter().map(|_| FakeAsked::default()).collect();
     let sources = names
         .iter()
         .zip(&asked)
         .map(|(name, asked)| {
-            let fake = Fake { name: "fake", asked: Some(asked.clone()), ..Fake::default() };
+            let fake = Fake { name: "fake", asked: Some(asked.clone()), busy, ..Fake::default() };
             GpuSource { id: GpuId::new(*name), backend: Arc::new(fake) }
         })
         .collect();
@@ -80,6 +90,19 @@ fn an_unused_gpu_rests_after_ten_passes_and_is_asked_again_in_the_pass_it_is_use
     assert!(samples[rest - 1..30].iter().all(|s| s.kept_awake_by.is_none() && s.limiter.is_none()));
     // One pass, one read of "Windows".
     assert_eq!(script.reads(), samples.len());
+}
+
+#[test]
+fn a_gpu_its_driver_calls_busy_is_read_on_whatever_windows_counts() {
+    // As after a reset of the driver: Windows' counters stay at nothing.
+    let unused = || Script::new(vec![vec![discrete(false)]]);
+    let (busy, _) = sampler_of_busy(&["g0"], unused(), None, Some(IN_USE_BY_DRIVER_PERCENT));
+    let samples = history(&busy, "g0", 30);
+    assert_eq!(awake(&samples), samples.len());
+    // The little that reading it makes is no use.
+    let (idle, _) = sampler_of_busy(&["g0"], unused(), None, Some(2));
+    let samples = history(&idle, "g0", 30);
+    assert_eq!(awake(&samples), REST_AFTER_UNUSED_SECONDS as usize - 1);
 }
 
 #[test]

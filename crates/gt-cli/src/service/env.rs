@@ -262,6 +262,10 @@ pub trait InstalledApps {
     /// Deletes the entry; returns whether one was there. One that is not
     /// there is success. **WRITES THE REGISTRY.**
     fn remove(&self) -> Result<bool, String>;
+    /// Takes the overlay out of the programs that start when this user signs
+    /// in, where the window puts it; returns whether it was there.
+    /// **WRITES THE REGISTRY.**
+    fn remove_overlay_start(&self) -> Result<bool, String>;
 }
 
 /// Everything an action works with.

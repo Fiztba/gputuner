@@ -28,6 +28,7 @@ public sealed class ClocksViewModel : ObservableObject
     private bool _hasCurve;
     private bool _canChange;
     private bool _mayAct;
+    private bool _held;
     private bool _touched;
     private string _note = string.Empty;
     private string _firstChange = string.Empty;
@@ -90,7 +91,7 @@ public sealed class ClocksViewModel : ObservableObject
     public bool MemClockIsLine => _memClock is { IsListed: true, IsMain: false };
 
     /// <summary>True while the curve may be changed: it can be here, and the page is idle.</summary>
-    public bool CanMove => _canChange && _mayAct;
+    public bool CanMove => _canChange && _mayAct && !_held;
 
     /// <summary>Why the curve cannot be changed here, in the words of a limit's row: "Read-only: " and the service's reason.</summary>
     public string Note
@@ -218,6 +219,18 @@ public sealed class ClocksViewModel : ObservableObject
 
         _mayAct = mayAct;
         RaiseAll();
+    }
+
+    /// <summary>
+    /// Holds the curve while the page is the auto-tuner's: it shows what is in force, and nothing
+    /// that was set and not applied.
+    /// </summary>
+    internal void Hold(bool held)
+    {
+        if (_held == held) return;
+        _held = held;
+        if (held) Rest();
+        else RaiseAll();
     }
 
     /// <summary>A GPU's newest reading, for the mark of where it is on the curve.</summary>

@@ -80,8 +80,28 @@ impl Stamp {
             driver_version: self.driver_version.clone(),
             vbios_version: self.vbios_version.clone(),
             load_version: self.load_version.clone(),
+            search_step: None,
         }
     }
+}
+
+/// The most failed values that are kept.
+const MOST_FAILED: usize = 64;
+
+/// Values that failed a test, whichever and whoever ran it. One pass
+/// afterwards does not take that back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedValues {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// The graphics driver's version.
+    pub driver_version: String,
+    /// The values, as they were asked for.
+    pub values: TuningValues,
+    /// After how many seconds of the test; 0 when that is not known.
+    pub after_s: u32,
+    /// When, in seconds since the Unix epoch.
+    pub at_unix_s: u64,
 }
 
 /// The contents of the file.
@@ -93,11 +113,14 @@ pub struct ValidationFile {
     pub under_way: Option<Stamp>,
     /// The newest results: see [`gt_core::validation::TestState::results`].
     pub results: Vec<StoredTest>,
+    /// The values that failed with each GPU's present driver.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<FailedValues>,
 }
 
 impl Default for ValidationFile {
     fn default() -> Self {
-        Self { version: TUNING_FILE_VERSION, under_way: None, results: Vec::new() }
+        Self { version: TUNING_FILE_VERSION, under_way: None, results: Vec::new(), failed: Vec::new() }
     }
 }
 
@@ -118,6 +141,18 @@ impl ValidationFile {
         });
         self.results.push(test);
     }
+
+    /// Notes values that failed. Those of the GPU's earlier drivers go: they
+    /// say nothing of this one.
+    pub(crate) fn note_failed(&mut self, new: FailedValues) {
+        self.failed.retain(|old| {
+            old.gpu != new.gpu
+                || (old.driver_version == new.driver_version && old.values != new.values)
+        });
+        self.failed.push(new);
+        let over = self.failed.len().saturating_sub(MOST_FAILED);
+        self.failed.drain(..over);
+    }
 }
 
 impl Versioned for ValidationFile {
@@ -126,8 +161,11 @@ impl Versioned for ValidationFile {
     }
 
     fn flaw(&self) -> Option<String> {
-        let count = self.results.len();
-        (count > MOST_RESULTS).then(|| format!("it holds {count} results"))
+        let (count, failed) = (self.results.len(), self.failed.len());
+        if count > MOST_RESULTS {
+            return Some(format!("it holds {count} results"));
+        }
+        (failed > MOST_FAILED).then(|| format!("it holds {failed} failed values"))
     }
 }
 
@@ -141,4 +179,45 @@ pub fn load(dir: &Path, trust: &Trust) -> Result<ValidationFile, TuningStoreErro
 pub fn save(dir: &Path, trust: &Trust, file: &ValidationFile) -> Result<(), TuningStoreError> {
     store::ensure_dir(dir, trust)?;
     store::save(dir, VALIDATION_FILE, trust, file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(gpu: &str, driver: &str, offset_mhz: i32, at_unix_s: u64) -> FailedValues {
+        FailedValues {
+            gpu: GpuId::new(gpu),
+            driver_version: driver.to_owned(),
+            values: crate::tuning::searching::tuned(crate::search::Tune::raised(offset_mhz * 1000)),
+            after_s: 30,
+            at_unix_s,
+        }
+    }
+
+    #[test]
+    fn failed_values_are_kept_once_and_only_for_the_present_driver() {
+        let mut file = ValidationFile::default();
+        for one in [("a", "1", 30, 1), ("b", "1", 30, 2), ("a", "1", 60, 3), ("a", "1", 30, 4)] {
+            file.note_failed(failed(one.0, one.1, one.2, one.3));
+        }
+        let times = |file: &ValidationFile| file.failed.iter().map(|one| one.at_unix_s).collect::<Vec<_>>();
+        assert_eq!(times(&file), [2, 3, 4]);
+        // Another driver on the one GPU.
+        file.note_failed(failed("a", "2", 90, 5));
+        assert_eq!(times(&file), [2, 5]);
+        // The oldest go first.
+        for at in 0..MOST_FAILED {
+            file.note_failed(failed("a", "2", 100 + i32::try_from(at).unwrap(), 10));
+        }
+        assert_eq!((file.failed.len(), file.failed[0].at_unix_s, file.flaw()), (MOST_FAILED, 10, None));
+    }
+
+    #[test]
+    fn a_file_from_before_the_list_is_read() {
+        let file: ValidationFile =
+            serde_json::from_str(r#"{"version":1,"under_way":null,"results":[]}"#).unwrap();
+        assert!(file.failed.is_empty());
+        assert!(!serde_json::to_string(&file).unwrap().contains("failed"));
+    }
 }

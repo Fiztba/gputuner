@@ -1,0 +1,29 @@
+{
+  "event": "search",
+  "data": {
+    "state": {
+      "run": {
+        "id": 1762800000,
+        "gpu": "pci-10de-2860-0100",
+        "goal": "faster",
+        "stage": "recovering",
+        "offset_khz": 0,
+        "held_khz": 120000,
+        "failures": [
+          {
+            "offset_khz": 150000,
+            "stage": "climbing",
+            "after_s": 41,
+            "fault": "reset",
+            "detail": "the GPU stopped answering after 41 s"
+          }
+        ],
+        "started_at_unix_s": 1762800000,
+        "left_s": 1470,
+        "stopping": false
+      },
+      "left": null,
+      "last": null
+    }
+  }
+}

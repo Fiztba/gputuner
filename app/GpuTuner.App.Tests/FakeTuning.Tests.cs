@@ -53,7 +53,7 @@ internal sealed partial class FakeTuning
     /// </summary>
     public static JsonObject Compared(
         long atUnixS, (int Hundredths, bool Clear)? full = null, (int Hundredths, bool Clear)? narrow = null,
-        long powerTuneMw = 138103, long coreTuneMc = 87375, bool settled = true, bool heat = true)
+        long powerTuneMw = 138103, long coreTuneMc = 87375, bool settled = true, bool heat = true, (int Hundredths, bool Clear)? memory = null)
     {
         static JsonObject Of((int Hundredths, bool Clear) of) => new() { ["hundredths"] = of.Hundredths, ["clear"] = of.Clear };
         var result = Result("measured", "at full load no difference to the GPU's own settings was measured", atUnixS);
@@ -62,7 +62,7 @@ internal sealed partial class FakeTuning
         {
             ["full"] = Of(full ?? (19, false)),
             ["narrow"] = Of(narrow ?? (135, true)),
-            ["memory"] = Of((3, false)),
+            ["memory"] = Of(memory ?? (3, false)),
             ["power_own_mw"] = 142178,
             ["power_tune_mw"] = powerTuneMw,
             ["core_temp_own_mc"] = 87590,
