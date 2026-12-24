@@ -540,7 +540,7 @@ fn profiles_hold_all_five_modes_and_each_may_be_applied_and_marked_for_start() {
     let marked = rig.engine.put_profile(&marked).unwrap();
     assert!(marked.automatic.any());
     // With a value that is not safe at start, it is not.
-    let both = TuningValues { mem_clock_offset_khz: Some(0), ..fans(fixed(60)) };
+    let both = TuningValues { memory_clock_offset_khz: Some(0), ..fans(fixed(60)) };
     let draft = ProfileDraft { id: None, name: "Both".into(), gpu: Some(id()), values: both, automatic: gt_core::Automatic::BOTH };
     let error = rig.engine.put_profile(&draft).unwrap_err();
     assert!(matches!(error, ProfileError::Invalid(_)), "{error:?}");

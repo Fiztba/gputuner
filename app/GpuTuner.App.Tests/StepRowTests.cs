@@ -57,8 +57,8 @@ public sealed class StepRowTests
             var memory = session.Card.Clocks.MemoryClock;
             Assert.Equal((true, "+613 MHz"), Type(memory, "613"));
             Assert.Equal((true, "-200 MHz"), Type(memory, "-200"));
-            Assert.Equal((true, "+6000 MHz"), Type(memory, "9000"));
-            Assert.Equal((false, "+6000 MHz"), Type(memory, "fast"));
+            Assert.Equal((true, "+3000 MHz"), Type(memory, "9000"));
+            Assert.Equal((false, "+3000 MHz"), Type(memory, "fast"));
             Assert.Equal((true, "+0 MHz"), Type(memory, "0"));
         });
     }
@@ -100,7 +100,7 @@ public sealed class StepRowTests
                 return memory.ValueText;
             }
 
-            // The slider spans what is commonly used of -2000 to +6000 MHz.
+            // The slider spans what is commonly used of -2000 to +3000 MHz.
             Assert.Equal((-1_000_000d, 2_000_000d, 0d, 0d), (memory.Minimum, memory.Maximum, memory.Zero, memory.Position));
             Assert.Equal((false, false), (memory.IsChanged, memory.CanReset));
             Assert.Equal("+50 MHz", After(() => memory.Step(1)));
@@ -120,7 +120,7 @@ public sealed class StepRowTests
 
             // A value outside the slider's span: it grows to the control's whole range.
             memory.Type("3000");
-            Assert.Equal((-2_000_000d, 6_000_000d, 3_000_000d), (memory.Minimum, memory.Maximum, memory.Position));
+            Assert.Equal((-1_000_000d, 3_000_000d, 3_000_000d), (memory.Minimum, memory.Maximum, memory.Position));
             Assert.Equal("+0 MHz", After(memory.Reset));
             Assert.Equal(2_000_000d, memory.Maximum);
             // Nothing is left to apply.

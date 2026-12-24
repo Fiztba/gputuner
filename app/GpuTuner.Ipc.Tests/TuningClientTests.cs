@@ -345,7 +345,7 @@ public sealed class TuningClientTests
         state["status"] = "validating";
         state["source"] = "schedule";
         state["validation_run"] = "soak";
-        state["applied"]!["mem_clock_offset_khz"] = 250000;
+        state["applied"]!["memory_clock_offset_khz"] = 250000;
         var read = state.Deserialize<TuningState>(JsonOptions.Wire)!;
         Assert.Equal(TuningStatus.Other, read.Status);
         Assert.Equal(TuningSource.Other, read.Source);
@@ -355,7 +355,7 @@ public sealed class TuningClientTests
         Assert.False(read.Before!.HasOther);
         // The value it does not know goes back out unchanged.
         Assert.Equal(
-            "{\"gpu_temp_limit_mc\":80000,\"mem_clock_offset_khz\":250000}",
+            "{\"gpu_temp_limit_mc\":80000,\"memory_clock_offset_khz\":250000}",
             JsonSerializer.Serialize(read.Applied, JsonOptions.Wire));
 
         // Values that name only controls this version does not know are not "nothing".

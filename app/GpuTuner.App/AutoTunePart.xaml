@@ -4,13 +4,13 @@
              xmlns:ui="clr-namespace:GpuTuner.App.Controls"
              xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
     <!-- The auto-tuner on the Clocks page, above the curve: at most one of a question whether to start, the
-         search under way, and what it found; or a bar for one the machine went down under, or one that
-         found nothing. Its DataContext is the window's AutoTuneCard. -->
+         search under way, and what it found; or a bar for one that was cut short, or one that found
+         nothing. Its DataContext is the window's AutoTuneCard. -->
     <StackPanel>
-        <ui:InfoBar x:Name="LeftBar" Kind="Attention" Title="{Binding LeftTitle}" Message="{Binding LeftMessage}" Margin="0,16,0,0"
+        <ui:InfoBar x:Name="LeftBar" Kind="{Binding LeftKind}" Title="{Binding LeftTitle}" Message="{Binding LeftMessage}" Margin="0,16,0,0"
                     Visibility="{Binding HasLeft, Converter={StaticResource BoolToVisibility}}">
             <WrapPanel>
-                <Button x:Name="ContinueButton" Content="Continue below it" Style="{StaticResource PrimaryButton}" Click="OnContinue"
+                <Button x:Name="TryLowerButton" Content="Try lower" Style="{StaticResource PrimaryButton}" Click="OnTryLower"
                         IsEnabled="{Binding CanStart}" MinWidth="96" Margin="0,0,8,0" />
                 <Button x:Name="DiscardButton" Content="Discard" Click="OnDiscard" IsEnabled="{Binding CanDiscard}" MinWidth="96" />
             </WrapPanel>

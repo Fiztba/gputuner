@@ -1297,6 +1297,37 @@ reconnect and read the system again. Discovery is also repeated at once when a d
 adapter arrives or the stop of one is cancelled (built 2026-11-20, "The first step of
 part (d)"); repeating it on resume from sleep is still a follow-up.
 
+*A graphics driver that comes up after the service (2026-12-23).* Windows can start the
+service before it has set up every graphics driver, after a Windows setup for one. The
+first discovery then finds the GPUs that are ready, and that result is not degraded.
+Until this date nothing replaced a result that was not degraded, so what the discovery
+after the adapter's arrival found was thrown away, and the GPU stayed unknown until the
+service was started again (such a GPU was seen on hardware; the cause was read in the
+code). Now:
+
+- *Better* means better in one respect and worse in none, also against a result that is
+  whole: how many GPUs there are, how many of them do not run on the generic backend as a
+  fallback, and how many have all their vendor's libraries. A result that is not degraded
+  still replaces a degraded one whatever it found, because a GPU may have been taken out.
+- After every discovery that leaves a result in use that is not degraded, the service asks
+  Windows whether a PCI display adapter is there, with its driver's interface, that is none
+  of the GPUs in use. If so, discovery is repeated after 5 s, 15 s and 60 s, and then no
+  more until an adapter arrives: an adapter this app cannot read must not be looked for
+  without end. This covers an arrival before the watch over the adapters began, and an
+  arrival told before the vendor's library answered. Where a GPU in use matches no single
+  adapter, nothing is concluded.
+- A discovery asked for while a stability test, a search or a calibration runs on an engine
+  that is whole waits for its end, since a new engine disconnects the client that runs it.
+  An engine that was closed for an adapter is replaced once that adapter is back, as before,
+  and a discovery that was waiting is then not made up for on its own.
+- The start-up apply stays what the first engine of a run does: a profile marked "apply at
+  start" for a GPU that came later is not applied by itself. The journals, the hold and the
+  override's decisions are made on every engine that is taken into use, this one included.
+
+Tested against fakes, with the registration for Safe Mode that is put back ("The
+registration can be lost"): 3,475 Rust tests in both builds, 381 of the window's client and
+1,092 of the window. Neither has met its case on hardware since.
+
 **Stop.** A stop or shutdown request sets one flag. Sessions get 2 s to leave and the
 engine 5 s to stop its sampler. If that is exceeded the service logs it, reports
 "stopped" and ends its own process. A stop that was requested always reports exit code 0,
@@ -3988,7 +4019,7 @@ current value, and the value this app applied, if any.
 |---|---|---|
 | GPU temperature limit | m°C | From the lowest value the GPU reports up to its factory value; never above (rule 6) |
 | V/F curve | kHz of offset per curve point | Per point, the range NVML reports for the graphics clock offset (the table itself reports none; see "The V/F curve: design"), for the points that have an offset field. The curve owns core frequency: there is no separate core clock slider, and a uniform shift is an edit of the curve. | 127 points |
-| Memory clock offset | kHz | As the GPU reports |
+| Memory clock offset | kHz of the clock the driver reports | As the GPU reports (see "The memory clock offset: design", the scale) |
 | Power limit | mW | As the GPU reports, through the driver's power policies |
 | Fans | a setting: automatic, a speed in percent, maximum, a curve or a temperature target | The speeds within what the GPU reports; unavailable where it reports no fans of its own (a laptop's firmware owns them), see "The fans: design" |
 
@@ -4202,9 +4233,21 @@ administrator rights. The service has them.
 *The memory clock offset: design.* It is the control of the table above, reached through
 the two documented calls and no others.
 
-- Wire name `mem_clock_offset`, in kHz like the curve; the values are whole MHz, because
-  that is what the library takes. The range is what the library reports for the memory
-  clock at performance state 0, read at the time of use (rule 1). The factory value is 0.
+- Wire name `mem_clock_offset`, in kHz like the curve; the values are whole MHz. The range is
+  what the library reports for the memory clock at performance state 0, read at the time of use
+  (rule 1). The factory value is 0.
+- *The scale* (2026-12-23; the owner: "Yes, change it"). The library counts the offset in the
+  memory's transfer rate, which is twice its clock: 1000 of its MHz raise the reported clock by 500
+  (seen on hardware). Other tuning programs count it in the clock. So does this app, everywhere: the
+  NVIDIA backend halves what it reads and doubles what it writes (`backend/mem_clock.rs`), and nothing
+  above it knows the library's scale. The step stays 1 MHz, now of the clock. An odd number that another
+  program left is half a MHz here; it can be put back, but not asked for.
+- *What earlier builds stored* is in the library's scale, as `mem_clock_offset_khz`. The field is called
+  `memory_clock_offset_khz` since, so that the two cannot be taken for each other: a value under the old
+  name is halved when it is read, both names together are refused, and an earlier build refuses the
+  new name. `search.json` is version 2; a search for the memory clock in a file of version 1 is halved,
+  with the offsets its sentence names (since 2026-12-23).
+  Built against fakes: 3,463 Rust tests in both builds, 381 of the window's client, 1,092 of the window.
 - It is read with the get call and written with the set call for the memory clock at
   state 0, then read back with the get call. It takes part in the one apply path: journal
   first, read-back, put back when a later control fails, on trial, dropped when the value
@@ -5850,8 +5893,21 @@ profile beside it. A put-back ends it.
 **When the machine goes down.** The next start of the service applies nothing of the search, and
 never continues it by itself. The value being tried counts as failed, and what was applied before
 the search is not held to be at fault: its profile keeps its state and its marks. The window says at
-which value it happened and offers to continue below it, or to discard the search. A second time
+which value it happened and offers to go on below it, or to discard the search. A second time
 ends the search for good.
+
+**When the user stops it.** A search checks the GPU's answers. It does not see the picture on the
+screen, and a value can be bad in ways that only the user notices. What a user does then is press
+Stop, so that stays the only button while a search runs, and what follows depends on what was tried:
+
+- *A raised value was tried:* the search is kept, with that value counted as failed, and can be gone
+  on with below it as after a machine that went down: from cold, by the same rules. A user may do
+  that more than once; the usual number of failed values ends the search.
+- *Nothing raised was tried yet,* or nothing lower is left to try: nothing is kept.
+- *Nothing is held against the value* until the user goes on below it. A user stops a search for many
+  reasons, and only going on lower says that it was the value. From then on it is a failure like any
+  other, for later searches too.
+- *A put-back,* and an end that was not the user's, keep nothing, as before.
 
 **What the user gets.** The profile "Auto-tuned" (with a number when the name is taken), applied and
 on trial, with its stability result and its comparison stored: so Keep, Put back and "start with
@@ -5955,7 +6011,9 @@ in the ordinary and in the optimised build, 376 of the window's client and 1,030
 - *Command line:* `gputuner tune auto` says what it does and how it stands. With `--yes` it runs a
   search, and `continue --yes` goes on with one. `stop` and `discard` do what they say. It connects
   again for up to 90 seconds when the service has let go of it. Only a search that found something
-  ends with 0.
+  ends with 0. Beside the last result it says whether the profile that holds it is applied now, on
+  trial or kept, and nothing about that when the service cannot say (since 2026-12-23; before, it
+  always said "applied, on trial").
 
 *Seen on hardware.* The warm-up and the climb run as designed. The first driver reset ended the
 search instead of failing its value, for the reason given under milestone 3; corrected, and a test
@@ -5996,8 +6054,8 @@ both builds, 376 of the window's client and 1,075 of the window.
 - *Found:* the value, the comparison's figures without the memory's (slice D has its own), Keep and Put back. When a lower
   value had failed before, a caution says which and when, and Keep is not the primary button.
 - *Nothing found, or ended:* a bar for a day, or until something is applied. A user's own Stop leaves
-  none.
-- *The machine went down:* a bar with the value, "Continue below it" and "Discard". It waits while
+  none (since then: "When the user stops it").
+- *The machine went down:* a bar with the value, "Try lower" and "Discard". It waits while
   something is on trial: the page asks one thing at a time.
 - *"Lower by 30 MHz"* is in the row of a profile that failed, or that the machine went down under,
   when it raises the whole curve by more than that. It changes the core clock and nothing else. The
@@ -6107,8 +6165,8 @@ still gets faster. A search of its own: it tries the memory clock and nothing el
 - *The speed of the memory* is measured in each step: bytes written and read a second, by the GPU's own
   clock, over the last whole 22 seconds of memory but for the first two of them. The last, because
   memory that got hot can be slower at the same clock.
-- *The climb* goes up by 200 MHz of the driver's offset, a minute each. Half of an offset arrives at the
-  clock that is reported (seen on hardware), so a step is about 1 % of the memory's speed. It ends:
+- *The climb* goes up by 100 MHz, a minute each, about 1 % of the memory's speed. (Until the scale was
+  changed the same step was written as 200 MHz of the library's.) It ends:
   1. at the first failure, as for the core clock;
   2. where the speed stops rising: twice in a row less than 0.25 % above the best so far, or once 1 %
      below it. Memory that corrects its errors sends again what arrived wrong, so it gets slower
@@ -6139,9 +6197,21 @@ still gets faster. A search of its own: it tries the memory clock and nothing el
   one that from some clock on sends ever more of its data twice. With the second the search ends without
   a failure, one step below the fastest value.
 
-*Not known until it is tried:* everything about it on hardware: how far the speed follows the clock,
-whether a memory that corrects its errors shows it as clearly as the simulated one, and whether a
-reset comes first.
+*Seen on hardware since.* The memory's speed follows its clock evenly, by about 1.1 % for each 100 MHz.
+A user can see a disturbed picture while every answer is right and no driver was
+reset; whether the clock was the cause is not known. *Not known until it is tried:* whether a memory
+that corrects its errors shows it as clearly as the simulated one, and whether a reset comes first.
+
+*Going on below a value after a stop, as built (2026-12-23), against fakes* ("When the user stops it"
+above). 3,462 Rust tests in both builds, 381 of the window's client and 1,092 of the window.
+
+- *In the record* the search that was stopped is `left`, like one the machine went down under, with the
+  failure `stopped` against its value. The answer of `get_search` says which of the two it is. A stop
+  between two steps counts against the last raised value that was tried, and one while the driver is
+  waited for against the value that had just failed. Stopped again in the warm-up, it stays as it was.
+- *The page:* after a stop a bar says "Stopped at memory +600 MHz", with "Try lower" and "Discard". The bar
+  after a machine that went down has the same two buttons. Starting another search replaces either.
+- *Command line:* `gputuner tune auto continue --yes`, for both.
 
 ## Milestones 4 and 6: power limits, the laptop power budget and the power-ceiling override
 
@@ -6508,7 +6578,8 @@ These are new kinds of write, and the only ones this section adds:
   service, and deleted by the offline removal and by uninstall. Nothing else in that key is
   created, changed or deleted.
 - The service's name under the two `SafeBoot` keys, written by install and removed by
-  uninstall, so that the service also starts in Safe Mode (see "The safeguard").
+  uninstall, so that the service also starts in Safe Mode (see "The safeguard"). Since
+  2026-12-23 the installed service writes it again at a start that finds it missing.
 
 The app writes no firmware, installs no driver and needs no kernel component for this. In
 the first build it does not restart the display adapter either: a ceiling takes effect at
@@ -7255,6 +7326,13 @@ Part (c), the ways out, is built (2026-11-18).
   anything else, closes each journal as `removed_in_safe_mode`, and applies nothing:
   no tuning recovery that writes, no decision about the override, no hold, no start-up
   apply, and a client's apply, revert or change to the override is refused.
+- *The registration can be lost (2026-12-23).* A Windows setup over an installed Windows
+  keeps the services and the values in the adapter's driver key, and does not keep the
+  names under `SafeBoot` (seen on hardware): the raised ceiling was still there and its way
+  out was gone. So the installed service looks at every start outside Safe Mode and
+  registers itself again when either name is missing, whether or not a ceiling is raised
+  at that moment, since one may be raised later in the run. The log gets a line when it
+  did, or could not; nothing when all was in place. A run in a console never writes it.
 - *Uninstall:* `service uninstall` stops the service, removes the app's own override
   values by the offline removal, then deletes the registration and the Safe Mode
   registration, and asks for a restart when the driver may still hold the values. When

@@ -1,0 +1,16 @@
+{
+  "id": 101,
+  "ok": true,
+  "result": {
+    "state": {
+      "run": null,
+      "left": {
+        "gpu": "pci-10de-2860-0100",
+        "goal": "memory",
+        "offset_khz": 600000,
+        "stopped": true
+      },
+      "last": null
+    }
+  }
+}

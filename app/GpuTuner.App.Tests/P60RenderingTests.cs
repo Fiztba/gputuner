@@ -82,7 +82,7 @@ public sealed class P60RenderingTests
 
         await session.ApplyAsync();
         Assert.Equal(
-            "{\"mem_clock_offset_khz\":148000}",
+            "{\"memory_clock_offset_khz\":148000}",
             session.Tuning.Requests(Methods.Apply)[^1]["params"]!["values"]!.ToJsonString());
 
         await session.Ui.RunAsync(async () =>
@@ -94,15 +94,19 @@ public sealed class P60RenderingTests
             box.Text = "-204 MHz";
             row.Commit();
             Assert.Equal(("-204 MHz", -204000d), (box.Text, slider.Value));
-            box.Text = "5990";
+            box.Text = "2990";
             row.Commit();
-            Assert.Equal((-2000000d, 6000000d, 5990000d), (slider.Minimum, slider.Maximum, slider.Value));
+            Assert.Equal((-1000000d, 3000000d, 2990000d), (slider.Minimum, slider.Maximum, slider.Value));
             Slider.MinimizeValue.Execute(null, slider);
-            Assert.Equal("-2000 MHz", box.Text);
+            Assert.Equal("-1000 MHz", box.Text);
+            // Back within what is commonly used, it spans that again.
+            Assert.Equal((-1000000d, 2000000d), (slider.Minimum, slider.Maximum));
+            box.Text = "2990";
+            row.Commit();
             Slider.MaximizeValue.Execute(null, slider);
-            Assert.Equal("+6000 MHz", box.Text);
+            Assert.Equal("+3000 MHz", box.Text);
             board.Layout();
-            Assert.Equal(["+6000 MHz"], LaidOutPages.BoxesUnder(board.PageRoot));
+            Assert.Equal(["+3000 MHz"], LaidOutPages.BoxesUnder(board.PageRoot));
             Assert.Equal(MainViewModel.ClocksPageIndex, board.Strip.SelectedIndex);
         });
     }
@@ -127,7 +131,7 @@ public sealed class P60RenderingTests
             switch (state)
             {
                 case "b-on-trial":
-                    s.Tuning.AddProfile("Fast memory", new JsonObject { ["mem_clock_offset_khz"] = 150000 });
+                    s.Tuning.AddProfile("Fast memory", new JsonObject { ["memory_clock_offset_khz"] = 150000 });
                     s.Tuning.ApplyProfileElsewhere("Fast memory");
                     break;
                 case "c-unavailable":

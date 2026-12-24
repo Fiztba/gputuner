@@ -33,8 +33,8 @@ impl Engine {
         Around { boot_session: (self.boot_session)(), on_battery: self.on_battery() }
     }
 
-    /// Begins a search on `gpu`, or with `resume` goes on with the one the
-    /// machine went down under. Writes the search's record and nothing else:
+    /// Begins a search on `gpu`, or with `resume` goes on with the one that
+    /// was cut short. Writes the search's record and nothing else:
     /// the client then asks for the first step
     /// ([`Engine::next_search_step`]), which writes to hardware.
     ///
@@ -139,7 +139,7 @@ impl Engine {
         Ok(change)
     }
 
-    /// Forgets a search the machine went down under, and how the last one
+    /// Forgets a search that was cut short, and how the last one
     /// ended. Files only.
     pub fn discard_search(&self) -> Result<SearchChange, SearchError> {
         self.tuning.discard_search(&self.tuning_home())

@@ -187,7 +187,7 @@ elevated administrator terminal; up to 140.0 W an ordinary terminal is enough)
 a test that is read back and can be put back)
       now: 0 MHz
       applied by GPUTuner: nothing
-      range: -2000 MHz to +6000 MHz
+      range: -1000 MHz to +3000 MHz
       step: 1 MHz
 ";
 
@@ -275,7 +275,7 @@ fn what_is_applied_is_shown_with_what_was_there_before_since_when_and_who_asked(
          memory clock offset:\n      state: unverified (not yet confirmed on this GPU model \
          and driver: the first change is a test that is read back and can be put back)\n      \
          now: 0 MHz\n      applied by GPUTuner: nothing\n      \
-         range: -2000 MHz to +6000 MHz\n      step: 1 MHz\n  \
+         range: -1000 MHz to +3000 MHz\n      step: 1 MHz\n  \
          applied: GPU temperature limit 80.0 C\n    \
          before GPUTuner's first change: GPU temperature limit 87.0 C\n    \
          since: 2025-11-10 16:00:01 UTC (12 min ago)\n    requested: by hand (manual)\n  \
@@ -536,7 +536,7 @@ fn what_a_newer_service_says_is_shown_by_its_wire_name_and_never_dropped() {
     fake.answer(Method::GetControls, Answer::Result(controls));
     let state = json!({ "state": {
         "gpu": NVIDIA, "status": "on_trial",
-        "applied": { "gpu_temp_limit_mc": 80_500, "mem_clock_offset_khz": 150_000 },
+        "applied": { "gpu_temp_limit_mc": 80_500, "memory_clock_offset_khz": 150_000 },
         "before": { "gpu_temp_limit_mc": 87_000 }, "applied_at_unix_s": NOW + 60,
         "source": "start_up", "last_incident": { "at_unix_s": null, "kind": "put_back_failed" },
     } });

@@ -61,9 +61,10 @@ Commands:
                      quieter: the GPU's own speed for the least power. memory: how far the
                      memory clock can go. Ctrl+C stops it (needs the service)
   tune auto continue --yes
-                     go on after the machine went down, below the value it happened at
+                     go on with one that was stopped, or that the machine went down under,
+                     below the value it was at
   tune auto stop     stop it; what was applied before is applied again
-  tune auto discard  forget one the machine went down under, and the last result
+  tune auto discard  forget one that was cut short, and the last result
   profile            the stored profiles: what each sets, its state, whether it applies when
                      Windows starts, and which one is applied now
   profile save <name> [--temp-limit <degrees C>] [--power-limit <watts>]

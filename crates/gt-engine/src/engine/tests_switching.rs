@@ -45,7 +45,7 @@ pub(super) fn power(mw: u32) -> TuningValues {
 }
 
 pub(super) fn clock(khz: i32) -> TuningValues {
-    TuningValues { mem_clock_offset_khz: Some(khz), ..TuningValues::default() }
+    TuningValues { memory_clock_offset_khz: Some(khz), ..TuningValues::default() }
 }
 
 fn engine_over(dir: &Path, controls: &FakeControls, system: &Arc<FakeSystem>, session: u64) -> Engine {

@@ -2,11 +2,15 @@
 //! calls the reference documents for it and no others. The memory clock at
 //! performance state 0 is the one read and set.
 //!
+//! - *The scale.* The library counts the offset in the memory's transfer rate,
+//!   which is twice its clock. Everything outside this file counts it in the
+//!   clock the driver reports, as other tuning programs do: one MHz of the
+//!   library's is [`KHZ_PER_LIBRARY_MHZ`] here.
 //! - *The read* is the get call ([`crate::nvml::clock_offsets`]). The
-//!   control's minimum and maximum are the library's range in kHz (times
-//!   1000), its default is 0 (the factory value), its present value is the
-//!   present offset in kHz, and it is writable where the library exports the
-//!   set call. Where the library does not export the get call, answers "not
+//!   control's minimum and maximum are the library's range in kHz of the
+//!   clock, its default is 0 (the factory value), its present value is the
+//!   present offset in the same, and it is writable where the library exports
+//!   the set call. Where the library does not export the get call, answers "not
 //!   supported", or does not accept this app's version of the call, there is
 //!   no reading, and the reason is said under the control's wire name as an
 //!   answer ([`GpuError::NotSupported`]), so that the control is
@@ -22,11 +26,15 @@
 //! tests fake: no test calls the real set function.
 
 use gt_core::backend::{ItemError, Partial};
-use gt_core::control::{ControlId, ControlReading, MEM_CLOCK_OFFSET_STEP_KHZ};
+use gt_core::control::{ControlId, ControlReading};
 use gt_core::error::GpuError;
 
 use crate::nvml::clock_offsets::{ClockOffsets, NVML_CLOCK_MEM, NVML_PSTATE_0};
 use crate::nvml::{Device, NvmlError, NvmlResult};
+
+/// What one MHz of the library's offset is of the memory's clock, in kHz: the
+/// library counts transfers, two in a clock.
+const KHZ_PER_LIBRARY_MHZ: i32 = 500;
 
 /// Why there is no memory clock offset where the library does not export
 /// the get call.
@@ -122,13 +130,12 @@ pub(super) fn mem_clock_reading(
     let id = ControlId::MemClockOffset;
     match read {
         Ok(offsets) => {
-            let khz = |mhz: i32| i64::from(mhz) * MEM_CLOCK_OFFSET_STEP_KHZ;
             Partial::complete(vec![ControlReading {
                 id,
-                min: Some(khz(offsets.min_mhz)),
+                min: Some(clock_khz(offsets.min_mhz)),
                 default: Some(0),
-                max: Some(khz(offsets.max_mhz)),
-                current: Some(khz(offsets.current_mhz)),
+                max: Some(clock_khz(offsets.max_mhz)),
+                current: Some(clock_khz(offsets.current_mhz)),
                 writable: can_set,
             }])
         }
@@ -142,38 +149,42 @@ pub(super) fn read_mem_clock(calls: &impl OffsetCalls) -> Partial<Vec<ControlRea
     mem_clock_reading(calls.read_offsets().map_err(read_error), calls.can_set_offsets())
 }
 
-/// `value_khz` in whole MHz, or the refusal of a value that is not. Pure.
-fn whole_mhz(value_khz: i32) -> Result<i32, GpuError> {
-    let step = MEM_CLOCK_OFFSET_STEP_KHZ as i32;
-    if value_khz % step != 0 {
+/// The library's offset `mhz` in kHz of the memory's clock. Pure.
+fn clock_khz(mhz: i32) -> i64 {
+    i64::from(mhz) * i64::from(KHZ_PER_LIBRARY_MHZ)
+}
+
+/// `value_khz` of the memory's clock in the library's whole MHz, or the
+/// refusal of a value that is none. An odd one is half a MHz of the clock: no
+/// request asks for it, but one that was there before is put back. Pure.
+fn library_mhz(value_khz: i32) -> Result<i32, GpuError> {
+    if value_khz % KHZ_PER_LIBRARY_MHZ != 0 {
         let shown = ControlId::MemClockOffset.unit().format(i64::from(value_khz));
         return Err(GpuError::InvalidArgument {
             what: format!(
-                "{shown} is not a whole number of MHz, and the memory clock offset is set in \
-                 whole MHz"
+                "{shown} is not a whole number of half MHz, and the memory clock offset is set \
+                 in those"
             ),
         });
     }
-    Ok(value_khz / step)
+    Ok(value_khz / KHZ_PER_LIBRARY_MHZ)
 }
 
 /// Checks a write of `value_khz` against what the library offers now, with
-/// the get call: the set call is exported, the value is whole MHz, and it
-/// lies within the range just read. Returns the value in MHz and the
+/// the get call: the set call is exported, the value is one the library
+/// takes, and it lies within the range just read. Returns the library's MHz and the
 /// structure that was read. Nothing is set.
 pub(super) fn plan_mem_clock_write(
     calls: &impl OffsetCalls,
     value_khz: i32,
 ) -> Result<(i32, ClockOffsets), GpuError> {
-    let offset_mhz = whole_mhz(value_khz)?;
+    let offset_mhz = library_mhz(value_khz)?;
     if !calls.can_set_offsets() {
         return Err(GpuError::not_supported(NO_SET_CALL));
     }
     let read = calls.read_offsets().map_err(read_error)?;
     if offset_mhz < read.min_mhz || offset_mhz > read.max_mhz {
-        let show = |mhz: i32| {
-            ControlId::MemClockOffset.unit().format(i64::from(mhz) * MEM_CLOCK_OFFSET_STEP_KHZ)
-        };
+        let show = |mhz: i32| ControlId::MemClockOffset.unit().format(clock_khz(mhz));
         return Err(GpuError::InvalidArgument {
             what: format!(
                 "{} is outside the {} to {} the graphics driver reports for the memory clock \

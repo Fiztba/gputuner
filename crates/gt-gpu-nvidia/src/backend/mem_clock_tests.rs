@@ -18,8 +18,7 @@ fn filled(min_mhz: i32, max_mhz: i32, current_mhz: i32) -> ClockOffsets {
     decode_clock_offsets(&raw, NVML_CLOCK_MEM, NVML_PSTATE_0).unwrap()
 }
 
-/// What the development laptop answered on 2026-12-08: -2000 to +6000 MHz,
-/// at 0.
+/// What a laptop GPU answered: -2000 to +6000 MHz of the library's, at 0.
 fn laptop() -> ClockOffsets {
     filled(-2000, 6000, 0)
 }
@@ -76,14 +75,14 @@ impl OffsetCalls for FakeCalls {
 }
 
 #[test]
-fn the_reading_is_the_librarys_range_in_khz_with_a_default_of_zero() {
+fn the_reading_is_half_the_librarys_range_with_a_default_of_zero() {
     let read = read_mem_clock(&FakeCalls::new(laptop()));
     assert!(read.is_complete());
     let expected = ControlReading {
         id: ControlId::MemClockOffset,
-        min: Some(-2_000_000),
+        min: Some(-1_000_000),
         default: Some(0),
-        max: Some(6_000_000),
+        max: Some(3_000_000),
         current: Some(0),
         writable: true,
     };
@@ -92,7 +91,7 @@ fn the_reading_is_the_librarys_range_in_khz_with_a_default_of_zero() {
     let mut fake = FakeCalls::new(filled(-2000, 6000, -150));
     fake.can_set = false;
     let read = read_mem_clock(&fake);
-    assert_eq!(read.value[0].current, Some(-150_000));
+    assert_eq!(read.value[0].current, Some(-75_000));
     assert!(!read.value[0].writable);
     // A range whose two ends are equal is read as it is: the engine shows
     // it as read-only.
@@ -127,39 +126,41 @@ fn a_write_reads_checks_the_range_and_hands_back_what_was_read_with_one_field_ch
     // Read once, immediately before the set.
     assert_eq!(fake.reads.get(), 1);
     let sets = fake.sets.borrow().clone();
+    // The library's number is twice the clock's.
     let [(send, offset_mhz)] = sets[..] else { panic!("one set: {sets:?}") };
-    assert_eq!(offset_mhz, 150);
+    assert_eq!(offset_mhz, 300);
     let was = laptop();
     let was = was.as_bytes();
     assert_eq!(send[..12], was[..12]);
-    assert_eq!(&send[12..16], &150_i32.to_le_bytes());
+    assert_eq!(&send[12..16], &300_i32.to_le_bytes());
     assert_eq!(send[16..], was[16..]);
     // Nothing is read back here; what the fake holds now is the new value.
     assert_eq!(read_mem_clock(&fake).value[0].current, Some(150_000));
 
     // Below zero, and the ends of the range, are values like any other.
-    for value_khz in [-200_000, -2_000_000, 6_000_000, 0] {
+    // So is half a MHz, which another program may have left.
+    for value_khz in [-200_000, -1_000_000, 3_000_000, 600_500, 0] {
         let fake = FakeCalls::new(laptop());
         assert_eq!(write_mem_clock_offset(&fake, value_khz), Ok(()), "{value_khz}");
-        assert_eq!(fake.sets.borrow()[0].1, value_khz / 1000);
+        assert_eq!(fake.sets.borrow()[0].1, value_khz / 500);
     }
 }
 
 #[test]
-fn a_write_outside_the_range_read_now_or_off_whole_mhz_sets_nothing() {
+fn a_write_outside_the_range_read_now_or_off_the_librarys_steps_sets_nothing() {
     let fake = FakeCalls::new(laptop());
-    let refused = write_mem_clock_offset(&fake, 6_001_000).unwrap_err();
-    let text = "invalid argument: +6001 MHz is outside the -2000 MHz to +6000 MHz the graphics \
+    let refused = write_mem_clock_offset(&fake, 3_001_000).unwrap_err();
+    let text = "invalid argument: +3001 MHz is outside the -1000 MHz to +3000 MHz the graphics \
                 driver reports for the memory clock offset now, so it was not written";
     assert_eq!(refused.to_string(), text);
-    assert!(write_mem_clock_offset(&fake, -2_001_000).is_err());
+    assert!(write_mem_clock_offset(&fake, -1_001_000).is_err());
     assert!(fake.sets.borrow().is_empty());
 
-    // Not whole MHz: refused before anything is asked of the library.
+    // No number of the library's: refused before anything is asked of the library.
     let fake = FakeCalls::new(laptop());
-    let refused = write_mem_clock_offset(&fake, 150_500).unwrap_err();
-    let text = "invalid argument: +150.5 MHz is not a whole number of MHz, and the memory clock \
-                offset is set in whole MHz";
+    let refused = write_mem_clock_offset(&fake, 150_250).unwrap_err();
+    let text = "invalid argument: +150.25 MHz is not a whole number of half MHz, and the memory \
+                clock offset is set in those";
     assert_eq!(refused.to_string(), text);
     assert_eq!(fake.reads.get(), 0);
     assert!(fake.sets.borrow().is_empty());

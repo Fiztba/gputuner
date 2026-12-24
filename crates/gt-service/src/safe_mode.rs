@@ -19,6 +19,11 @@
 //! [`crate::serve::serve_in`] (`gt_platform::is_safe_mode` for the real
 //! service), and passed in as a value, so that all of it is tested outside
 //! Safe Mode.
+//!
+//! *At every other start* the installed service looks whether it is still
+//! registered for Safe Mode, and registers itself again when it is not
+//! ([`keep_registered`]): a Windows setup over an installed Windows drops
+//! the registration and keeps the values it is the way out for.
 
 use std::path::PathBuf;
 
@@ -58,6 +63,52 @@ impl SafeMode {
             trust: Trust::machine(),
             registry: Box::new(PlatformRegistry),
         }
+    }
+}
+
+/// The service's registration for Safe Mode: Windows' own for the installed
+/// service ([`WindowsRegistration`]), in memory in tests.
+pub trait Registration: Send + Sync {
+    /// Whether the service is registered, for both kinds of Safe Mode.
+    /// Read-only.
+    fn registered(&self) -> Result<bool, String>;
+    /// Registers it. **Writes the registry.**
+    fn register(&self) -> Result<(), String>;
+}
+
+/// The registration of the installed service, under its own name.
+pub struct WindowsRegistration;
+
+impl Registration for WindowsRegistration {
+    fn registered(&self) -> Result<bool, String> {
+        gt_platform::registered_for_safe_mode(gt_platform::SERVICE_NAME).map_err(|error| error.to_string())
+    }
+
+    fn register(&self) -> Result<(), String> {
+        gt_platform::register_for_safe_mode(gt_platform::SERVICE_NAME).map_err(|error| error.to_string())
+    }
+}
+
+/// Registers the service for Safe Mode again when the registration that
+/// install made is gone, which **writes the registry**. Returns the line
+/// for the log: none when all was in place. Not to be called in Safe Mode.
+pub fn keep_registered(registration: &dyn Registration) -> Option<String> {
+    let left = "without it GPUTuner cannot remove its power-ceiling override in Safe Mode";
+    match registration.registered() {
+        Ok(true) => None,
+        Ok(false) => Some(match registration.register() {
+            Ok(()) => "Safe Mode: the service was no longer registered to start in Safe Mode, as \
+                       after a Windows setup, and has been registered again"
+                .to_owned(),
+            Err(why) => format!(
+                "Safe Mode: the service is no longer registered to start in Safe Mode, and could \
+                 not be registered again ({why}); {left}"
+            ),
+        }),
+        Err(why) => Some(format!(
+            "Safe Mode: whether the service is registered to start in Safe Mode could not be read \
+             ({why}), so nothing was written; {left}"
+        )),
     }
 }
 

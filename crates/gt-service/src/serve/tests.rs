@@ -159,6 +159,7 @@ impl Run {
             adapters: watcher,
             frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
             without_pipe: WithoutPipe::CarryOn,
+            registration: None,
         };
         Self::of(service)
     }
@@ -260,6 +261,7 @@ fn a_console_run_whose_pipe_name_stays_held_stops_with_exit_code_2_before_it_is_
         // A console run, which must not run beside the service that holds
         // the name.
         without_pipe: WithoutPipe::Stop,
+        registration: None,
     });
     let ready = Arc::clone(&late.ready);
     let outcome = late.outcome();

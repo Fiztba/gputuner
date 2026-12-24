@@ -72,13 +72,16 @@ internal sealed partial class FakeTuning
         }
     }
 
-    /// <summary>What the service finds when the machine went down under a search at <paramref name="offsetKhz"/>.</summary>
-    public void SearchWasCutShort(long offsetKhz, string goal = "faster")
+    /// <summary>
+    /// What the service has when the machine went down under a search at <paramref name="offsetKhz"/>, or the
+    /// user <paramref name="stopped"/> it there.
+    /// </summary>
+    public void SearchWasCutShort(long offsetKhz, string goal = "faster", bool stopped = false)
     {
         lock (_gate)
         {
             _search!["run"] = null;
-            _search["left"] = new JsonObject { ["gpu"] = Gpu, ["goal"] = goal, ["offset_khz"] = offsetKhz };
+            _search["left"] = new JsonObject { ["gpu"] = Gpu, ["goal"] = goal, ["offset_khz"] = offsetKhz, ["stopped"] = stopped };
         }
     }
 

@@ -26,9 +26,8 @@ use super::quiet::{After, Measured, PowerRange, Quiet};
 /// step.
 const STEP_KHZ: i64 = 30_000;
 
-/// The same for the memory clock. Half of an offset arrives at the clock that
-/// is reported, so this is about a percent of the memory's speed.
-const MEMORY_STEP_KHZ: i64 = 200_000;
+/// The same for the memory clock: about a percent of the memory's speed.
+const MEMORY_STEP_KHZ: i64 = 100_000;
 
 /// By how much the memory has to be faster than ever before to count as
 /// faster, in ten-thousandths: a quarter of what a step should bring, and far
@@ -179,8 +178,8 @@ pub(crate) enum Next {
     End(SearchOutcome, String),
 }
 
-/// How far a search has come. Kept on disk, so that one the machine went down
-/// under can be gone on with.
+/// How far a search has come. Kept on disk, so that one that was cut short can
+/// be gone on with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Course {
     step_khz: i32,
@@ -231,6 +230,22 @@ impl Course {
             memory: false,
             clock_beside: false,
         })
+    }
+
+    /// The same with every value of the clock halved: as earlier builds stored a
+    /// search for the memory clock, they are in the vendor library's scale.
+    pub(crate) fn halved(mut self) -> Self {
+        let half = |khz: i32| khz / 2;
+        (self.step_khz, self.most_khz) = (half(self.step_khz), half(self.most_khz));
+        self.at = match self.at {
+            At::Climb(khz) => At::Climb(half(khz)),
+            At::Fit(khz) => At::Fit(half(khz)),
+            At::Prove(khz) => At::Prove(half(khz)),
+            At::Compare(khz) => At::Compare(half(khz)),
+        };
+        self.held.iter_mut().for_each(|held| held.offset_khz = half(held.offset_khz));
+        self.failures.iter_mut().for_each(|failure| failure.offset_khz = half(failure.offset_khz));
+        self
     }
 
     /// The same where a clock may be changed already beside what is tried.
@@ -464,7 +479,7 @@ impl Course {
         self.warm = match fault {
             SearchFault::Wrong => Warm::Yes,
             SearchFault::Reset => Warm::AfterReset,
-            SearchFault::WentDown => Warm::Cold,
+            SearchFault::WentDown | SearchFault::Stopped => Warm::Cold,
         };
         if self.failures.len() >= MOST_FAILURES {
             let count = self.failures.len();
@@ -542,6 +557,22 @@ impl Course {
             self.end(SearchOutcome::Nothing, "the machine went down a second time");
         }
         self.ended.is_none()
+    }
+
+    /// The search as it can be gone on with when the user stops it, with what
+    /// it tried for `after_s` seconds counted as failed. `None` at the GPU's
+    /// own settings, and when nothing lower is left to try.
+    pub(crate) fn stopped(mut self, after_s: u32) -> Option<Self> {
+        if self.stage().1.is_own() {
+            return None;
+        }
+        self.failed(after_s, SearchFault::Stopped, "it was stopped there");
+        self.cut_short()
+    }
+
+    /// The same when what it tried has failed already.
+    pub(crate) fn cut_short(self) -> Option<Self> {
+        self.ended.is_none().then_some(Self { warm: Warm::Cold, ..self })
     }
 
     /// About how long the search still takes when nothing more fails, with
@@ -744,6 +775,38 @@ mod tests {
     }
 
     #[test]
+    fn one_that_is_stopped_can_be_gone_on_with_below_what_it_tried() {
+        let at = |steps: i32| {
+            let mut course = course();
+            (1..steps).for_each(|step| course.passed(clocks(step * 30 * MHZ)));
+            assert_eq!(course.next(), Next::Climb(steps * 30 * MHZ));
+            course
+        };
+        // Nothing raised yet.
+        assert_eq!(Course::new(15_000, 990_000).unwrap().stopped(30), None);
+        // The first two values have nothing below them that would be proved.
+        assert_eq!(at(1).stopped(30), None);
+        assert_eq!(at(2).stopped(30), None);
+        // The third has: from cold, and it is a failure like any other.
+        let mut left = at(3).stopped(30).unwrap();
+        assert_eq!(left.next(), Next::Settle(300, 540));
+        let failure = left.failures()[0].clone();
+        assert_eq!((failure.offset_khz, failure.fault), (90 * MHZ, SearchFault::Stopped));
+        assert_eq!((failure.stage, failure.after_s), (SearchStage::Climbing, 30));
+        left.passed(clocks(0));
+        assert_eq!(left.next(), Next::Prove(30 * MHZ));
+        // Again and again, until nothing is left.
+        assert_eq!(left.stopped(2000), None);
+        let mut high = at(12);
+        for count in 1..MOST_FAILURES {
+            high = high.stopped(2000).unwrap();
+            assert_eq!(high.failures().len(), count);
+            high.passed(clocks(0));
+        }
+        assert_eq!(high.stopped(2000), None);
+    }
+
+    #[test]
     fn the_time_left_counts_what_is_usually_still_to_come() {
         let mut course = Course::new(15_000, 990_000).unwrap();
         assert_eq!(course.left_s(300), 300 + 6 * 60 + 1200 + 210);
@@ -878,10 +941,10 @@ mod tests {
     }
 
     /// The speed of a memory that is raised by so many MHz: 1.1 % more for
-    /// every 200, and from 1000 on ever more of it is sent twice.
+    /// every 100, and from 500 on ever more of it is sent twice.
     fn corrects(offset: i32) -> u64 {
-        let raw = 534e9 * (1.0 + f64::from(offset) / 18_000.0);
-        let twice = 0.001 * 2f64.powf(f64::from(offset - 1000) / 100.0);
+        let raw = 534e9 * (1.0 + f64::from(offset) / 9_000.0);
+        let twice = 0.001 * 2f64.powf(f64::from(offset - 500) / 50.0);
         (raw * (1.0 - twice)) as u64
     }
 
@@ -909,45 +972,45 @@ mod tests {
 
     #[test]
     fn the_memory_clock_goes_up_until_something_fails() {
-        let raw = |offset: i32| (534e9 * (1.0 + f64::from(offset) / 18_000.0)) as u64;
-        let (mut course, tried) = memory(6000, raw, 1200);
-        assert_eq!(tried, [200, 400, 600, 800, 1000, 1200]);
-        assert_eq!((course.next(), course.stage().1), (Next::Prove(800 * MHZ), Tune::memory(800 * MHZ)));
-        assert_eq!((course.held_khz(), course.memory_gain()), (Some(1000 * MHZ), Some(555)));
-        assert_eq!(course.failures()[0].offset_khz, 1200 * MHZ);
+        let raw = |offset: i32| (534e9 * (1.0 + f64::from(offset) / 9_000.0)) as u64;
+        let (mut course, tried) = memory(3000, raw, 600);
+        assert_eq!(tried, [100, 200, 300, 400, 500, 600]);
+        assert_eq!((course.next(), course.stage().1), (Next::Prove(400 * MHZ), Tune::memory(400 * MHZ)));
+        assert_eq!((course.held_khz(), course.memory_gain()), (Some(500 * MHZ), Some(555)));
+        assert_eq!(course.failures()[0].offset_khz, 600 * MHZ);
         // Late in the proof: one step.
         course.failed(700, SearchFault::Wrong, "late");
-        assert_eq!(course.next(), Next::Prove(600 * MHZ));
+        assert_eq!(course.next(), Next::Prove(300 * MHZ));
         course.passed(Clocks::default());
-        assert_eq!(course.next(), Next::Compare(600 * MHZ));
+        assert_eq!(course.next(), Next::Compare(300 * MHZ));
         assert_eq!(course.compared(false), None);
         let Next::End(SearchOutcome::Nothing, detail) = course.next() else { panic!("it goes on") };
-        assert_eq!(detail, "+600 MHz holds, but makes this GPU's memory no faster");
+        assert_eq!(detail, "+300 MHz holds, but makes this GPU's memory no faster");
 
-        let (course, _) = memory(6000, raw, 400);
+        let (course, _) = memory(3000, raw, 200);
         let Next::End(SearchOutcome::Nothing, detail) = course.next() else { panic!("it goes on") };
-        assert_eq!(detail, "no higher memory clock held on this GPU: +400 MHz failed");
+        assert_eq!(detail, "no higher memory clock held on this GPU: +200 MHz failed");
     }
 
     #[test]
     fn a_memory_that_corrects_its_errors_ends_the_climb_before_anything_fails() {
-        let (course, tried) = memory(6000, corrects, 9999);
-        // 1200 still gains, 1400 no more, and 1600 loses.
-        assert_eq!(tried, [200, 400, 600, 800, 1000, 1200, 1400, 1600]);
+        let (course, tried) = memory(3000, corrects, 9999);
+        // 600 still gains, 700 no more, and 800 loses.
+        assert_eq!(tried, [100, 200, 300, 400, 500, 600, 700, 800]);
         assert!(course.failures().is_empty());
-        assert_eq!(course.next(), Next::Prove(1000 * MHZ));
+        assert_eq!(course.next(), Next::Prove(500 * MHZ));
         // Measurements that differ by a tenth of a percent change nothing.
         for sign in [1i64, -1] {
             let noisy = |offset: i32| {
-                let off = if offset / 200 % 2 == 0 { sign } else { -sign };
+                let off = if offset / 100 % 2 == 0 { sign } else { -sign };
                 corrects(offset).saturating_add_signed(off * 270_000_000)
             };
-            assert_eq!(memory(6000, noisy, 9999).0.next(), Next::Prove(1000 * MHZ), "{sign}");
+            assert_eq!(memory(3000, noisy, 9999).0.next(), Next::Prove(500 * MHZ), "{sign}");
         }
         // One that loses much at once needs no second look.
-        let cliff = |offset: i32| if offset < 800 { corrects(offset) } else { corrects(0) };
-        let (course, tried) = memory(6000, cliff, 9999);
-        assert_eq!((tried.last(), course.next()), (Some(&800), Next::Prove(400 * MHZ)));
+        let cliff = |offset: i32| if offset < 400 { corrects(offset) } else { corrects(0) };
+        let (course, tried) = memory(3000, cliff, 9999);
+        assert_eq!((tried.last(), course.next()), (Some(&400), Next::Prove(200 * MHZ)));
     }
 
     #[test]
@@ -956,31 +1019,31 @@ mod tests {
             Next::End(SearchOutcome::Nothing, detail) => detail,
             other => panic!("{other:?}"),
         };
-        let (course, tried) = memory(6000, |_| 534_000_000_000, 9999);
-        assert_eq!(tried, [200, 400]);
+        let (course, tried) = memory(3000, |_| 534_000_000_000, 9999);
+        assert_eq!(tried, [100, 200]);
         assert_eq!(detail(&course), "a higher memory clock does not make this GPU's memory faster");
-        let (course, _) = memory(6000, |offset| corrects(offset.min(200)), 9999);
-        assert_eq!(detail(&course), "this GPU's memory gets no faster beyond +200 MHz");
+        let (course, _) = memory(3000, |offset| corrects(offset.min(100)), 9999);
+        assert_eq!(detail(&course), "this GPU's memory gets no faster beyond +100 MHz");
         // One whose speed is not known cannot be searched at all.
-        let mut course = Course::memory(1_000, 6_000_000).unwrap();
+        let mut course = Course::memory(1_000, 3_000_000).unwrap();
         course.passed(Clocks::default());
         assert!(matches!(course.next(), Next::End(SearchOutcome::Ended, _)));
     }
 
     #[test]
     fn at_the_end_of_the_range_the_best_is_proved() {
-        let (course, tried) = memory(700, corrects, 9999);
-        assert_eq!((tried.last(), course.next()), (Some(&600), Next::Prove(600 * MHZ)));
+        let (course, tried) = memory(350, corrects, 9999);
+        assert_eq!((tried.last(), course.next()), (Some(&300), Next::Prove(300 * MHZ)));
         // The last step gained nothing, and there is no second one.
-        let (course, _) = memory(700, |offset| corrects(offset.min(400)), 9999);
-        assert_eq!(course.next(), Next::Prove(400 * MHZ));
-        assert_eq!(Course::memory(1_000, 100_000), None);
-        assert_eq!(Course::memory(1_000, 6_000_000).unwrap().left_s(300), 300 + 12 * 60 + 1200 + 210);
+        let (course, _) = memory(350, |offset| corrects(offset.min(200)), 9999);
+        assert_eq!(course.next(), Next::Prove(200 * MHZ));
+        assert_eq!(Course::memory(1_000, 50_000), None);
+        assert_eq!(Course::memory(1_000, 3_000_000).unwrap().left_s(300), 300 + 12 * 60 + 1200 + 210);
     }
 
     #[test]
     fn what_was_applied_already_is_named_when_it_fails_before_the_first_value() {
-        let mut course = Course::memory(1_000, 6_000_000).unwrap().beside(true);
+        let mut course = Course::memory(1_000, 3_000_000).unwrap().beside(true);
         course.failed(100, SearchFault::Reset, "a reset");
         let Next::End(outcome, detail) = course.next() else { panic!("it goes on") };
         assert_eq!(outcome, SearchOutcome::Ended);

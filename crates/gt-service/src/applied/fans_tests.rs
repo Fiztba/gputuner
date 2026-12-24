@@ -23,7 +23,7 @@ fn limit_and_fans(limit_mw: u32, fans: FanSetting) -> TuningValues {
 #[test]
 fn the_fans_read_in_words_in_the_log_after_every_number() {
     let all = TuningValues {
-        mem_clock_offset_khz: Some(-200_000),
+        memory_clock_offset_khz: Some(-200_000),
         ..limit_and_fans(150_000, FanSetting::Fixed { percent: 60 })
     };
     assert_eq!(

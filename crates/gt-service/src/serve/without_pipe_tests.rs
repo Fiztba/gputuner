@@ -45,6 +45,7 @@ fn service(
         adapters: crate::testing::HandWatcher::new(Vec::new()),
         frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
         without_pipe: WithoutPipe::CarryOn,
+        registration: None,
     }
 }
 

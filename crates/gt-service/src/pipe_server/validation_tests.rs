@@ -64,7 +64,7 @@ fn whole_test(rig: &Rig, seconds: &AtomicU64, client: &mut Client, id: u64) {
 /// A profile that raises the memory clock, applied and kept.
 fn fast(rig: &Rig, client: &mut Client) -> String {
     let draft = json!({ "profile": {
-        "name": "Fast", "gpu": rig.gpu, "values": { "mem_clock_offset_khz": 150_000 },
+        "name": "Fast", "gpu": rig.gpu, "values": { "memory_clock_offset_khz": 150_000 },
         "automatic": { "mains": false, "battery": false },
     } });
     let id = client.ok::<m::PutProfile>(draft).profile.id;
@@ -85,7 +85,7 @@ fn a_tune_that_passes_may_be_marked_and_one_that_fails_is_put_back() {
     let ended = client.ok::<m::EndTest>(end(begun.id, LoadEnd::Clean, None));
     assert_eq!((ended.result.outcome, ended.result.figures.checks), (TestOutcome::Passed, 700));
     let mark = json!({ "profile": {
-        "id": profile, "name": "Fast", "values": { "mem_clock_offset_khz": 150_000 },
+        "id": profile, "name": "Fast", "values": { "memory_clock_offset_khz": 150_000 },
         "automatic": { "mains": true, "battery": true },
     } });
     assert!(client.ok::<m::PutProfile>(mark).profile.automatic.any());

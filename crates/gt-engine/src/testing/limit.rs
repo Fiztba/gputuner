@@ -214,9 +214,9 @@ impl FakeLimit {
     }
 
     /// The memory clock offset of the development laptop, as read on
-    /// 2026-12-08: -2000 to +6000 MHz, at 0.
+    /// 2026-12-08: -1000 to +3000 MHz, at 0.
     pub fn laptop_mem_clock() -> Self {
-        Self::mem_clock_offset(-2_000_000, 6_000_000, 0)
+        Self::mem_clock_offset(-1_000_000, 3_000_000, 0)
     }
 
     fn lock(&self) -> MutexGuard<'_, LimitState> {

@@ -268,7 +268,7 @@ internal sealed partial class FakeTuning
     {
         if (key == FansKey) return FansControlLocked();
         if (key == VfKey) return VfControlLocked();
-        var id = key[..key.LastIndexOf('_')];
+        var id = key == MemClockOffsetKey ? "mem_clock_offset" : key[..key.LastIndexOf('_')];
         return id == "gpu_temp_limit" ? _control : _limits.FirstOrDefault(c => c["id"]!.GetValue<string>() == id);
     }
 
@@ -412,7 +412,7 @@ internal sealed partial class FakeTuning
     }
 
     /// <summary>The field of the memory clock offset in a set of values.</summary>
-    public const string MemClockOffsetKey = "mem_clock_offset_khz";
+    public const string MemClockOffsetKey = "memory_clock_offset_khz";
 
     /// <summary>A value of kHz in signed MHz, as the service writes it in its sentences.</summary>
     private static string Mhz(long khz) => VfShapes.OffsetText(khz);

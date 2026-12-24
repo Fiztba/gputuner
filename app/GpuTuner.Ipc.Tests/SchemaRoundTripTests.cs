@@ -153,6 +153,7 @@ public sealed class SchemaRoundTripTests
         ["get_search.request.json"] = typeof(Request<EmptyParams>),
         ["get_search.response.json"] = typeof(Response<SearchStateResult>),
         ["get_search_left.response.json"] = typeof(Response<SearchStateResult>),
+        ["get_search_stopped.response.json"] = typeof(Response<SearchStateResult>),
         ["get_search_quieter.response.json"] = typeof(Response<SearchStateResult>),
         ["start_search.request.json"] = typeof(Request<StartSearchParams>),
         ["start_search.response.json"] = typeof(Response<StartSearchResult>),

@@ -12,7 +12,7 @@ use crate::{parse as parse_line, Command, Invocation};
 
 /// An offset alone, in kHz.
 fn offset(khz: i32) -> TuningValues {
-    TuningValues { mem_clock_offset_khz: Some(khz), ..TuningValues::default() }
+    TuningValues { memory_clock_offset_khz: Some(khz), ..TuningValues::default() }
 }
 
 /// The values `tune set` sends for these words.
@@ -51,7 +51,7 @@ fn an_offset_is_typed_in_whole_mhz_with_or_without_its_sign() {
     assert_eq!(set(&["mem-clock-offset", "-200", "power-limit", "150"]), both);
     assert_eq!(set(&["power-limit", "150", "mem-clock-offset", "-200"]), both);
     // The parser alone.
-    assert_eq!(parse_mhz("+6000"), Some(6_000_000));
+    assert_eq!(parse_mhz("+3000"), Some(3_000_000));
     assert_eq!(parse_mhz("-2147483"), Some(-2_147_483_000));
     for bad in ["", "+", "-", "150.5", "1e3", "+-1", "150MHz", " 150", "2147484", "-2147484"] {
         assert_eq!(parse_mhz(bad), None, "{bad:?}");
@@ -103,13 +103,13 @@ fn tune_shows_the_offset_in_mhz_with_its_sign_and_the_step_without_one() {
     let mut fake = Fake::one_gpu();
     let controls = json!({ "gpu": NVIDIA, "controls": [
         { "id": "mem_clock_offset", "state": "available", "unit": "kilohertz",
-          "min": -2_000_000, "max": 6_000_000, "step": 1_000, "current": -200_000,
+          "min": -1_000_000, "max": 3_000_000, "step": 1_000, "current": -200_000,
           "applied": -200_000, "reduce_only": false, "note": null },
     ] });
     fake.answer(Method::GetControls, Answer::Result(controls));
     let state = json!({ "state": {
         "gpu": NVIDIA, "status": "applied",
-        "applied": { "mem_clock_offset_khz": -200_000 }, "before": { "mem_clock_offset_khz": 0 },
+        "applied": { "memory_clock_offset_khz": -200_000 }, "before": { "memory_clock_offset_khz": 0 },
         "applied_at_unix_s": 1_762_790_401_u64, "source": "manual", "last_incident": null,
     } });
     fake.answer(Method::GetTuningState, Answer::Result(state));
@@ -117,7 +117,7 @@ fn tune_shows_the_offset_in_mhz_with_its_sign_and_the_step_without_one() {
     let expected = format!(
         "GPUTuner tuning (source: service)\n\nGPU {NVIDIA_LABEL}\n  controls:\n    \
          memory clock offset:\n      state: available\n      now: -200 MHz\n      \
-         applied by GPUTuner: -200 MHz\n      range: -2000 MHz to +6000 MHz\n      \
+         applied by GPUTuner: -200 MHz\n      range: -1000 MHz to +3000 MHz\n      \
          step: 1 MHz\n  \
          applied: memory clock offset -200 MHz\n    \
          before GPUTuner's first change: memory clock offset 0 MHz\n    \
@@ -131,13 +131,13 @@ fn tune_shows_the_offset_in_mhz_with_its_sign_and_the_step_without_one() {
 fn set_sends_the_offset_in_khz_and_names_it_with_its_sign() {
     let mut fake = Fake::one_gpu();
     let mut answer = example("apply.response.json")["result"].clone();
-    answer["state"]["applied"] = json!({ "mem_clock_offset_khz": 150_000 });
-    answer["state"]["before"] = json!({ "mem_clock_offset_khz": 0 });
+    answer["state"]["applied"] = json!({ "memory_clock_offset_khz": 150_000 });
+    answer["state"]["before"] = json!({ "memory_clock_offset_khz": 0 });
     answer["first_confirmed"] = json!([]);
     fake.answer(Method::Apply, Answer::Result(answer));
     let shown = run_at(&mut fake, &tune(Action::Set(offset(150_000)), None), false, NOW).unwrap();
     assert!(shown.contains("applied now: memory clock offset +150 MHz\n"), "{shown}");
     assert!(shown.contains("before GPUTuner's first change: memory clock offset 0 MHz\n"), "{shown}");
-    let sent = json!({ "gpu": NVIDIA, "values": { "mem_clock_offset_khz": 150_000 } });
+    let sent = json!({ "gpu": NVIDIA, "values": { "memory_clock_offset_khz": 150_000 } });
     assert_eq!(fake.calls[1], (Method::Apply, sent));
 }

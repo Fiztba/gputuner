@@ -97,8 +97,8 @@ public sealed partial class AutoTuneViewModel
     /// <summary>Start. Never throws.</summary>
     public Task StartAsync() => IsAsked && CanStart ? RunAsync(Goal) : Task.CompletedTask;
 
-    /// <summary>Continue below it: goes on with the search the machine went down under. Never throws.</summary>
-    public Task ContinueAsync() => HasLeft && CanStart ? RunAsync(goal: null) : Task.CompletedTask;
+    /// <summary>Try lower: goes on with the search that was cut short, below the value it was at. Never throws.</summary>
+    public Task TryLowerAsync() => HasLeft && CanStart ? RunAsync(goal: null) : Task.CompletedTask;
 
     /// <summary>
     /// Has a search run, and shows why when it does not begin. How it goes and what it came to
@@ -144,7 +144,7 @@ public sealed partial class AutoTuneViewModel
         Render();
     }
 
-    /// <summary>Discard: the search the machine went down under is forgotten. Never throws.</summary>
+    /// <summary>Discard: the search that was cut short is forgotten. Never throws.</summary>
     public async Task DiscardAsync()
     {
         if (!HasLeft || !CanDiscard) return;

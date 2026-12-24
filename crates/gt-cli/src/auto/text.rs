@@ -71,6 +71,7 @@ fn failure_words(failure: &SearchFailure) -> String {
     let offset = offset_words(failure.offset_khz);
     match failure.fault {
         SearchFault::WentDown => format!("{offset} failed: the machine went down"),
+        SearchFault::Stopped => format!("{offset} counts as failed: you stopped it there"),
         SearchFault::Wrong | SearchFault::Reset => format!("{offset} failed: {}", failure.detail),
     }
 }
@@ -97,8 +98,34 @@ impl Said {
     }
 }
 
+/// Where the profile that holds a result stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Applied, and not kept yet.
+    OnTrial,
+    /// Applied and kept.
+    Kept,
+    /// Not applied.
+    NotApplied,
+    /// It could not be asked.
+    Unknown,
+}
+
+/// What can be done with a result, by where its profile stands.
+fn standing_words(standing: Standing) -> &'static str {
+    match standing {
+        Standing::OnTrial => {
+            "  It is applied, on trial. To keep it: gputuner profile keep. To put it back: gputuner \
+             tune revert\n"
+        }
+        Standing::Kept => "  It is applied and kept. To put it back: gputuner tune revert\n",
+        Standing::NotApplied => "  It is not applied now.\n",
+        Standing::Unknown => "",
+    }
+}
+
 /// What a search came to, below its first line.
-fn came_to(out: &mut String, result: &SearchResult, now_unix_s: u64) {
+fn came_to(out: &mut String, result: &SearchResult, standing: Standing, now_unix_s: u64) {
     let _ = writeln!(out, "  {}", result.detail);
     if let Some(before) = &result.failed_before {
         let when = when::ago(now_unix_s, before.at_unix_s).unwrap_or_else(|| "before".to_owned());
@@ -114,10 +141,7 @@ fn came_to(out: &mut String, result: &SearchResult, now_unix_s: u64) {
         );
     }
     if result.outcome == SearchOutcome::Found {
-        out.push_str(
-            "  It is applied, on trial. To keep it: gputuner profile keep. To put it back: gputuner \
-             tune revert\n",
-        );
+        out.push_str(standing_words(standing));
     }
     let failed: Vec<String> = result
         .failures
@@ -160,13 +184,14 @@ fn outcome_words(result: &SearchResult) -> String {
 /// The report of a search that has just ended on `gpu`.
 pub(crate) fn report(gpu: &str, result: &SearchResult) -> String {
     let mut out = format!("Auto-tuner on GPU {gpu}: {}\n", outcome_words(result));
-    came_to(&mut out, result, result.at_unix_s);
+    // It has just been applied, and nobody has kept it yet.
+    came_to(&mut out, result, Standing::OnTrial, result.at_unix_s);
     out
 }
 
 /// `gputuner tune auto`: how it stands, and what it does when none is under
-/// way.
-pub(crate) fn show(state: &SearchState, now_unix_s: u64) -> String {
+/// way. `standing` is where the last result's profile stands.
+pub(crate) fn show(state: &SearchState, standing: Standing, now_unix_s: u64) -> String {
     let mut out = String::new();
     if let Some(run) = &state.run {
         let stopping = if run.stopping { ", stopping" } else { "" };
@@ -182,9 +207,13 @@ pub(crate) fn show(state: &SearchState, now_unix_s: u64) -> String {
         return out;
     }
     if let Some(left) = &state.left {
+        let what = match left.stopped {
+            true => "The auto-tuner was stopped at",
+            false => "The machine went down while the auto-tuner tried",
+        };
         let _ = writeln!(
             out,
-            "The machine went down while the auto-tuner tried {} on GPU {}. Nothing of it is applied.\n\
+            "{what} {} on GPU {}. Nothing of it is applied.\n\
              To go on below that: gputuner tune auto continue --yes\n\
              To forget it:        gputuner tune auto discard\n",
             offset_words(left.offset_khz),
@@ -194,7 +223,7 @@ pub(crate) fn show(state: &SearchState, now_unix_s: u64) -> String {
     if let Some(last) = &state.last {
         let ago = when::ago(now_unix_s, last.at_unix_s).map(|ago| format!(", {ago}"));
         let _ = writeln!(out, "Last result, on GPU {}{}: {}", last.gpu, ago.unwrap_or_default(), outcome_words(last));
-        came_to(&mut out, last, now_unix_s);
+        came_to(&mut out, last, standing, now_unix_s);
         out.push('\n');
     }
     out.push_str(WHAT_IT_DOES);

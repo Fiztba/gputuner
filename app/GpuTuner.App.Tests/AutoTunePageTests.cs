@@ -535,10 +535,11 @@ public sealed class AutoTunePageTests
                 (page.LeftTitle, page.LeftMessage));
             // The page stays the user's, and a new search is not barred.
             Assert.Equal((true, true, true, true), (page.ShowsSettings, page.ShowsOpen, page.CanStart, page.CanDiscard));
-            // Continue is the primary button, so that Apply is not.
+            Assert.Equal(StateKind.Attention, page.LeftKind);
+            // Try lower is the primary button, so that Apply is not.
             Assert.Equal((false, true), (page.ApplyIsPrimary, page.ApplyIsStandard));
         });
-        await session.Ui.RunAsync(page.ContinueAsync);
+        await session.Ui.RunAsync(page.TryLowerAsync);
         await session.Ui.Run(() => Assert.Equal([(FakeTuning.Gpu, (SearchGoal?)null)], session.SearchesStarted));
 
         await session.Ui.RunAsync(page.DiscardAsync);
@@ -547,6 +548,40 @@ public sealed class AutoTunePageTests
             Assert.Equal((1, false, false), (session.Tuning.Count(Methods.DiscardSearch), page.HasLeft, page.HasProblem));
             Assert.Equal((true, false), (page.ApplyIsPrimary, page.ApplyIsStandard));
         });
+    }
+
+    [Fact]
+    public async Task AfterAStopTheSearchIsGoneOnWithBelowWhatItTriedOrDiscarded()
+    {
+        await using var session = await Start(s => s.Tuning.SearchRuns(s.Now, "climbing", 600000, 400000, 490, 2010, goal: "memory"));
+        var page = Page(session);
+        await session.Ui.Until(() => page.IsRunning, "it runs");
+        await session.Ui.RunAsync(page.StopAsync);
+        await session.Ui.Run(() => Assert.False(page.HasLeft));
+
+        session.Tuning.SearchWasCutShort(600000, "memory", stopped: true);
+        await session.PushSearchEventAsync();
+        await session.Ui.Until(() => page.HasLeft, "it has stopped");
+        await session.Ui.Run(() =>
+        {
+            Assert.Equal(
+                ("Stopped at memory +600 MHz", AutoTuneViewModel.NothingApplied, StateKind.Information),
+                (page.LeftTitle, page.LeftMessage, page.LeftKind));
+            Assert.Equal((false, true, true, true), (page.IsRunning, page.ShowsSettings, page.ShowsOpen, page.CanDiscard));
+        });
+        await session.Ui.RunAsync(page.TryLowerAsync);
+        await session.Ui.Run(() => Assert.Equal([(FakeTuning.Gpu, (SearchGoal?)null)], session.SearchesStarted));
+        await session.Ui.RunAsync(page.DiscardAsync);
+        await session.Ui.Run(() => Assert.Equal((false, false), (page.HasLeft, page.HasProblem)));
+
+        // Stopped with nothing raised, it leaves nothing.
+        session.Tuning.SearchRuns(session.Now, "settling", 0, null, 100, 2400);
+        await session.PushSearchEventAsync();
+        await session.Ui.Until(() => page.IsRunning, "another one runs");
+        session.Tuning.SearchEnded(session.Now, null);
+        await session.PushSearchEventAsync();
+        await session.Ui.Until(() => !page.IsRunning, "it has stopped");
+        await session.Ui.Run(() => Assert.Equal((false, false, false), (page.HasLeft, page.HasEnded, page.HasProblem)));
     }
 
     [Fact]

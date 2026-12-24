@@ -33,6 +33,7 @@ use crate::ApplyLevel;
 
 mod memory;
 mod quiet;
+mod stopped;
 
 const MHZ: i32 = 1000;
 
@@ -678,7 +679,7 @@ fn a_gpu_that_is_gone_for_good_ends_it_too() {
 /// The machine goes down in the first step for which `when` holds.
 fn down(rig: &mut Rig, when: impl Fn(TestKind, i32, u64) -> bool) {
     let search = rig.begin();
-    let limit = limited(if rig.goal == SearchGoal::Memory { 1400 } else { 150 }, 20, Does::Resets);
+    let limit = limited(if rig.goal == SearchGoal::Memory { 700 } else { 150 }, 20, Does::Resets);
     let came = rig.run(search, &|kind, offset, at| {
         if when(kind, offset, at) { Does::EndsHere } else { limit(kind, offset, at) }
     });

@@ -23,7 +23,7 @@ fn lines(gpu: &str, part: &str) -> Vec<String> {
 fn limit_and_offset(limit_mw: u32, khz: i32) -> TuningValues {
     TuningValues {
         power_limit_mw: Some(limit_mw),
-        mem_clock_offset_khz: Some(khz),
+        memory_clock_offset_khz: Some(khz),
         ..TuningValues::default()
     }
 }

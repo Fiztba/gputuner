@@ -141,7 +141,7 @@ public sealed partial class P67RenderingTests
             s.Tuning.ServeTests();
             s.Tuning.AddProfile(Tune, Shape(90000, 900000), "kept", true, true);
             s.Tuning.Tested(FakeTuning.Pass(s.Now - 86400, driver: "565.90"), profile: Tune);
-            s.Tuning.AddProfile("Memory overclock", new JsonObject { ["mem_clock_offset_khz"] = 800000 }, "kept");
+            s.Tuning.AddProfile("Memory overclock", new JsonObject { ["memory_clock_offset_khz"] = 800000 }, "kept");
             s.Tuning.AddProfile("Quiet", new JsonObject { ["gpu_temp_limit_mc"] = 78000, ["power_limit_mw"] = 110000 }, "kept", true, true);
         }, ui: WpfHost.Ui, page: MainViewModel.ProfilesPageIndex);
         await session.Settled();

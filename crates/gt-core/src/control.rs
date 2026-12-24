@@ -17,6 +17,8 @@ use crate::capability::CapabilityState;
 use crate::fans::{FanSetting, FansInfo};
 use crate::vf::{VfCurveInfo, VfSetting};
 
+mod as_read;
+
 /// The step of the GPU temperature limit, in milli-degrees C: whole degrees.
 /// A property of the driver's fixed-point format, not of any machine: a
 /// whole degree is written and read back exactly.
@@ -33,9 +35,9 @@ pub const POWER_STEP_MW: i64 = 1_000;
 /// grid.
 pub const CURRENT_STEP_MA: i64 = 100;
 
-/// The step of the memory clock offset, in kHz: whole MHz, because that is
-/// what the vendor library takes. A property of the library's interface, not
-/// of any machine.
+/// The step of the memory clock offset, in kHz: whole MHz of the clock the
+/// driver reports. The app's own grid; a value that was there before is put
+/// back off the grid.
 pub const MEM_CLOCK_OFFSET_STEP_KHZ: i64 = 1_000;
 
 /// Identifier of one control. Serialised as a plain `snake_case` string.
@@ -267,7 +269,7 @@ impl ControlValue {
 /// `None` field is left out. A field this build does not know is refused
 /// rather than ignored, so that no part of a request is dropped silently.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "as_read::AnyValues")]
 pub struct TuningValues {
     /// The GPU temperature limit, in milli-degrees C.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,10 +295,12 @@ pub struct TuningValues {
     /// The platform power budget for CPU and GPU together, in milliwatts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_envelope_mw: Option<u32>,
-    /// The memory clock offset, in kHz, signed. Whole MHz only (a multiple
-    /// of [`MEM_CLOCK_OFFSET_STEP_KHZ`]): the engine refuses anything else.
+    /// The memory clock offset, in kHz of the clock the driver reports,
+    /// signed. Whole MHz only (a multiple of [`MEM_CLOCK_OFFSET_STEP_KHZ`]):
+    /// the engine refuses anything else. (`mem_clock_offset_khz`, as earlier
+    /// builds wrote it, counted twice as much and is halved when it is read.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mem_clock_offset_khz: Option<i32>,
+    pub memory_clock_offset_khz: Option<i32>,
     /// The setting of every fan of the GPU together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fans: Option<FanSetting>,
@@ -320,7 +324,7 @@ impl TuningValues {
             input_current_limit_ma,
             memory_rail_current_limit_ma,
             platform_envelope_mw,
-            mem_clock_offset_khz,
+            memory_clock_offset_khz,
             fans,
         } = *self;
         let number = |value: Option<i64>| value.map(ControlValue::Number);
@@ -335,7 +339,7 @@ impl TuningValues {
                 number(memory_rail_current_limit_ma.map(i64::from)),
             ),
             (ControlId::PlatformEnvelope, number(platform_envelope_mw.map(i64::from))),
-            (ControlId::MemClockOffset, number(mem_clock_offset_khz.map(i64::from))),
+            (ControlId::MemClockOffset, number(memory_clock_offset_khz.map(i64::from))),
             (ControlId::Fans, fans.map(ControlValue::Fans)),
         ]
     }
@@ -395,7 +399,7 @@ impl TuningValues {
             }
             ControlId::PlatformEnvelope => self.platform_envelope_mw = Some(unsigned?),
             ControlId::MemClockOffset => {
-                self.mem_clock_offset_khz = Some(i32::try_from(value).ok()?);
+                self.memory_clock_offset_khz = Some(i32::try_from(value).ok()?);
             }
             ControlId::VfCurve | ControlId::Fans => return None,
         }

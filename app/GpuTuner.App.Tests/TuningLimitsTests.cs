@@ -80,8 +80,8 @@ public sealed class TuningLimitsTests
         Assert.Equal(
             new LimitShot(
                 Name: "Memory clock", IsUnavailable: false, UnavailableText: "", HasSlider: true,
-                Minimum: -2000000, Maximum: 6000000, Position: 0, ValueText: "+0 MHz",
-                MinimumText: "-2000 MHz", MaximumText: "+6000 MHz", CurrentText: "Now: +0 MHz", AppliedText: "",
+                Minimum: -1000000, Maximum: 3000000, Position: 0, ValueText: "+0 MHz",
+                MinimumText: "-1000 MHz", MaximumText: "+3000 MHz", CurrentText: "Now: +0 MHz", AppliedText: "",
                 Note: "", CanMove: true, HasRaise: false, CautionFrom: 1, CautionTo: 1,
                 FactoryMaximumText: "", IsAboveFactory: false),
             await session.LimitRow(ControlId.MemClockOffset));
@@ -92,7 +92,7 @@ public sealed class TuningLimitsTests
         });
         Assert.Equal(1000, step);
         Assert.Equal(10000, large);
-        Assert.Equal("-2000 MHz to +6000 MHz", factory);
+        Assert.Equal("-1000 MHz to +3000 MHz", factory);
         Assert.True(isMain);
         Assert.Equal("", caption);
         // Unverified, with the service's note, which is the power limit's: said once for the page.

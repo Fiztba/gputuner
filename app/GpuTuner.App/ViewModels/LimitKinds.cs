@@ -77,7 +77,7 @@ internal static class LimitKinds
     /// and the fans (2026-12-08)"). The service lists it after the platform power budget.
     /// </summary>
     public static readonly LimitKind MemClockOffset =
-        new(ControlId.MemClockOffset, "mem_clock_offset_khz", ControlUnits.Kilohertz, "memory clock");
+        new(ControlId.MemClockOffset, "memory_clock_offset_khz", ControlUnits.Kilohertz, "memory clock");
 
     /// <summary>
     /// The fans: one setting for all of a GPU's fans, which is no number (<see cref="FanText"/>

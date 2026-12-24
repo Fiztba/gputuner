@@ -347,7 +347,7 @@ impl NvidiaBackend {
             input_current_limit_ma: _,
             memory_rail_current_limit_ma: _,
             platform_envelope_mw,
-            mem_clock_offset_khz,
+            memory_clock_offset_khz,
             fans,
         } = *values;
         let currents_named = names_a_current(values);
@@ -356,7 +356,7 @@ impl NvidiaBackend {
             || vf_curve.is_some()
             || through_policies
             || platform_envelope_mw.is_some();
-        if !named_through_nvapi && mem_clock_offset_khz.is_none() && fans.is_none() {
+        if !named_through_nvapi && memory_clock_offset_khz.is_none() && fans.is_none() {
             return Ok(());
         }
         let libs = self.lock();
@@ -416,7 +416,7 @@ impl NvidiaBackend {
         // The memory clock offset: the set call is exported, and the value
         // is whole MHz within the range read now. That read is dropped: the
         // write reads again right before its set call.
-        let mem_clock = match mem_clock_offset_khz {
+        let mem_clock = match memory_clock_offset_khz {
             Some(offset_khz) => {
                 let dev = self.nvml_device(&libs)?;
                 plan_mem_clock_write(&dev, offset_khz)?;

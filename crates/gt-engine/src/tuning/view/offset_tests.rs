@@ -10,9 +10,9 @@ fn reading(min: Option<i64>, max: Option<i64>, current: Option<i64>) -> ControlR
     ControlReading { id: ID, min, default: Some(0), max, current, writable: true }
 }
 
-/// What the development laptop reports: -2000 to +6000 MHz, at 0.
+/// What the development laptop reports: -1000 to +3000 MHz, at 0.
 fn laptop() -> Partial<Vec<ControlReading>> {
-    Partial::complete(vec![reading(Some(-2_000_000), Some(6_000_000), Some(0))])
+    Partial::complete(vec![reading(Some(-1_000_000), Some(3_000_000), Some(0))])
 }
 
 fn seen(read: &Partial<Vec<ControlReading>>, known: &Known<'_>) -> Seen {
@@ -24,12 +24,12 @@ fn the_range_is_what_the_library_reports_in_whole_mhz() {
     let one = seen(&laptop(), &Known { confirmed: true, applied: Some(150_000), ..Known::default() });
     let info = &one.info;
     assert_eq!(info.state, CapabilityState::Available);
-    assert_eq!((info.min, info.max, info.step), (Some(-2_000_000), Some(6_000_000), Some(1_000)));
+    assert_eq!((info.min, info.max, info.step), (Some(-1_000_000), Some(3_000_000), Some(1_000)));
     assert_eq!((info.current, info.applied), (Some(0), Some(150_000)));
     assert!(!info.reduce_only && info.note.is_none() && info.ceiling.is_none());
     assert_eq!(info.unit, gt_core::ControlUnit::Kilohertz);
     let own = one.own.expect("a range");
-    assert_eq!((own.min, own.max, own.step), (-2_000_000, 6_000_000, 1_000));
+    assert_eq!((own.min, own.max, own.step), (-1_000_000, 3_000_000, 1_000));
     // Nothing is accepted off the grid.
     assert!(own.reported.is_empty());
     // Unverified until a write has read back on this GPU model and driver.
@@ -44,7 +44,7 @@ fn neither_the_baseline_nor_the_value_from_before_bounds_it() {
     // the platform power budget: the range is the library's.
     let known = Known { confirmed: true, before: Some(-500_000), ..Known::default() };
     let one = seen(&laptop(), &known);
-    assert_eq!((one.info.min, one.info.max), (Some(-2_000_000), Some(6_000_000)));
+    assert_eq!((one.info.min, one.info.max), (Some(-1_000_000), Some(3_000_000)));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn a_range_whose_ends_are_equal_is_read_only_and_says_why() {
 
 #[test]
 fn no_set_call_or_no_range_is_read_only_and_says_why() {
-    let mut no_set = reading(Some(-2_000_000), Some(6_000_000), Some(0));
+    let mut no_set = reading(Some(-1_000_000), Some(3_000_000), Some(0));
     no_set.writable = false;
     let one = seen(&Partial::complete(vec![no_set]), &Known::default());
     assert_eq!(one.info.state, CapabilityState::ReadOnly);

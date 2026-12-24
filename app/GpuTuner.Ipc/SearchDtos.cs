@@ -16,8 +16,11 @@ public enum SearchGoal { Faster, Quieter, Memory, Other }
 /// </summary>
 public enum SearchStage { Settling, Climbing, Fitting, Proving, Comparing, Recovering, Other }
 
-/// <summary>How a value failed: a wrong answer, a reset of the graphics driver, or the whole machine.</summary>
-public enum SearchFault { Wrong, Reset, WentDown, Other }
+/// <summary>
+/// How a value failed: a wrong answer, a reset of the graphics driver, or the whole machine; or the
+/// user stopped the search there and went on below it.
+/// </summary>
+public enum SearchFault { Wrong, Reset, WentDown, Stopped, Other }
 
 /// <summary>
 /// What a search came to. <see cref="Found"/>: it is applied as a profile on trial. <see cref="Nothing"/>:
@@ -85,8 +88,11 @@ public sealed record SearchResult(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LimitUv = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PowerLimitMw = null);
 
-/// <summary>A search the machine went down under, and the value it happened at.</summary>
-public sealed record SearchLeft(string Gpu, SearchGoal Goal, int OffsetKhz);
+/// <summary>
+/// A search that was cut short, and the value it was at: the user stopped it (<see cref="Stopped"/>),
+/// or the machine went down under it.
+/// </summary>
+public sealed record SearchLeft(string Gpu, SearchGoal Goal, int OffsetKhz, bool Stopped = false);
 
 /// <summary>The search under way, one that was cut short, and how the last one ended.</summary>
 public sealed record SearchState(SearchRun? Run, SearchLeft? Left, SearchResult? Last);

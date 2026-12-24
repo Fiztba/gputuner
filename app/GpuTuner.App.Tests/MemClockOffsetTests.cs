@@ -39,7 +39,7 @@ public sealed class MemClockOffsetTests
         Assert.Equal(150000, await session.MoveLimit(ControlId.MemClockOffset, 150000));
         Assert.Equal(("+150 MHz", "Now +0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
         await session.ApplyAsync();
-        Assert.Equal("{\"mem_clock_offset_khz\":150000}", Sent(session)!.ToJsonString());
+        Assert.Equal("{\"memory_clock_offset_khz\":150000}", Sent(session)!.ToJsonString());
         Assert.Equal(
             "Applied and read back: the memory clock is now +150 MHz. " +
             "This is the first confirmed change on this GPU and driver.",
@@ -60,19 +60,19 @@ public sealed class MemClockOffsetTests
         // Plain 0, without a sign, and the ends of the range.
         Assert.Equal(0, await session.MoveLimit(ControlId.MemClockOffset, 0));
         Assert.Equal("+0 MHz", await Row(session, r => r.ValueText));
-        Assert.Equal(6000000, await session.MoveLimit(ControlId.MemClockOffset, 9000000));
-        Assert.Equal("+6000 MHz", await Row(session, r => r.ValueText));
-        Assert.Equal(-2000000, await session.MoveLimit(ControlId.MemClockOffset, -9000000));
-        Assert.Equal("-2000 MHz", await Row(session, r => r.ValueText));
-        Assert.Equal("-2000 MHz to +6000 MHz", await Row(session, r => r.FactoryText));
+        Assert.Equal(3000000, await session.MoveLimit(ControlId.MemClockOffset, 9000000));
+        Assert.Equal("+3000 MHz", await Row(session, r => r.ValueText));
+        Assert.Equal(-1000000, await session.MoveLimit(ControlId.MemClockOffset, -9000000));
+        Assert.Equal("-1000 MHz", await Row(session, r => r.ValueText));
+        Assert.Equal("-1000 MHz to +3000 MHz", await Row(session, r => r.FactoryText));
         // Nothing of the raise: no band, no caution, no question, no line about rights.
         Assert.Equal((false, false, ""), await Row(session, r => (r.HasRaise, r.IsAboveFactory, r.FactoryMaximumText)));
         Assert.Equal("", await session.Ui.Run(() => session.Card.RightsNote));
-        Assert.Equal(6000000, await session.MoveLimit(ControlId.MemClockOffset, 6000000));
+        Assert.Equal(3000000, await session.MoveLimit(ControlId.MemClockOffset, 3000000));
         Assert.Equal("", await session.Ui.Run(() => session.Card.RightsNote));
         await session.ApplyAsync();
         Assert.Empty(session.AboveQuestions);
-        Assert.Equal("{\"mem_clock_offset_khz\":6000000}", Sent(session)!.ToJsonString());
+        Assert.Equal("{\"memory_clock_offset_khz\":3000000}", Sent(session)!.ToJsonString());
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public sealed class MemClockOffsetTests
         // Only the moved slider goes: the temperature limit was not moved.
         Assert.True((await session.Shot()).CanApply);
         await session.ApplyAsync();
-        Assert.Equal("{\"mem_clock_offset_khz\":-200000}", Sent(session)!.ToJsonString());
+        Assert.Equal("{\"memory_clock_offset_khz\":-200000}", Sent(session)!.ToJsonString());
         Assert.Equal(
             "Applied and read back: the memory clock is now -200 MHz. " +
             "This is the first confirmed change on this GPU and driver.",
@@ -124,7 +124,7 @@ public sealed class MemClockOffsetTests
             return;
         }
 
-        Assert.Equal("{\"mem_clock_offset_khz\":" + sent + "}", Sent(session)!.ToJsonString());
+        Assert.Equal("{\"memory_clock_offset_khz\":" + sent + "}", Sent(session)!.ToJsonString());
         Assert.Equal(0, sent % 1000);
         Assert.False((await session.Shot()).MessageIsError);
     }
@@ -138,7 +138,7 @@ public sealed class MemClockOffsetTests
         Assert.Equal(150000, await session.MoveLimit(ControlId.MemClockOffset, 152000));
         Assert.Equal(155000, await session.MoveLimit(ControlId.MemClockOffset, 153000));
         await session.ApplyAsync();
-        Assert.Equal("{\"mem_clock_offset_khz\":155000}", Sent(session)!.ToJsonString());
+        Assert.Equal("{\"memory_clock_offset_khz\":155000}", Sent(session)!.ToJsonString());
     }
 
     [Fact]
@@ -150,7 +150,7 @@ public sealed class MemClockOffsetTests
         await session.SaveProfileAsync("Fast memory");
 
         var stored = session.Tuning.Stored("Fast memory")!;
-        Assert.Equal(150000, stored["values"]!["mem_clock_offset_khz"]!.GetValue<long>());
+        Assert.Equal(150000, stored["values"]!["memory_clock_offset_khz"]!.GetValue<long>());
         var section = await session.Section();
         Assert.Equal(
             "Saved the profile Fast memory: GPU temperature limit 87 °C, memory clock +150 MHz.",
@@ -166,7 +166,7 @@ public sealed class MemClockOffsetTests
         // Applied, it is on trial, and the row shows what the profile set.
         await session.ApplyProfileAsync("Fast memory");
         Assert.Equal(
-            "{\"gpu_temp_limit_mc\":87000,\"mem_clock_offset_khz\":150000}",
+            "{\"gpu_temp_limit_mc\":87000,\"memory_clock_offset_khz\":150000}",
             session.Tuning.Stored("Fast memory")!["values"]!.ToJsonString());
         Assert.Equal(TuningViewModel.OnTrialWord, await session.Ui.Run(() => session.Card.PageWord));
         Assert.Equal(("+150 MHz", "Applied · before +0 MHz"), await Row(session, r => (r.ValueText, r.AppliedCaption)));
@@ -177,17 +177,17 @@ public sealed class MemClockOffsetTests
     {
         await using var session = await StartAsync(s =>
         {
-            s.Tuning.AddProfile("Too far", new JsonObject { ["mem_clock_offset_khz"] = 7000000 });
-            s.Tuning.AddProfile("Off the step", new JsonObject { ["mem_clock_offset_khz"] = 150500 });
+            s.Tuning.AddProfile("Too far", new JsonObject { ["memory_clock_offset_khz"] = 7000000 });
+            s.Tuning.AddProfile("Off the step", new JsonObject { ["memory_clock_offset_khz"] = 150500 });
             // A service that still judged this one safe at start; it refuses the mark when asked.
-            s.Tuning.AddProfile("Marked", new JsonObject { ["mem_clock_offset_khz"] = 150000 }, state: "kept", canApplyAtStart: true);
+            s.Tuning.AddProfile("Marked", new JsonObject { ["memory_clock_offset_khz"] = 150000 }, state: "kept", canApplyAtStart: true);
         });
 
         await session.ApplyProfileAsync("Too far");
         var section = await session.Section();
         Assert.True(section.MessageIsError);
         Assert.Equal(
-            "Not applied. +7000 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock offset.",
+            "Not applied. +7000 MHz is outside the -1000 MHz to +3000 MHz this GPU allows for the memory clock offset.",
             section.Message);
 
         await session.ApplyProfileAsync("Off the step");
@@ -310,7 +310,7 @@ public sealed class MemClockOffsetTests
         await using (var session = await StartAsync(s => s.Tuning.LimitControl(Offset, c => c["ceiling"] = 9000000)))
         {
             Assert.Equal(
-                (6000000d, false, "+6000 MHz"),
+                (3000000d, false, "+3000 MHz"),
                 await Row(session, r => (r.SliderMaximum, r.HasRaise, r.MaximumText)));
         }
     }

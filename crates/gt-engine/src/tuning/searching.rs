@@ -57,7 +57,7 @@ pub(crate) fn tuned(tune: Tune) -> TuningValues {
     TuningValues {
         vf_curve: (offset_khz != 0).then(|| VfSetting::of_shape(shape)),
         power_limit_mw,
-        mem_clock_offset_khz: (memory_khz != 0).then_some(memory_khz),
+        memory_clock_offset_khz: (memory_khz != 0).then_some(memory_khz),
         ..TuningValues::default()
     }
 }
@@ -98,9 +98,9 @@ impl Tuning {
     pub(crate) fn memory_clock_of_others(&self, target: &Target<'_>) -> Option<i32> {
         let journal = self.journal();
         let entry = journal.as_ref().and_then(|journal| journal.entry(target.id));
-        let ours = entry.filter(|entry| entry.applied.mem_clock_offset_khz.is_some());
+        let ours = entry.filter(|entry| entry.applied.memory_clock_offset_khz.is_some());
         let khz = match ours {
-            Some(entry) => entry.before.mem_clock_offset_khz?,
+            Some(entry) => entry.before.memory_clock_offset_khz?,
             None => {
                 let read = target.backend.read_controls(target.id);
                 i32::try_from(current_of(&read, ControlId::MemClockOffset).ok()?).ok()?

@@ -47,7 +47,7 @@ fn engine_over(dir: &Path, controls: &FakeControls, driver: &Arc<Mutex<String>>,
 }
 
 fn mem(khz: i32) -> TuningValues {
-    TuningValues { mem_clock_offset_khz: Some(khz), ..TuningValues::default() }
+    TuningValues { memory_clock_offset_khz: Some(khz), ..TuningValues::default() }
 }
 
 fn said(end: LoadEnd) -> LoadSaid {

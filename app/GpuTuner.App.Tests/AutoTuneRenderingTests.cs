@@ -41,6 +41,7 @@ public sealed partial class AutoTuneRenderingTests
         "a-idle", "b-ask", "c-ask-on-battery", "d-starting", "e-climbing", "f-proving", "g-recovering", "h-found", "i-found-in-doubt",
         "j-left", "k-nothing", "l-own-errors", "m-ended", "n-refused", "o-ask-quieter", "p-fitting", "q-found-quieter", "r-nothing-quieter",
         "s-ask-memory", "t-climbing-memory", "u-found-memory", "v-left-memory", "w-ask-memory-only",
+        "x-stopped", "y-stopped-memory",
     ];
 
     private static void Stage(TuningSession s, string state)
@@ -97,6 +98,12 @@ public sealed partial class AutoTuneRenderingTests
             case "v-left-memory":
                 s.Tuning.SearchWasCutShort(1200000, "memory");
                 break;
+            case "x-stopped":
+                s.Tuning.SearchWasCutShort(150000, stopped: true);
+                break;
+            case "y-stopped-memory":
+                s.Tuning.SearchWasCutShort(600000, "memory", stopped: true);
+                break;
             case "w-ask-memory-only":
                 s.Tuning.LimitControl(FakeTuning.VfKey, c => c["state"] = "unavailable");
                 break;
@@ -150,7 +157,7 @@ public sealed partial class AutoTuneRenderingTests
                 "b-ask" or "c-ask-on-battery" or "d-starting" or "o-ask-quieter" or "s-ask-memory" or "w-ask-memory-only" => (false, true, false, false, false, false, false),
                 "e-climbing" or "f-proving" or "g-recovering" or "p-fitting" or "t-climbing-memory" => (false, false, true, false, false, false, false),
                 "h-found" or "i-found-in-doubt" or "q-found-quieter" or "u-found-memory" => (false, false, false, true, false, false, false),
-                "j-left" or "v-left-memory" => (true, false, false, false, true, false, false),
+                "j-left" or "v-left-memory" or "x-stopped" or "y-stopped-memory" => (true, false, false, false, true, false, false),
                 "n-refused" => (false, true, false, false, false, false, true),
                 _ => (true, false, false, false, false, true, false),
             },
@@ -183,7 +190,7 @@ public sealed partial class AutoTuneRenderingTests
         await session.Settled();
         var page = session.Window.AutoTuneCard;
         await session.Ui.Until(() => page.HasLeft, "one was cut short");
-        await Press(session, "ContinueButton");
+        await Press(session, "TryLowerButton");
         Assert.Equal([(FakeTuning.Gpu, (SearchGoal?)null)], session.SearchesStarted);
         await Press(session, "DiscardButton");
         await session.Ui.Until(() => !page.HasLeft, "it is forgotten");

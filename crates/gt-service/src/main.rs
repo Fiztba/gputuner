@@ -72,7 +72,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 
 use crate::exit::ServiceExit;
-use crate::safe_mode::SafeMode;
+use crate::safe_mode::{Registration, SafeMode, WindowsRegistration};
 use crate::serve::{Service, WithoutPipe};
 use crate::stop::{Outcome, Stop};
 
@@ -111,7 +111,9 @@ fn note_dll_search(restricted: &windows::core::Result<()>) {
 /// Runs the real service on the calling thread until it stops, and says how
 /// the caller must finish. `on_ready` runs once the claim of the pipe name
 /// has come to something (see [`serve::serve_in`]); `without_pipe` says
-/// whether the run goes on when the name could not be claimed. A panic on
+/// whether the run goes on when the name could not be claimed, which is so
+/// for the installed service alone, and it alone looks after its
+/// registration for Safe Mode. A panic on
 /// this thread ends the run like any other failure; its message and
 /// location were logged by the panic hook.
 pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcome {
@@ -119,7 +121,12 @@ pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcom
     // Decided once, at the start of the run: in Safe Mode the service
     // removes the override and applies nothing (`safe_mode`).
     let safe_mode = gt_platform::is_safe_mode().then(SafeMode::real);
-    let service = || Service { without_pipe, ..Service::real(Arc::clone(&stop)) };
+    let installed = without_pipe == WithoutPipe::CarryOn;
+    let service = || Service {
+        without_pipe,
+        registration: installed.then(|| Box::new(WindowsRegistration) as Box<dyn Registration>),
+        ..Service::real(Arc::clone(&stop))
+    };
     frames::end_left_behind();
     let run = || serve::serve_in(service(), safe_mode, on_ready);
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {

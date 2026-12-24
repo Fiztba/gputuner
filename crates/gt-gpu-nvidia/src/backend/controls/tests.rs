@@ -392,7 +392,7 @@ fn a_memory_clock_offset_without_nvml_is_refused_before_anything_is_written() {
     let no_nvml = GpuError::LibraryUnavailable { library: "nvml.dll".into() };
     let none = TuningValues::default();
     for offset_khz in [150_000, -200_000, 0] {
-        let mem = TuningValues { mem_clock_offset_khz: Some(offset_khz), ..none };
+        let mem = TuningValues { memory_clock_offset_khz: Some(offset_khz), ..none };
         assert_eq!(b.write_control(b.id(), &mem), Err(no_nvml.clone()), "{offset_khz}");
         // Another GPU's id is refused before the values are looked at.
         let other = GpuId::new("someone-else");
@@ -401,7 +401,7 @@ fn a_memory_clock_offset_without_nvml_is_refused_before_anything_is_written() {
     // Named with a budget that has no lever, the budget's refusal comes
     // first, because it needs no call at all; named with the temperature
     // limit, the GPU that is not there is the answer, before either is set.
-    let mem = TuningValues { mem_clock_offset_khz: Some(150_000), ..none };
+    let mem = TuningValues { memory_clock_offset_khz: Some(150_000), ..none };
     let no_lever = GpuError::not_supported("this machine has no platform power controller");
     assert_eq!(b.write_control(b.id(), &budget(250_000).overlaid_with(&mem)), Err(no_lever));
     let no_nvapi = GpuError::LibraryUnavailable { library: "nvapi64.dll".into() };

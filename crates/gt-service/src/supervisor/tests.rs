@@ -24,14 +24,14 @@ fn discovery_is_repeated_after_5_15_and_60_seconds_and_then_every_5_minutes() {
 }
 
 fn quality(degraded: bool, gpus: usize, fallbacks: usize) -> Quality {
-    Quality { degraded, gpus, fallbacks, closed: false }
+    Quality { degraded, gpus, fallbacks, lacking: 0, closed: false }
 }
 
 #[test]
-fn a_complete_result_replaces_a_degraded_one_and_nothing_replaces_a_complete_one() {
+fn a_complete_result_replaces_a_degraded_one_and_only_more_replaces_a_complete_one() {
     let complete = quality(false, 2, 0);
     let degraded_results =
-        [quality(true, 0, 0), quality(true, 1, 1), quality(true, 2, 1), quality(true, 3, 0)];
+        [quality(true, 0, 0), quality(true, 1, 1), quality(true, 2, 1), quality(true, 3, 2)];
     for degraded in degraded_results {
         assert!(is_better(&degraded, &complete), "{degraded:?}");
         // Also when it found fewer GPUs: one was unplugged, and that is now
@@ -40,7 +40,26 @@ fn a_complete_result_replaces_a_degraded_one_and_nothing_replaces_a_complete_one
         assert!(!is_better(&complete, &degraded), "{degraded:?}");
     }
     assert!(!is_better(&complete, &complete), "an equal result never disconnects clients");
-    assert!(!is_better(&complete, &quality(false, 3, 0)), "discovery is not repeated when whole");
+    // A driver that came up since: one GPU more, and nothing lost, also
+    // while that GPU is not whole yet.
+    assert!(is_better(&complete, &quality(false, 3, 0)));
+    assert!(is_better(&complete, &quality(true, 3, 1)));
+    // Fewer GPUs do not replace it: one that is taken out closes the engine.
+    assert!(!is_better(&complete, &quality(false, 1, 0)));
+}
+
+#[test]
+fn a_gpu_that_loses_one_of_its_libraries_is_a_loss() {
+    let lacking = |gpus: usize, lacking: usize| Quality { lacking, ..quality(true, gpus, 0) };
+    let complete = quality(false, 1, 0);
+    // One GPU more, and all of them without a library: not taken.
+    assert!(!is_better(&complete, &lacking(2, 2)));
+    assert!(is_better(&complete, &lacking(2, 1)));
+    // The vendor's backend without a library is better than the generic one.
+    assert!(is_better(&quality(true, 1, 1), &lacking(1, 1)));
+    assert!(!is_better(&lacking(1, 1), &quality(true, 1, 1)));
+    assert!(is_better(&lacking(2, 2), &lacking(2, 1)));
+    assert!(!is_better(&lacking(2, 1), &lacking(2, 1)));
 }
 
 #[test]

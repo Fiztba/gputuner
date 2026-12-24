@@ -53,6 +53,8 @@ pub enum SearchFault {
     Reset,
     /// The machine went down.
     WentDown,
+    /// The user stopped the search there, and went on below it.
+    Stopped,
 }
 
 /// A value that did not hold. Here and in the other types of a search,
@@ -175,7 +177,8 @@ pub struct SearchResult {
     pub failed_before: Option<FailedBefore>,
 }
 
-/// A search the machine went down under, which can be gone on with.
+/// A search that was cut short, which can be gone on with below the value it
+/// was at: the machine went down under it, or the user stopped it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchLeft {
     /// The GPU.
@@ -184,6 +187,9 @@ pub struct SearchLeft {
     pub goal: SearchGoal,
     /// The value it happened at, in kHz.
     pub offset_khz: i32,
+    /// Whether the user stopped it; else the machine went down.
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 /// The search under way, one that was cut short, and how the last one ended.
@@ -191,8 +197,8 @@ pub struct SearchLeft {
 pub struct SearchState {
     /// The search under way; at most one on the machine.
     pub run: Option<SearchRun>,
-    /// One the machine went down under, until it is gone on with, discarded
-    /// or replaced by another.
+    /// One that was cut short, until it is gone on with, discarded or
+    /// replaced by another.
     pub left: Option<SearchLeft>,
     /// How the last one ended. One the user stopped is not kept.
     pub last: Option<SearchResult>,

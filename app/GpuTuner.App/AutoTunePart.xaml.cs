@@ -34,9 +34,9 @@ public partial class AutoTunePart : UserControl
         if (Card is { } card) await card.PutBackAsync();
     }
 
-    private async void OnContinue(object sender, RoutedEventArgs e)
+    private async void OnTryLower(object sender, RoutedEventArgs e)
     {
-        if (Card is { } card) await card.ContinueAsync();
+        if (Card is { } card) await card.TryLowerAsync();
     }
 
     private async void OnDiscard(object sender, RoutedEventArgs e)

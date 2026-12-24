@@ -91,6 +91,15 @@ impl Engine {
         })
     }
 
+    /// How many of the GPUs run on their vendor's backend without one of its
+    /// libraries: part of what the vendor offers is missing for them. A GPU
+    /// that fell back to the generic backend is not counted. As it stood
+    /// when the engine started; from memory.
+    pub fn gpus_lacking_a_library(&self) -> usize {
+        let lacks = |gpu: &&EngineGpu| gpu.fallback_reason.is_none() && !gpu.health.is_ready();
+        self.gpus.iter().filter(lacks).count()
+    }
+
     /// Why the baseline for `identity` is in memory and not in the file.
     fn why_in_memory(&self, live: &Live) -> String {
         if let Some(newest) = live.refresh_failures.last() {

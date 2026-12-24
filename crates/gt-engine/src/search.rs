@@ -26,7 +26,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gt_core::search::{
-    SearchGoal, SearchLeft, SearchOutcome, SearchResult, SearchRun, SearchStage, SearchState, SearchStep,
+    SearchFault, SearchGoal, SearchLeft, SearchOutcome, SearchResult, SearchRun, SearchStage, SearchState,
+    SearchStep,
 };
 use gt_core::validation::TestResult;
 use gt_core::{ControlId, GpuId};
@@ -43,7 +44,7 @@ mod steps;
 
 use file::{Record, SearchFile};
 pub(crate) use quiet::PowerRange;
-use rules::Next;
+use rules::{Course, Next};
 pub(crate) use rules::Tune;
 pub(crate) use steps::{Around, Asked};
 
@@ -128,6 +129,9 @@ struct Live {
     /// comparison of the best.
     proof: Option<TestResult>,
     compared: Option<TestResult>,
+    /// How it can be gone on with when the user stops it now: below the last
+    /// value it tried.
+    left: Option<Course>,
 }
 
 struct Mem {
@@ -222,10 +226,14 @@ impl Searches {
     fn state(&self, step_left_s: Option<u32>) -> SearchState {
         let mem = self.mem();
         let file = mem.file.as_ref().ok();
-        let left = file.and_then(|file| file.left.as_ref()).map(|record| SearchLeft {
-            gpu: record.gpu.clone(),
-            goal: record.goal,
-            offset_khz: record.course.failures().last().map_or(0, |failure| failure.offset_khz),
+        let left = file.and_then(|file| file.left.as_ref()).map(|record| {
+            let at = record.course.failures().last();
+            SearchLeft {
+                gpu: record.gpu.clone(),
+                goal: record.goal,
+                offset_khz: at.map_or(0, |failure| failure.offset_khz),
+                stopped: at.is_some_and(|failure| failure.fault != SearchFault::WentDown),
+            }
         });
         SearchState {
             run: mem.run.as_ref().map(|live| live.seen(step_left_s)),

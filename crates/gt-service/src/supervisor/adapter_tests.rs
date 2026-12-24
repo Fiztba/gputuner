@@ -318,6 +318,7 @@ fn a_closed_engine_is_worse_than_any_open_one() {
         degraded,
         gpus,
         fallbacks: 0,
+        lacking: 0,
         closed,
     };
     // Any open engine replaces a closed one, even one that found less.

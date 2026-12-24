@@ -96,7 +96,7 @@ fn left_alone(goal: SearchGoal, before: Option<&TuningValues>) -> TuningValues {
 
 /// Whether `beside` changes a clock.
 fn has_a_clock(beside: &TuningValues) -> bool {
-    beside.vf_curve.is_some() || beside.mem_clock_offset_khz.is_some_and(|khz| khz != 0)
+    beside.vf_curve.is_some() || beside.memory_clock_offset_khz.is_some_and(|khz| khz != 0)
 }
 
 impl Record {
@@ -231,6 +231,8 @@ impl Tuning {
         let beside = left_alone(asked.goal, before.as_ref());
         let own_limit_mw = self.own_power_limit(home, target, &beside);
         let started = unix_now();
+        // Stopped before it tries anything, it stays as it was.
+        let left = asked.resume.then(|| course.clone());
         let record = Record {
             gpu: target.id.clone(),
             goal: asked.goal,
@@ -273,6 +275,7 @@ impl Tuning {
                 ending: None,
                 proof: None,
                 compared: None,
+                left,
             });
             id
         };
@@ -456,6 +459,7 @@ impl Tuning {
                 live.was_reset(now);
                 if !tune.is_own() {
                     live.record.course.failed(0, SearchFault::Reset, &why);
+                    live.left = live.record.course.clone().cut_short();
                 } else if live.failed_before {
                     live.end_as(SearchOutcome::Ended, why);
                 } else {
@@ -473,7 +477,8 @@ impl Tuning {
             if live.test != Some(run.id) {
                 return None;
             }
-            let (_, tune) = live.record.course.stage();
+            let tried = live.record.course.clone();
+            let (_, tune) = tried.stage();
             let compared = result.comparison.as_ref();
             let mut line = compared.map(|found| compared_line(tune, found));
             if live.record.goal == SearchGoal::Memory && run.subject.kind == TestKind::Check {
@@ -492,6 +497,12 @@ impl Tuning {
             if let Some(fair) = live.took(run, end, result, fault).filter(|fair| compared != Some(fair)) {
                 let line = line.get_or_insert_default();
                 line.push_str(&format!("; against its own settings when hot {}", measured_words(&fair)));
+            }
+            if !tune.is_own() {
+                live.left = match fault {
+                    Some(_) => live.record.course.clone().cut_short(),
+                    None => tried.stopped(result.figures.lasted_s),
+                };
             }
             if live.stopping {
                 live.end_as(SearchOutcome::Stopped, "it was stopped");
@@ -534,7 +545,7 @@ impl Tuning {
         let (outcome, detail) = live.ending.unwrap_or_else(gone);
         // Nothing could be put back either.
         let result = result_without(&live.record, outcome, detail);
-        self.conclude_search(home, live.id, &live.record, result, live.touched)
+        self.conclude_search(home, live.id, &live.record, result, live.touched, None)
     }
 
     fn settle_search_locked<'a>(
@@ -631,7 +642,10 @@ impl Tuning {
             failures: live.record.course.failures().to_vec(),
             failed_before,
         };
-        self.conclude_search(home, live.id, &live.record, result, trouble)
+        // Only a stop by the user, with everything as it was before.
+        let kept = outcome == SearchOutcome::Stopped && !trouble && !live.taken_away;
+        let left = live.left.filter(|_| kept).map(|course| Record { course, ..live.record.clone() });
+        self.conclude_search(home, live.id, &live.record, result, trouble, left)
     }
 
     /// The lowest value at or below that of `tune` that had failed with this
@@ -677,8 +691,9 @@ impl Tuning {
         self.validation.note_failed(home, failed.collect());
     }
 
-    /// Records how the search `id` of `record` ended. One the user stopped is
-    /// not kept, unless there was `trouble`; what failed in it is.
+    /// Records how the search `id` of `record` ended, and how it can be gone
+    /// on with (`left`). The result of one the user stopped is not kept, unless
+    /// there was `trouble`; what failed in it is.
     fn conclude_search(
         &self,
         home: &Home<'_>,
@@ -686,14 +701,14 @@ impl Tuning {
         record: &Record,
         result: SearchResult,
         trouble: bool,
+        left: Option<Record>,
     ) -> Vec<String> {
         self.note_search_failures(home, record);
         let mut lines = vec![ended_line(&result)];
         let keep = result.outcome != SearchOutcome::Stopped || trouble;
         let last = keep.then(|| result.clone());
         let stored = self.store_search(home, |file| {
-            file.under_way = None;
-            file.last = last;
+            (file.under_way, file.left, file.last) = (None, left, last);
         });
         if let Err(error) = stored {
             lines.push(format!("search: its record could not be stored: {error}"));
@@ -791,7 +806,7 @@ impl Tuning {
         drop(mem);
         let why = "what was applied was put back".to_owned();
         let result = result_without(&live.record, SearchOutcome::Stopped, why);
-        self.log_search(self.conclude_search(home, live.id, &live.record, result, false));
+        self.log_search(self.conclude_search(home, live.id, &live.record, result, false, None));
     }
 
     /// Tells the search on `gpu` that its values were found gone, as `what`
@@ -847,7 +862,7 @@ impl Tuning {
         let _op = self.begin();
         let Some(live) = self.search.mem().run.take() else { return Vec::new() };
         let result = result_without(&live.record, SearchOutcome::Ended, format!("it ended {why}"));
-        self.conclude_search(home, live.id, &live.record, result, false)
+        self.conclude_search(home, live.id, &live.record, result, false, None)
     }
 
     /// What an engine finds of a search when it is taken into use: one under
@@ -875,7 +890,7 @@ impl Tuning {
         if session.is_some() && record.boot_session == session {
             let why = "the service ended while the search ran".to_owned();
             let result = result_without(&record, SearchOutcome::Ended, why);
-            return self.conclude_search(home, 0, &record, result, false);
+            return self.conclude_search(home, 0, &record, result, false, None);
         }
         let goes_on = record.course.went_down();
         if !goes_on {
@@ -884,7 +899,7 @@ impl Tuning {
                 _ => (SearchOutcome::Ended, "the machine went down".to_owned()),
             };
             let result = result_without(&record, outcome, detail);
-            return self.conclude_search(home, 0, &record, result, false);
+            return self.conclude_search(home, 0, &record, result, false, None);
         }
         self.note_search_failures(home, &record);
         let at = record.course.failures().last().map_or(0, |failure| failure.offset_khz);
@@ -1091,15 +1106,15 @@ fn result_without(record: &Record, outcome: SearchOutcome, detail: String) -> Se
 fn asks_no_more(goal: SearchGoal, failed: &TuningValues, found: &TuningValues) -> Option<i32> {
     let offset = |values: &TuningValues| Some(values.vf_curve?.shape()?.offset_khz);
     if goal == SearchGoal::Memory {
-        let (failed_khz, found_khz) = (failed.mem_clock_offset_khz?, found.mem_clock_offset_khz?);
+        let (failed_khz, found_khz) = (failed.memory_clock_offset_khz?, found.memory_clock_offset_khz?);
         let lowered_or_none = failed.vf_curve.is_none() || offset(failed).is_some_and(|khz| khz <= 0);
         let no_higher = offset(failed).zip(offset(found)).is_some_and(|(one, other)| one <= other);
         let blames_the_memory = lowered_or_none || no_higher || failed.vf_curve == found.vf_curve;
         return (failed_khz > 0 && failed_khz <= found_khz && blames_the_memory).then_some(failed_khz);
     }
     let (failed_khz, found_khz) = (offset(failed)?, offset(found)?);
-    let memory = failed.mem_clock_offset_khz.filter(|&khz| khz != 0);
-    let blames_the_curve = memory.is_none() || memory == found.mem_clock_offset_khz;
+    let memory = failed.memory_clock_offset_khz.filter(|&khz| khz != 0);
+    let blames_the_curve = memory.is_none() || memory == found.memory_clock_offset_khz;
     (failed_khz > 0 && failed_khz <= found_khz && blames_the_curve).then_some(failed_khz)
 }
 
@@ -1193,7 +1208,7 @@ mod tests {
         assert_eq!(asks_no_more(&shaped(0, Some(900_000)), &found), None);
         assert_eq!(asks_no_more(&raised(-30_000), &found), None);
         // The memory may have been what failed.
-        let memory = TuningValues { mem_clock_offset_khz: Some(500_000), ..raised(30_000) };
+        let memory = TuningValues { memory_clock_offset_khz: Some(500_000), ..raised(30_000) };
         assert_eq!(asks_no_more(&memory, &found), None);
         assert_eq!(asks_no_more(&memory, &TuningValues { vf_curve: found.vf_curve, ..memory }), Some(30_000));
         // Another limit beside it is no excuse, on either side.

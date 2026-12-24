@@ -26,7 +26,7 @@ use crate::pipe_server::wire_tests::Client;
 use crate::safe_mode::{SAFE_MODE_MESSAGE, SAFE_MODE_START};
 use crate::testing::{
     engine_in, in_session, kept_and_marked, open_client, start_record, system_client, temp_dir,
-    test_pipe_name, test_trust, unique_gpu, wait_for, MONDAY, TUESDAY,
+    test_pipe_name, test_trust, unique_gpu, wait_for, Asked, HandRegistration, MONDAY, TUESDAY,
 };
 
 /// A GPU with a temperature limit and a driver key, both in memory.
@@ -72,6 +72,7 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
         let (dir, gpu, limit, ceiling) = (dir.clone(), gpu.clone(), limit.clone(), ceiling.clone());
         move || Ok(in_session(engine_in(&dir, vec![gpu_with(&gpu, &limit, &ceiling)]), Some(TUESDAY)))
     };
+    let asked = Asked::default();
     let service = Service {
         pipe_name: name.clone(),
         stop: Arc::clone(&stop),
@@ -83,6 +84,11 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
         adapters: crate::testing::HandWatcher::new(Vec::new()),
         frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
         without_pipe: WithoutPipe::CarryOn,
+        registration: Some(Box::new(HandRegistration {
+            registered: Ok(false),
+            register: Ok(()),
+            asked: asked.clone(),
+        })),
     };
     let safe = SafeMode {
         data_dir: Ok(dir.clone()),
@@ -136,6 +142,8 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
         journal::journal_file_name(&id)
     );
     assert_eq!(log::capture::containing(&closed).len(), 1, "{closed}");
+    // The registration is not looked at: Windows started the service by it.
+    assert!(asked.all().is_empty());
     let recovery = "tuning recovery: Windows is running in Safe Mode, so nothing is put back";
     assert!(!log::capture::containing(recovery).is_empty());
     assert!(!log::capture::containing("start-up apply: Windows is running in Safe Mode, so nothing is applied at start").is_empty());
@@ -149,4 +157,32 @@ fn in_safe_mode_the_override_is_removed_at_start_and_nothing_is_applied_or_writt
     let outcome = run.join().unwrap();
     assert!(!outcome.abandon);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_start_outside_safe_mode_puts_a_missing_registration_back() {
+    let (asked, name, stop) = (Asked::default(), test_pipe_name("safe-mode-again"), Stop::new());
+    let service = Service {
+        pipe_name: name.clone(),
+        stop: Arc::clone(&stop),
+        start_engine: Arc::new(|| Ok(crate::testing::engine_without_gpus())),
+        reload_settings: Box::new(|_| {}),
+        identify: system_client(),
+        limits: Limits::default(),
+        timing: fast(),
+        adapters: crate::testing::HandWatcher::new(Vec::new()),
+        frames: crate::frames::Frames::new(crate::testing::HandFrames::new()),
+        without_pipe: WithoutPipe::CarryOn,
+        registration: Some(Box::new(HandRegistration {
+            registered: Ok(false),
+            // An answer of this run's own, to find its line in the log.
+            register: Err(name.clone()),
+            asked: asked.clone(),
+        })),
+    };
+    let run = thread::spawn(move || serve_in(service, None, || {}));
+    wait_for("the registration", || !log::capture::containing(&format!("({name})")).is_empty());
+    assert_eq!(asked.all(), ["registered", "register"]);
+    stop.request();
+    assert_eq!(run.join().unwrap().exit_code(), 0, "it is no reason to stop");
 }

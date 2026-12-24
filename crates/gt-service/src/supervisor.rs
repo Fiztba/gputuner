@@ -81,6 +81,10 @@ const REFRESH_EVERY: Duration = Duration::from_secs(30);
 /// The waits before the first three repeats of a degraded discovery.
 const RETRY_DELAYS: [Duration; 3] =
     [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(60)];
+/// How many times discovery is repeated for a display adapter that is none
+/// of the GPUs found, after a result that is not degraded: an adapter this
+/// app cannot read is not looked for without end. An arrival begins anew.
+const UNKNOWN_REPEATS: u32 = RETRY_DELAYS.len() as u32;
 /// The wait before every later repeat.
 const RETRY_LATER: Duration = Duration::from_secs(300);
 /// How long to wait before discovery is repeated, when `repeats_done`
@@ -225,6 +229,9 @@ struct Notes {
     logged: Vec<String>,
     /// The last "nothing better was found" line, logged once per wording.
     unchanged: Option<String>,
+    /// The last line about display adapters that are none of the GPUs in
+    /// use, logged once per wording.
+    unknown: Option<String>,
     /// The lines about each GPU's power of the engine in use, read once
     /// when its discovery finished (see `power`).
     power: Vec<String>,
@@ -258,6 +265,23 @@ impl Notes {
             log::line(line);
         }
         self.logged = lines;
+    }
+
+    /// Logs that the display adapters `ids` are none of the GPUs in use, and
+    /// whether discovery is repeated for them, unless the last line said so.
+    fn log_unknown(&mut self, ids: &[String], look_again: bool) {
+        let line = (!ids.is_empty()).then(|| {
+            let there = format!("no GPU was found for the display adapter {}", ids.join(", "));
+            if look_again {
+                format!("discovery will be repeated: {there}, which is there with its driver")
+            } else {
+                format!("{there}; discovery runs again when a display adapter arrives")
+            }
+        });
+        if let Some(line) = line.as_deref().filter(|line| self.unknown.as_deref() != Some(line)) {
+            log::line(line);
+        }
+        self.unknown = line;
     }
 }
 
@@ -316,6 +340,9 @@ impl Supervisor {
             match self.discover(self.current(&notes), arrived.take()) {
                 Ok(Some(found)) => match self.adopt(found, &mut notes) {
                     Some((engine, closes)) => {
+                        if engine.degraded().is_none() {
+                            repeats = 0;
+                        }
                         self.adapters.watch_engine(&self.slot, &engine, &mut watch, closes);
                         // The reloads it answers, and the restarts it wants.
                         self.reloads_taken(&engine);
@@ -334,7 +361,8 @@ impl Supervisor {
             }
             woken = false;
             // While the result is degraded, or the engine in use is closed,
-            // try again later; otherwise only the baselines are looked
+            // try again later, and a few times for an adapter that is none
+            // of the GPUs found; otherwise only the baselines are looked
             // after from here on. An engine closed for an adapter that has
             // not come back since is replaced only when the watch says it is
             // back: a discovery that opened the vendor's libraries while the
@@ -343,7 +371,13 @@ impl Supervisor {
             let closed = current.is_some_and(|quality| quality.closed);
             let degraded = current.is_none_or(|quality| quality.degraded || closed);
             let timed = !closed || closes_at_wake == Some(self.adapters.closes());
-            let wait = (degraded && timed).then(|| (self.timing.retry)(repeats));
+            // Looked for now that the watch is in force: whatever comes up
+            // from here on is told.
+            let in_use = if degraded { None } else { self.slot.get() };
+            let unknown = in_use.map(|engine| self.adapters.unknown_to(&engine)).unwrap_or_default();
+            let look_again = !unknown.is_empty() && repeats < UNKNOWN_REPEATS;
+            notes.log_unknown(&unknown, look_again);
+            let wait = ((degraded && timed) || look_again).then(|| (self.timing.retry)(repeats));
             match self.idle(wait, &mut notes, closes_at_wake) {
                 Idle::Stop => return,
                 Idle::Due => repeats = repeats.saturating_add(1),
@@ -463,10 +497,10 @@ impl Supervisor {
             Some((engine, closes))
         } else {
             let line = format!(
-                "a repeated hardware discovery found nothing better ({}: {}); the engine in use \
+                "a repeated hardware discovery found nothing better ({}{}); the engine in use \
                  stays",
                 quality.summary(),
-                engine.degraded().unwrap_or_default()
+                engine.degraded().map(|why| format!(": {why}")).unwrap_or_default()
             );
             if notes.unchanged.as_deref() != Some(line.as_str()) {
                 log::line(&line);
@@ -512,12 +546,17 @@ impl Supervisor {
     /// notice that never came must not leave the engine closed for good.
     /// That asks Windows only, never a vendor library, and never while a
     /// discovery runs (none runs while this waits).
+    ///
+    /// A repeat that is due, and a discovery the watch asks for, wait while
+    /// a client's work would be cut off by it ([`Supervisor::in_the_way`]).
     fn idle(&self, wait: Option<Duration>, notes: &mut Notes, closes_at_wake: Option<u64>) -> Idle {
         let until = wait.map(|wait| Instant::now() + wait);
         let mut refresh_at = Instant::now() + self.timing.refresh_every;
         let mut look_at = None;
         // Whether the log has said that the repeat due waits.
         let mut said_waits = false;
+        // A wake-up that waits for the end of a client's work.
+        let mut held: Option<Woken> = None;
         loop {
             if self.stop.is_set() {
                 return Idle::Stop;
@@ -525,12 +564,13 @@ impl Supervisor {
             let now = Instant::now();
             let closed = self.slot.get().is_some_and(|engine| engine.is_closed());
             let waiting_for_return = closed && closes_at_wake != Some(self.adapters.closes());
-            if until.is_some_and(|until| now >= until) && !waiting_for_return {
+            let due = until.is_some_and(|until| now >= until) && !waiting_for_return;
+            if due && self.in_the_way().is_none() {
                 // A repeat asks every GPU's vendor libraries: it waits while
                 // a GPU of the engine in use is left alone ("The idle GPU").
                 let left_alone = self.slot.get().map(|engine| engine.gpus_left_alone());
                 match crate::idle::repeat_waits_line(&left_alone.unwrap_or_default()) {
-                    None => return Idle::Due,
+                    None => return held.map_or(Idle::Due, Idle::Woken),
                     Some(line) if !said_waits => {
                         log::line(&line);
                         said_waits = true;
@@ -551,7 +591,7 @@ impl Supervisor {
                 }
             }
             if self.open_anew(notes) {
-                return Idle::Woken(Woken { arrived: None });
+                return Idle::Woken(Woken { arrived: held.and_then(|held| held.arrived) });
             }
             // The one more restart a check on the watch decided: at once.
             self.restart_wanted_now();
@@ -560,9 +600,43 @@ impl Supervisor {
             for due in self.adapters.reloads_due(self.timing.reload_wait) {
                 self.not_back(&due);
             }
-            if let Some(woken) = self.adapters.take_wake(self.timing.poll) {
-                return Idle::Woken(woken);
+            let came = self.adapters.take_wake(self.timing.poll);
+            // One that was held back is let go of when the engine has been
+            // closed for an adapter since: the driver may be going, and the
+            // adapter's return brings the next discovery.
+            let closed = self.slot.get().is_some_and(|engine| engine.is_closed());
+            let before = held.take().filter(|_| !closed);
+            let first = before.is_none();
+            held = came.map(|woken| Woken {
+                arrived: woken.arrived.or(before.and_then(|before| before.arrived)),
+            });
+            held = held.or(before);
+            if let Some(woken) = held {
+                match self.in_the_way() {
+                    None => return Idle::Woken(woken),
+                    Some(what) if first => log::line(&format!(
+                        "hardware discovery waits until {what} has ended, because an engine that \
+                         is replaced disconnects the clients"
+                    )),
+                    Some(_) => {}
+                }
             }
+        }
+    }
+
+    /// What a client runs on the engine in use that a discovery would cut
+    /// off if it found more than before: a stability test, a search that
+    /// waits for no driver, or a calibration. Only on an engine that is
+    /// whole: one that is closed or degraded is replaced as soon as it can
+    /// be. From memory.
+    fn in_the_way(&self) -> Option<&'static str> {
+        let engine = self.slot.get().filter(|engine| engine.degraded().is_none())?;
+        if engine.search_needs_driver_as_it_is() {
+            Some("the search")
+        } else if engine.test_under_way() {
+            Some("the stability test")
+        } else {
+            engine.calibration_under_way().then_some("the calibration")
         }
     }
 
@@ -631,6 +705,8 @@ mod adopt_tests;
 mod adapter_settle_tests;
 #[cfg(test)]
 pub(crate) mod adapter_tests;
+#[cfg(test)]
+mod late_driver_tests;
 #[cfg(test)]
 mod open_anew_tests;
 #[cfg(test)]

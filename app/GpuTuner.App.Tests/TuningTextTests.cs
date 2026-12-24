@@ -35,7 +35,7 @@ public sealed class TuningTextTests
             JsonOptions.Wire)!;
 
     private static TuningValues Offset(long khz) =>
-        System.Text.Json.JsonSerializer.Deserialize<TuningValues>("{\"mem_clock_offset_khz\":" + khz + "}", JsonOptions.Wire)!;
+        System.Text.Json.JsonSerializer.Deserialize<TuningValues>("{\"memory_clock_offset_khz\":" + khz + "}", JsonOptions.Wire)!;
 
     /// <summary>A card that shows <paramref name="load"/> for the selected GPU, with no connection.</summary>
     private static TuningViewModel Card(TuningLoad load)

@@ -18,6 +18,9 @@ use crate::Command;
 /// A little after the example's end.
 const NOW: u64 = 1_762_802_640;
 
+/// The profile that holds the example's result.
+const FOUND: &str = "p-7b1d40c9e2f6a385";
+
 /// What the service does with one call for the next step.
 enum Next {
     Step(Value),
@@ -39,6 +42,11 @@ struct Script {
     connects: u32,
     /// A search that was cut short, as the service has it.
     left: Option<Value>,
+    /// The state of tuning, as the service answers it; it refuses to say
+    /// without one.
+    tuning: Option<Value>,
+    /// The state of the last result's profile, as it is stored.
+    profile_state: &'static str,
     calls: Vec<(Method, Value)>,
 }
 
@@ -101,6 +109,13 @@ impl Source for Service {
                 None => json!({ "state": result("next_search_step_done")["state"].clone() }),
             }),
             Method::CancelSearch | Method::DiscardSearch => Ok(result(method.name())),
+            Method::GetTuningState => match &script.tuning {
+                Some(state) => Ok(json!({ "state": state })),
+                None => refuse("internal"),
+            },
+            Method::ListProfiles => {
+                Ok(json!({ "profiles": [{ "id": FOUND, "state": script.profile_state }] }))
+            }
             other => panic!("{} was called", other.name()),
         }
     }
@@ -551,7 +566,7 @@ fn what_found_nothing_is_no_success_and_a_refusal_is_the_services_sentence() {
 #[test]
 fn it_shows_how_it_stands_and_what_it_does() {
     let state = |name: &str, at: &str| state_of(example(name).pointer(at).unwrap()).unwrap();
-    let shown = |state: &SearchState| text::show(state, NOW);
+    let shown = |state: &SearchState| text::show(state, Standing::Unknown, NOW);
     let running = shown(&state("get_search.response.json", "/result"));
     assert!(running.contains("trying +60 MHz\n  about 29 min left\n  highest that held: +30 MHz"), "{running}");
     assert!(running.contains("tune auto stop") && !running.contains("--yes"), "{running}");
@@ -560,6 +575,9 @@ fn it_shows_how_it_stands_and_what_it_does() {
     assert!(recovering.contains("+150 MHz failed: the GPU stopped answering after 41 s"), "{recovering}");
     let left = shown(&state("get_search_left.response.json", "/result"));
     assert!(left.contains("tried +120 MHz") && left.contains("tune auto continue --yes"), "{left}");
+    let stopped = shown(&state("get_search_stopped.response.json", "/result"));
+    assert!(stopped.starts_with("The auto-tuner was stopped at +600 MHz on GPU pci-"), "{stopped}");
+    assert!(stopped.contains("To go on below that: gputuner tune auto continue --yes\n"), "{stopped}");
     let last = shown(&state("next_search_step_done.response.json", "/result"));
     assert!(last.contains("2 min ago: core clock +90 MHz\n"), "{last}");
     let fresh = shown(&SearchState::default());
@@ -576,4 +594,30 @@ fn it_shows_how_it_stands_and_what_it_does() {
     assert_eq!(ask(Action::Discard, false), "Forgotten.\n");
     let printed: Value = serde_json::from_str(&ask(Action::Show, true)).unwrap();
     assert_eq!(printed["state"]["last"]["offset_khz"], 90_000);
+}
+
+#[test]
+fn what_to_do_with_a_result_goes_by_where_its_profile_stands_now() {
+    let shown = |tuning: Option<Value>, profile_state: &'static str| {
+        let service = Service::new(Vec::new());
+        (service.0.borrow_mut().tuning, service.0.borrow_mut().profile_state) = (tuning, profile_state);
+        let mut world = TestWorld::new(&service, Vec::new());
+        let auto = Auto { action: Action::Show, gpu: None };
+        run_in(&mut service.clone(), &auto, false, &mut world).unwrap()
+    };
+    let applied = |id: &str| Some(json!({ "status": "applied", "profile": id }));
+    let trial = shown(applied(FOUND), "on_trial");
+    assert!(trial.contains("  It is applied, on trial. To keep it: gputuner profile keep."), "{trial}");
+    let kept = shown(applied(FOUND), "kept");
+    assert!(kept.contains("  It is applied and kept. To put it back: gputuner tune revert\n"), "{kept}");
+    // Another profile is applied, and none.
+    for tuning in [applied("p-other"), Some(json!({ "status": "none", "applied": null }))] {
+        let text = shown(tuning, "kept");
+        assert!(text.contains("  It is not applied now.\n") && !text.contains("tune revert"), "{text}");
+    }
+    // Nothing is said when the service cannot say.
+    for tuning in [None, Some(json!({ "status": "unknown" }))] {
+        let text = shown(tuning, "kept");
+        assert!(text.contains("+90 MHz held") && !text.contains("  It is "), "{text}");
+    }
 }

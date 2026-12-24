@@ -403,11 +403,15 @@ fn check_search_examples(seen: &mut BTreeSet<String>) {
     use gt_core::search::{SearchFault, SearchGoal, SearchOutcome, SearchStage, SearchStep};
     use gt_ipc::methods as m;
 
-    let name = "get_search_left.response.json";
-    let response: Response = round_trip(name, &load(name));
-    let state = round_trip::<m::GetSearchResult>(name, &response.outcome.expect("a state")).state;
-    assert!(state.run.is_none() && state.left.is_some_and(|left| left.offset_khz > 0));
-    seen.insert(name.to_owned());
+    // The machine went down under the first; the user stopped the second.
+    let examples = [("get_search_left.response.json", false), ("get_search_stopped.response.json", true)];
+    for (name, stopped) in examples {
+        let response: Response = round_trip(name, &load(name));
+        let state = round_trip::<m::GetSearchResult>(name, &response.outcome.expect("a state")).state;
+        assert!(state.run.is_none());
+        assert!(state.left.is_some_and(|left| left.offset_khz > 0 && left.stopped == stopped));
+        seen.insert(name.to_owned());
+    }
 
     // One for less power: what it found, and what failed, with the limits.
     let name = "get_search_quieter.response.json";

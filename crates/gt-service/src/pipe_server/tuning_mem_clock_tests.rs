@@ -21,14 +21,14 @@ use crate::testing::administrator;
 const MEM: ControlId = ControlId::MemClockOffset;
 
 /// A server over what the development laptop reports, with a memory clock
-/// offset of -2000 to +6000 MHz at 0.
+/// offset of -1000 to +3000 MHz at 0.
 fn laptop(tag: &str) -> Rig {
     Rig::over(tag, FakeControls::laptop_with_mem_clock(), administrator(ADMIN_SID))
 }
 
 /// The params of an `apply` with the offset alone.
 fn offset(rig: &Rig, khz: i64) -> Value {
-    rig.apply(json!({ "mem_clock_offset_khz": khz }))
+    rig.apply(json!({ "memory_clock_offset_khz": khz }))
 }
 
 #[test]
@@ -43,15 +43,15 @@ fn a_tune_client_reads_applies_and_reverts_the_offset_and_the_log_says_mhz() {
         raw["controls"][3],
         json!({
             "id": "mem_clock_offset", "state": "unverified", "unit": "kilohertz",
-            "min": -2_000_000, "max": 6_000_000, "step": 1_000, "current": 0, "applied": null,
+            "min": -1_000_000, "max": 3_000_000, "step": 1_000, "current": 0, "applied": null,
             "reduce_only": false, "note": unverified, "ceiling": null
         })
     );
 
     let raw = client.call(m::Apply::NAME, offset(&rig, -200_000)).outcome.unwrap();
     assert_eq!(raw["state"]["status"], "applied");
-    assert_eq!(raw["state"]["applied"], json!({ "mem_clock_offset_khz": -200_000 }));
-    assert_eq!(raw["state"]["before"], json!({ "mem_clock_offset_khz": 0 }));
+    assert_eq!(raw["state"]["applied"], json!({ "memory_clock_offset_khz": -200_000 }));
+    assert_eq!(raw["state"]["before"], json!({ "memory_clock_offset_khz": 0 }));
     assert_eq!(raw["first_confirmed"], json!(["mem_clock_offset"]));
     assert_eq!(rig.controls.writes(), [(MEM, -200_000)]);
     let listed = client.ok::<m::GetControls>(rig.params()).controls;
@@ -60,7 +60,7 @@ fn a_tune_client_reads_applies_and_reverts_the_offset_and_the_log_says_mhz() {
 
     rig.controls.forget_writes();
     let reverted = client.call(m::Revert::NAME, rig.params()).outcome.unwrap();
-    assert_eq!(reverted["restored"], json!({ "mem_clock_offset_khz": 0 }));
+    assert_eq!(reverted["restored"], json!({ "memory_clock_offset_khz": 0 }));
     assert_eq!(rig.controls.writes(), [(MEM, 0)]);
     assert_eq!(client.ok::<m::GetTuningState>(rig.params()).state, TuningState::none(rig.id()));
     assert_eq!(
@@ -95,12 +95,12 @@ fn a_refused_offset_reaches_the_wire_with_its_code_and_writes_nothing() {
     );
     refused(
         &mut client,
-        offset(&rig, 6_001_000),
+        offset(&rig, 3_001_000),
         ErrorCode::OutOfRange,
-        "+6001 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock \
+        "+3001 MHz is outside the -1000 MHz to +3000 MHz this GPU allows for the memory clock \
          offset",
     );
-    for bad in [json!({ "mem_clock_offset_khz": "150000" }), json!({ "mem_clock_offset_khz": 3_000_000_000_i64 })] {
+    for bad in [json!({ "memory_clock_offset_khz": "150000" }), json!({ "memory_clock_offset_khz": 3_000_000_000_i64 })] {
         let error = client.refused(m::Apply::NAME, rig.apply(bad.clone()));
         assert_eq!(error.code, ErrorCode::InvalidParams, "{bad}");
     }
@@ -115,7 +115,7 @@ fn a_refused_offset_reaches_the_wire_with_its_code_and_writes_nothing() {
 fn a_profile_with_the_offset_is_stored_applied_and_refused_the_start_up_mark_untested() {
     let rig = laptop("mem-profile");
     let mut client = rig.server.connect();
-    let values = json!({ "mem_clock_offset_khz": 150_000 });
+    let values = json!({ "memory_clock_offset_khz": 150_000 });
     let draft = |apply_at_start: bool| json!({ "profile": {
         "name": "Fast", "gpu": rig.gpu, "values": values, "automatic": gt_core::Automatic::from(apply_at_start)
     } });

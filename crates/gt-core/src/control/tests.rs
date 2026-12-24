@@ -162,7 +162,7 @@ fn only_values_that_cannot_make_the_gpu_unstable_are_safe_for_start_up() {
     let none = TuningValues::default();
     let fans = Some(crate::fans::FanSetting::Target { temp_mc: 70_000, floor_percent: None });
     assert!(TuningValues { fans, ..none }.safe_for_start_up());
-    let clock = TuningValues { fans, mem_clock_offset_khz: Some(100_000), ..none };
+    let clock = TuningValues { fans, memory_clock_offset_khz: Some(100_000), ..none };
     assert!(!clock.safe_for_start_up(), "a clock beside them is not");
     assert!(TuningValues { gpu_temp_limit_mc: Some(80_000), ..none }.safe_for_start_up());
     // Whatever the value: the range is the engine's to check, not this rule's.
@@ -263,7 +263,7 @@ fn the_current_limits_are_controls_in_milliamperes_between_power_limit_and_budge
     // The memory clock offset is among them, and is not of the safe kind.
     assert!(!all.safe_for_start_up());
     let mut limits = all;
-    limits.mem_clock_offset_khz = None;
+    limits.memory_clock_offset_khz = None;
     assert!(limits.safe_for_start_up());
     // Newer values replace older ones control by control.
     let newer = none.with(ControlId::InputCurrentLimit, 11_500).unwrap();
@@ -344,7 +344,7 @@ fn the_memory_clock_offset_is_a_signed_control_in_khz_written_last() {
 
     let none = TuningValues::default();
     let up = none.with(id, 150_000).unwrap();
-    assert_eq!(up.mem_clock_offset_khz, Some(150_000));
+    assert_eq!(up.memory_clock_offset_khz, Some(150_000));
     assert_eq!(up.controls(), [id]);
     assert_eq!(up.value(id), Some(150_000));
     assert_eq!(up.only(id), up);
@@ -357,8 +357,14 @@ fn the_memory_clock_offset_is_a_signed_control_in_khz_written_last() {
     assert_eq!(none.with(id, i64::from(i32::MIN) - 1), None);
     // On the wire it carries its unit in its name, signed.
     let json = serde_json::to_string(&down).unwrap();
-    assert_eq!(json, r#"{"mem_clock_offset_khz":-200000}"#);
+    assert_eq!(json, r#"{"memory_clock_offset_khz":-200000}"#);
     assert_eq!(serde_json::from_str::<TuningValues>(&json).unwrap(), down);
+    // As earlier builds wrote it, in the vendor library's scale: half of it.
+    let read = |json: &str| serde_json::from_str::<TuningValues>(json);
+    assert_eq!(read(r#"{"mem_clock_offset_khz":-400000}"#).unwrap(), down);
+    assert_eq!(read(r#"{"mem_clock_offset_khz":1201000}"#).unwrap().value(id), Some(600_500));
+    let twice = read(r#"{"mem_clock_offset_khz":2000,"memory_clock_offset_khz":1000}"#).unwrap_err();
+    assert!(twice.to_string().contains("named twice"), "{twice}");
     // Written after the limits and the platform power budget.
     let mut values = up;
     values.gpu_temp_limit_mc = Some(80_000);
@@ -369,7 +375,7 @@ fn the_memory_clock_offset_is_a_signed_control_in_khz_written_last() {
     assert!(!values.safe_for_start_up() && !up.safe_for_start_up());
     // Newer values replace older ones control by control.
     let merged = values.overlaid_with(&down);
-    assert_eq!(merged.mem_clock_offset_khz, Some(-200_000));
+    assert_eq!(merged.memory_clock_offset_khz, Some(-200_000));
     assert_eq!(merged.gpu_temp_limit_mc, Some(80_000));
 }
 
@@ -381,16 +387,16 @@ fn an_offset_reads_in_signed_mhz_and_must_be_whole_mhz() {
     assert_eq!(unit.format(0), "0 MHz");
     assert_eq!(unit.format(150_500), "+150.5 MHz");
     assert_eq!(unit.format(-1), "-0.001 MHz");
-    assert_eq!(unit.format(6_000_000), "+6000 MHz");
+    assert_eq!(unit.format(3_000_000), "+3000 MHz");
     // A step carries no sign.
     assert_eq!(unit.format_step(MEM_CLOCK_OFFSET_STEP_KHZ), "1 MHz");
     assert_eq!(ControlUnit::Milliwatts.format_step(1_000), "1.0 W");
 
     let id = ControlId::MemClockOffset;
     let check = |value| {
-        validate_value(id, value, -2_000_000, 6_000_000, MEM_CLOCK_OFFSET_STEP_KHZ, &[])
+        validate_value(id, value, -1_000_000, 3_000_000, MEM_CLOCK_OFFSET_STEP_KHZ, &[])
     };
-    for good in [-2_000_000, -200_000, 0, 150_000, 6_000_000] {
+    for good in [-1_000_000, -200_000, 0, 150_000, 3_000_000] {
         assert_eq!(check(good), Ok(()), "{good}");
     }
     let off = check(150_500).unwrap_err();
@@ -399,10 +405,10 @@ fn an_offset_reads_in_signed_mhz_and_must_be_whole_mhz() {
         off.to_string(),
         "+150.5 MHz is not a whole multiple of 1 MHz, the step of the memory clock offset"
     );
-    let out = check(6_001_000).unwrap_err();
+    let out = check(3_001_000).unwrap_err();
     assert_eq!(
         out.to_string(),
-        "+6001 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock \
+        "+3001 MHz is outside the -1000 MHz to +3000 MHz this GPU allows for the memory clock \
          offset"
     );
 }

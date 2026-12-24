@@ -17,6 +17,8 @@ pub struct Quality {
     /// How many of them run on the generic backend because their vendor
     /// backend did not start.
     pub fallbacks: usize,
+    /// How many of the others lack one of their vendor's libraries.
+    pub lacking: usize,
     /// The engine has closed its hardware, because a display adapter was
     /// stopped ([`Engine::close_hardware`]): worse than any engine that is
     /// not closed.
@@ -25,8 +27,13 @@ pub struct Quality {
 
 impl Quality {
     /// The GPUs that did not have to fall back.
-    fn whole(&self) -> usize {
+    fn on_vendor(&self) -> usize {
         self.gpus.saturating_sub(self.fallbacks)
+    }
+
+    /// The GPUs that lack nothing of what their backend needs.
+    fn whole(&self) -> usize {
+        self.on_vendor().saturating_sub(self.lacking)
     }
 
     pub(super) fn summary(&self) -> String {
@@ -51,24 +58,24 @@ impl Quality {
 /// found, and a closed one replaces nothing: the engine of the discovery
 /// after a display adapter came back always replaces the one that was
 /// closed for it. Otherwise a result that is not degraded replaces a
-/// degraded one. Between two
-/// degraded results the new one wins only when it is better in one respect
-/// and worse in none: it found at least as many GPUs, at least as many of
-/// them without a fallback, and more of one or the other. Equal results
-/// never replace, so clients are not disconnected for nothing.
+/// degraded one, whatever it found: a GPU may have been taken out. In every
+/// other case the new one wins only when it is better in one respect and
+/// worse in none: how many GPUs it found, how many of them without a
+/// fallback, and how many of those with all their vendor's libraries. So a
+/// GPU whose driver came up after a discovery that was whole without it is
+/// taken in ("A graphics driver that comes up after the service"). Equal
+/// results never replace, so clients are not disconnected for nothing.
 pub fn is_better(current: &Quality, new: &Quality) -> bool {
     if current.closed || new.closed {
         return current.closed && !new.closed;
     }
-    if !new.degraded {
-        return current.degraded;
+    if current.degraded && !new.degraded {
+        return true;
     }
-    if !current.degraded {
-        return false;
-    }
-    new.gpus >= current.gpus
-        && new.whole() >= current.whole()
-        && (new.gpus > current.gpus || new.whole() > current.whole())
+    let respects = |quality: &Quality| [quality.gpus, quality.on_vendor(), quality.whole()];
+    let (before, after) = (respects(current), respects(new));
+    let pairs = || before.iter().zip(&after);
+    pairs().all(|(before, after)| after >= before) && pairs().any(|(before, after)| after > before)
 }
 
 /// Reads what `engine`'s discovery came to. It asks the backends (through
@@ -82,6 +89,7 @@ pub fn quality_of(engine: &Engine) -> Quality {
         degraded: engine.degraded().is_some(),
         gpus: engine.system().gpus.len(),
         fallbacks: report.gpus.iter().filter(|gpu| fell_back(gpu)).count(),
+        lacking: engine.gpus_lacking_a_library(),
         closed: engine.is_closed(),
     }
 }

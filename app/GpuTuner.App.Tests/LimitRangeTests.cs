@@ -132,7 +132,7 @@ public sealed class LimitRangeTests
             ["Power limit", "Core rail current limit", "Input current limit", "Memory rail current limit", "Platform power budget",
              "Memory clock"],
             LimitKinds.Rows.Select(kind => kind.Heading));
-        Assert.Equal("mem_clock_offset_khz", LimitKinds.MemClockOffset.Key);
+        Assert.Equal("memory_clock_offset_khz", LimitKinds.MemClockOffset.Key);
         Assert.Equal(LimitKinds.MemClockOffset, LimitKinds.Row(ControlId.MemClockOffset));
         // It rests at 0, and none of the raise applies to it; the limits have no such value.
         Assert.Equal(0, LimitKinds.MemClockOffset.Neutral);
@@ -166,11 +166,11 @@ public sealed class LimitRangeTests
         Assert.True(LimitValues.HasUnknown(read));
         // The memory clock offset is known: signed, and below zero too.
         var offset = System.Text.Json.JsonSerializer.Deserialize<TuningValues>(
-            "{\"platform_envelope_mw\":300000,\"mem_clock_offset_khz\":-200000}", JsonOptions.Wire)!;
+            "{\"platform_envelope_mw\":300000,\"memory_clock_offset_khz\":-200000}", JsonOptions.Wire)!;
         Assert.Equal([(LimitKinds.Envelope, 300000L), (LimitKinds.MemClockOffset, -200000L)], LimitValues.Known(offset));
         Assert.False(LimitValues.HasUnknown(offset));
         Assert.Equal(
-            "{\"mem_clock_offset_khz\":-200000}",
+            "{\"memory_clock_offset_khz\":-200000}",
             System.Text.Json.JsonSerializer.Serialize(LimitValues.Make([(LimitKinds.MemClockOffset, -200000)]), JsonOptions.Wire));
         Assert.True(LimitValues.IsEmpty(new TuningValues()));
         Assert.True(LimitValues.IsEmpty(null));

@@ -201,7 +201,7 @@ public sealed partial class AutoTuneViewModel : ObservableObject
 
     public bool CanPutBack => IsDone && _tuning.CanPutBack;
 
-    // ---- The bar: a search the machine went down under, or one that found nothing -------------
+    // ---- The bar: a search that was cut short, or one that found nothing ----------------------
 
     private SearchLeft? LeftOver =>
         !IsRunning && !IsAsked && !IsDone && IsOffered && !_tuning.HasTrial
@@ -210,12 +210,17 @@ public sealed partial class AutoTuneViewModel : ObservableObject
     /// <summary>It waits while something else is on trial: the page asks one thing at a time.</summary>
     public bool HasLeft => LeftOver is not null;
 
-    /// <summary>Continue is the page's primary button then, and Apply takes the standard look.</summary>
+    /// <summary>Try lower is the page's primary button then, and Apply takes the standard look.</summary>
     public bool ApplyIsPrimary => _tuning.ApplyIsPrimary && !HasLeft;
 
     public bool ApplyIsStandard => !ApplyIsPrimary;
 
-    public string LeftTitle => LeftOver is { } left ? $"The PC went down while trying {ValueOf(left.Goal, left.OffsetKhz)}" : string.Empty;
+    /// <summary>A stop was the user's own doing, and no news to them.</summary>
+    public StateKind LeftKind => LeftOver is { Stopped: true } ? StateKind.Information : StateKind.Attention;
+
+    public string LeftTitle => LeftOver is { } left
+        ? (left.Stopped ? "Stopped at " : "The PC went down while trying ") + ValueOf(left.Goal, left.OffsetKhz)
+        : string.Empty;
 
     /// <summary>What stands in the way of going on, else that nothing is applied.</summary>
     public string LeftMessage => Obstacle() ?? NothingApplied;

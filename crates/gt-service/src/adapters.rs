@@ -289,6 +289,21 @@ impl Adapters {
         ids.iter().all(|id| self.watcher.interface_present(id)).then_some(ids)
     }
 
+    /// The PCI display adapters that are there, with their driver's
+    /// interface, and are none of `engine`'s GPUs: a graphics driver that
+    /// came up after the discovery that found them, or an adapter this app
+    /// cannot read. None when the present adapters cannot be listed, or a
+    /// GPU of the engine matches no single one of them, because nothing can
+    /// be concluded then. Asks Windows only: no vendor library is called.
+    pub fn unknown_to(&self, engine: &Engine) -> Vec<String> {
+        let Ok(present) = self.watcher.present() else { return Vec::new() };
+        let Ok(known) = adapters_of(&engine.system().gpus, &present) else { return Vec::new() };
+        let is_known = |id: &str| known.iter().any(|known| known.eq_ignore_ascii_case(id));
+        let unknown = present.into_iter().filter(|a| a.pci.is_some() && !is_known(&a.instance_id));
+        let ids = unknown.map(|adapter| adapter.instance_id);
+        ids.filter(|id| self.watcher.interface_present(id)).collect()
+    }
+
     /// Whether `id` is an adapter of the watch in force; an event that
     /// names none is taken to be about one.
     fn is_watched(&self, id: Option<&str>) -> bool {

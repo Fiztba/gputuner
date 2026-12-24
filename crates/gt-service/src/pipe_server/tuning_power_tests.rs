@@ -139,7 +139,7 @@ fn any_client_reads_the_controls_as_the_wire_example_shows_them() {
     // whose factory maximum of 140 W a power ceiling of 150 W in force
     // raised (the driver reports 150 W), a core rail current limit of 120 A
     // whose writes an earlier run confirmed, no platform power controller,
-    // and a memory clock offset of -2000 to +6000 MHz at 0.
+    // and a memory clock offset of -1000 to +3000 MHz at 0.
     let no_controller = GpuError::not_supported("this machine has no platform power controller");
     let core_rail = FakeLimit::current_limit(CORE, 1, 120_000, 120_000, 120_000);
     let controls = FakeControls::new()

@@ -41,7 +41,7 @@ use crate::applied::{self, Stopping, Watch};
 use crate::exit::{self, ServiceExit};
 use crate::log;
 use crate::pipe_server::{self, ClaimError, Context, Identify, Limits, Listener, Sessions};
-use crate::safe_mode::{self, SafeMode};
+use crate::safe_mode::{self, Registration, SafeMode};
 use crate::slot::{self, EngineSlot};
 use crate::stop::{Outcome, Stop};
 use crate::supervisor::{StartEngine, Supervisor, Timing};
@@ -89,6 +89,10 @@ pub struct Service {
     pub frames: Arc<Frames>,
     /// What the run does when the pipe name cannot be claimed at start.
     pub without_pipe: WithoutPipe,
+    /// The service's registration for Safe Mode, looked after at a start
+    /// outside Safe Mode; `None` for a run that is not the installed
+    /// service's.
+    pub registration: Option<Box<dyn Registration>>,
 }
 
 impl Service {
@@ -126,6 +130,7 @@ impl Service {
             adapters: Arc::new(PlatformWatcher),
             frames: Frames::new(frames::Windows),
             without_pipe: WithoutPipe::CarryOn,
+            registration: None,
         }
     }
 }
@@ -457,6 +462,9 @@ pub fn serve(service: Service, on_ready: impl FnOnce()) -> Outcome {
 /// for the whole run, and right after `on_ready`, before the hardware is
 /// looked for and before any client is served, this app's override values
 /// are deleted, which **writes the registry**, with every step logged.
+/// Outside Safe Mode the service's registration for it is put back at the
+/// same point when it is missing, which **writes the registry** as well
+/// ([`safe_mode::keep_registered`]).
 ///
 /// The caller reports "stopped" with [`Outcome::exit_code`] and, when
 /// [`Outcome::abandon`] is set, ends the process at once.
@@ -472,6 +480,7 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
         adapters,
         frames,
         without_pipe,
+        registration,
     } = service;
     log_start();
     let adapters = Adapters::new(adapters, timing.adapter_close);
@@ -487,10 +496,13 @@ pub fn serve_in(service: Service, safe_mode: Option<SafeMode>, on_ready: impl Fn
     let claimed = pipe_server::claim(&pipe_name, &ctx);
     let on_ready = move || {
         on_ready();
-        if let Some(safe) = &safe_mode {
-            for line in safe_mode::remove_at_start(safe) {
-                log::line(&line);
-            }
+        let lines = match (&safe_mode, &registration) {
+            (Some(safe), _) => safe_mode::remove_at_start(safe),
+            (None, Some(ours)) => safe_mode::keep_registered(ours.as_ref()).into_iter().collect(),
+            (None, None) => Vec::new(),
+        };
+        for line in lines {
+            log::line(&line);
         }
     };
     let parts = Parts { pipe_name: &pipe_name, start_engine, adapters, timing, without_pipe };

@@ -22,7 +22,7 @@ const MEM: ControlId = ControlId::MemClockOffset;
 
 /// A set of values that names the memory clock offset alone, in kHz.
 fn mem(khz: i32) -> TuningValues {
-    TuningValues { mem_clock_offset_khz: Some(khz), ..TuningValues::default() }
+    TuningValues { memory_clock_offset_khz: Some(khz), ..TuningValues::default() }
 }
 
 /// The power limit, the platform power budget and the memory clock offset.
@@ -30,13 +30,13 @@ fn all_three(limit: u32, budget: u32, khz: i32) -> TuningValues {
     TuningValues {
         power_limit_mw: Some(limit),
         platform_envelope_mw: Some(budget),
-        mem_clock_offset_khz: Some(khz),
+        memory_clock_offset_khz: Some(khz),
         ..TuningValues::default()
     }
 }
 
 /// A rig over the development laptop's controls with a memory clock offset
-/// of -2000 to +6000 MHz at 0.
+/// of -1000 to +3000 MHz at 0.
 fn mem_rig(name: &str) -> PowerRig {
     power_rig_over(name, FakeControls::laptop_with_mem_clock())
 }
@@ -68,7 +68,7 @@ fn it_is_shown_last_in_signed_khz_with_the_library_range_and_starts_unverified()
     let info = rig.control(MEM);
     assert_eq!(info.state, CapabilityState::Unverified);
     assert_eq!(info.note.as_deref(), Some(UNVERIFIED_NOTE));
-    assert_eq!((info.min, info.max, info.step), (Some(-2_000_000), Some(6_000_000), Some(1_000)));
+    assert_eq!((info.min, info.max, info.step), (Some(-1_000_000), Some(3_000_000), Some(1_000)));
     assert_eq!((info.current, info.applied), (Some(0), None));
     assert!(!info.reduce_only && info.ceiling.is_none());
     rig.finish();
@@ -122,18 +122,18 @@ fn an_offset_off_the_mhz_grid_or_outside_the_range_is_refused_and_nothing_is_wri
         "+150.5 MHz is not a whole multiple of 1 MHz, the step of the memory clock offset",
     );
     refused(
-        mem(6_001_000),
-        "+6001 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock offset",
+        mem(3_001_000),
+        "+3001 MHz is outside the -1000 MHz to +3000 MHz this GPU allows for the memory clock offset",
     );
     refused(
-        mem(-2_001_000),
-        "-2001 MHz is outside the -2000 MHz to +6000 MHz this GPU allows for the memory clock offset",
+        mem(-1_001_000),
+        "-1001 MHz is outside the -1000 MHz to +3000 MHz this GPU allows for the memory clock offset",
     );
     assert!(rig.controls.writes().is_empty());
     assert_eq!(rig.state().status, TuningStatus::None);
     // The ends themselves, and 0, are accepted.
-    rig.apply(mem(6_000_000)).unwrap();
-    rig.apply(mem(-2_000_000)).unwrap();
+    rig.apply(mem(3_000_000)).unwrap();
+    rig.apply(mem(-1_000_000)).unwrap();
     rig.engine.revert(&id()).unwrap();
     rig.finish();
 }

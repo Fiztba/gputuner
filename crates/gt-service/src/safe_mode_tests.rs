@@ -9,7 +9,9 @@ use gt_core::{GpuId, OverrideRequest, OverrideStatus};
 use gt_engine::testing::{fake_map, fake_policies, CeilingRegistry, FakeCeiling};
 
 use super::*;
-use crate::testing::{ceiling_gpu, engine_in, in_session, temp_dir, test_trust, unique_gpu, MONDAY, TUESDAY};
+use crate::testing::{
+    ceiling_gpu, engine_in, in_session, temp_dir, test_trust, unique_gpu, Asked, HandRegistration, MONDAY, TUESDAY,
+};
 
 #[test]
 fn the_values_are_deleted_and_every_step_is_a_line_for_the_log() {
@@ -64,4 +66,31 @@ fn without_a_data_folder_nothing_is_deleted_and_the_log_says_why() {
             "Safe Mode: the data folder cannot be located (the program data folder is not known), so the override journals cannot be read and no override value was deleted".to_owned(),
         ]
     );
+}
+
+/// What [`keep_registered`] says and asks, over a registration that answers
+/// so.
+fn kept(registered: Result<bool, String>, register: Result<(), String>) -> (Option<String>, Vec<&'static str>) {
+    let asked = Asked::default();
+    let line = keep_registered(&HandRegistration { registered, register, asked: asked.clone() });
+    (line, asked.all())
+}
+
+#[test]
+fn a_registration_a_windows_setup_dropped_is_made_again_and_one_in_place_is_not_mentioned() {
+    assert_eq!(kept(Ok(true), Ok(())), (None, vec!["registered"]));
+    let (line, asked) = kept(Ok(false), Ok(()));
+    assert!(line.unwrap().ends_with("has been registered again"));
+    assert_eq!(asked, ["registered", "register"]);
+}
+
+#[test]
+fn a_registration_that_cannot_be_read_is_not_written_and_every_failure_is_told() {
+    let (line, asked) = kept(Err("access denied".into()), Ok(()));
+    assert!(line.unwrap().contains("could not be read (access denied), so nothing was written"));
+    assert_eq!(asked, ["registered"]);
+    let (line, _) = kept(Ok(false), Err("access denied".into()));
+    let line = line.unwrap();
+    assert!(line.contains("could not be registered again (access denied)"), "{line}");
+    assert!(line.contains("cannot remove its power-ceiling override in Safe Mode"), "{line}");
 }

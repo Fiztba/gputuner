@@ -370,7 +370,7 @@ public sealed class ProfileActionTests
             s.Tuning.AddProfile("Fast", 85000, "kept");
             s.Tuning.Profile("Fast", profile =>
             {
-                profile["values"]!["mem_clock_offset_khz"] = 250000;
+                profile["values"]!["memory_clock_offset_khz"] = 250000;
                 profile["can_apply_automatically"] = false;
             });
         });

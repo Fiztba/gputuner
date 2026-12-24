@@ -40,7 +40,7 @@ public sealed class TestsPageTests
     public async Task AServiceWithoutTestsHasNoPageAndNoNotes()
     {
         await using var session = await TuningSession.StartAsync(s =>
-            s.Tuning.AddProfile("Fast", new JsonObject { ["mem_clock_offset_khz"] = 800000 }, "kept"));
+            s.Tuning.AddProfile("Fast", new JsonObject { ["memory_clock_offset_khz"] = 800000 }, "kept"));
         await session.Settled();
         await session.Ui.RunAsync(() => Page(session).Reading);
         await session.Ui.Run(() =>
@@ -368,7 +368,7 @@ public sealed class TestsPageTests
         await using var session = await Start(s =>
         {
             s.Elevated = true;
-            s.Tuning.AddProfile("Fast", new JsonObject { ["mem_clock_offset_khz"] = 800000 }, "kept");
+            s.Tuning.AddProfile("Fast", new JsonObject { ["memory_clock_offset_khz"] = 800000 }, "kept");
             s.Tuning.AddProfile("Tested", Curve(), "kept", applyAtStart: true, canApplyAtStart: true);
             s.Tuning.Tested(FakeTuning.Pass(s.Now), profile: "Tested");
             s.Tuning.AddProfile("Quiet", new JsonObject { ["power_limit_mw"] = 110000 }, "kept", applyAtStart: true, canApplyAtStart: true);

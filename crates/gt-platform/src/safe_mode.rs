@@ -11,7 +11,8 @@
 //! service under each of those two keys, with its default value set to
 //! `Service`, and nothing else (`docs/ARCHITECTURE.md`, "What this app
 //! writes"). They are called by the command line's `service install` and
-//! `service uninstall` alone. Before any key is opened each refuses a service
+//! `service uninstall` alone, and the first also by the installed service at
+//! a start that finds the registration gone. Before any key is opened each refuses a service
 //! name that is not 1 to 256 ASCII letters, digits, `_`, `-` and `.`
 //! ([`check_service_name`], pure), so that the name is always one key and
 //! never a path. Registering creates the key with `RegCreateKeyExW` relative
@@ -179,7 +180,8 @@ fn registered_in(group: &str, service_name: &str) -> Result<bool, DeviceError> {
 
 /// Registers the service `service_name` to be started in Safe Mode, with and
 /// without networking. **Writes the registry.** Called by the command line's
-/// `service install` alone. Registered means: under both `SafeBoot\Minimal`
+/// `service install`, and by the installed service at a start that finds the
+/// registration gone, as a Windows setup leaves it. Registered means: under both `SafeBoot\Minimal`
 /// and `SafeBoot\Network` there is a key named after the service whose
 /// default value is the text `Service`. A name that [`check_service_name`]
 /// refuses is refused before any key is opened. Both or neither: when the

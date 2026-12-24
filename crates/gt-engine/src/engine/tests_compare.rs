@@ -406,7 +406,7 @@ fn nothing_is_applied_on_top_and_a_put_back_ends_it() {
     let rig = Rig::new("compare-meanwhile");
     rig.applied();
     let test = rig.up_to(1);
-    let more = TuningValues { mem_clock_offset_khz: Some(100_000), ..TuningValues::default() };
+    let more = TuningValues { memory_clock_offset_khz: Some(100_000), ..TuningValues::default() };
     let error = rig.engine.apply(&id(), &more, ApplyLevel::Tune).unwrap_err().to_string();
     assert!(error.contains("a comparison is under way"), "{error}");
     // Keeping the profile is possible in between.

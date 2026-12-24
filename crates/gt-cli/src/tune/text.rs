@@ -46,6 +46,15 @@ fn in_sentence(id: &str) -> String {
     known(id).map_or_else(|| format!("the control '{id}'"), |control| control.label().to_owned())
 }
 
+/// The control whose value a field of a set of values holds: its wire id, with
+/// the unit behind it. The memory clock offset's field has a name of its own.
+fn of_field(key: &str) -> Option<ControlId> {
+    match key {
+        "memory_clock_offset_khz" => Some(ControlId::MemClockOffset),
+        _ => known(without_unit(key)),
+    }
+}
+
 /// The suffix a field of a set of values carries for a unit: the
 /// `_mw` of `power_limit_mw`.
 const fn suffix(unit: ControlUnit) -> &'static str {
@@ -90,8 +99,9 @@ pub(crate) fn values(set: &Value) -> String {
 /// points with a voltage limit are said as `changed at N points`.
 pub(crate) fn values_with(set: &Value, curve: Option<&VfCurve>) -> String {
     let one = |(key, value): (&String, &Value)| {
-        let name = without_unit(key);
-        let unit = known(name).map(ControlId::unit).filter(|unit| key.ends_with(suffix(*unit)));
+        let control = of_field(key);
+        let name = control.map_or(without_unit(key), |control| control.as_str());
+        let unit = control.map(ControlId::unit).filter(|unit| key.ends_with(suffix(*unit)));
         let shown = match (unit, value.as_i64()) {
             (Some(unit), Some(number)) => unit.format(number),
             // The fans hold a setting in words: `fixed 60 %`.
@@ -105,7 +115,7 @@ pub(crate) fn values_with(set: &Value, curve: Option<&VfCurve>) -> String {
     // The controls this build knows in the order they are written in, then
     // any other in the order of the reply.
     let order = |key: &String| {
-        let id = known(without_unit(key));
+        let id = of_field(key);
         id.and_then(|id| ControlId::ALL.iter().position(|each| *each == id))
             .unwrap_or(ControlId::ALL.len())
     };

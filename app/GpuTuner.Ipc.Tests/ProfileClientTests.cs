@@ -423,7 +423,7 @@ public sealed class ProfileClientTests
         var profile = Example("put_profile.response.json")["result"]!["profile"]!;
         profile["state"] = "validated";
         profile["validation"] = new JsonObject { ["score"] = 9120 };
-        profile["values"]!["mem_clock_offset_khz"] = 250000;
+        profile["values"]!["memory_clock_offset_khz"] = 250000;
         profile.AsObject().Remove("created_at_unix_s");
 
         var read = profile.Deserialize<Profile>(JsonOptions.Wire)!;
@@ -438,7 +438,7 @@ public sealed class ProfileClientTests
         var draft = new ProfileDraft(read.Id, read.Name, Gpu, read.Values, Automatic.Both);
         Assert.Equal(
             "{\"id\":\"p-51b0c3d9e8f7a602\",\"name\":\"Evening\",\"gpu\":\"pci-10de-2860-0100\"," +
-            "\"values\":{\"gpu_temp_limit_mc\":82000,\"mem_clock_offset_khz\":250000},\"automatic\":{\"mains\":true,\"battery\":true}}",
+            "\"values\":{\"gpu_temp_limit_mc\":82000,\"memory_clock_offset_khz\":250000},\"automatic\":{\"mains\":true,\"battery\":true}}",
             JsonSerializer.Serialize(draft, JsonOptions.Wire));
 
         // Whether a profile may be applied at start has no catch-all: it is true or false.

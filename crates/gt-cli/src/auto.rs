@@ -2,13 +2,14 @@
 //! 6: the auto-tuner").
 //!
 //! - `tune auto` says what the auto-tuner does and shows, from `get_search`,
-//!   a search under way, one that was cut short, and how the last one ended.
+//!   a search under way, one that was cut short, and how the last one ended,
+//!   with where its profile stands now ([`Standing`]).
 //! - `tune auto --yes` runs a search for a higher clock, `tune auto quieter
 //!   --yes` one for less power, and `tune auto memory --yes` one for a higher
 //!   memory clock: it begins it with `start_search`, asks for each step with `next_search_step`, and runs the load of each
 //!   as `test` does ([`run`]). The service decides, writes and judges.
-//! - `tune auto continue --yes` goes on with a search the machine went down
-//!   under.
+//! - `tune auto continue --yes` goes on with a search that was cut short, below
+//!   the value it was at: the machine went down under it, or it was stopped.
 //! - `tune auto stop` stops one, whoever runs it; `tune auto discard` forgets
 //!   one that was cut short, and the last result.
 //!
@@ -17,6 +18,7 @@
 //! event here ([`link`]).
 
 use gt_core::search::{SearchGoal, SearchOutcome, SearchResult, SearchState};
+use gt_core::ProfileState;
 use gt_ipc::Method;
 use serde_json::{json, Value};
 
@@ -28,6 +30,8 @@ use crate::usage;
 pub(crate) mod link;
 pub(crate) mod run;
 pub(crate) mod text;
+
+use text::Standing;
 
 /// `tune auto`, as the user types it.
 pub(crate) const AUTO: &str = "tune auto";
@@ -148,7 +152,8 @@ pub(crate) fn run_in(
             Ok(if json {
                 pretty(&json!({ "source": name, "state": reply["state"] }))
             } else {
-                text::show(&state, world.now_unix_s())
+                let standing = standing_of(source, &state);
+                text::show(&state, standing, world.now_unix_s())
             })
         }
         Action::Run(_) | Action::Continue => {
@@ -176,6 +181,32 @@ pub(crate) fn run_in(
             }
             .to_owned())
         }
+    }
+}
+
+/// Where the profile of the last result stands, as far as the service says:
+/// only what found something has one, and it is not shown while a search is
+/// under way.
+fn standing_of(source: &mut dyn Source, state: &SearchState) -> Standing {
+    let found = state.last.as_ref().filter(|_| state.run.is_none());
+    let Some((gpu, profile)) = found.and_then(|last| Some((&last.gpu, last.profile.as_ref()?))) else {
+        return Standing::Unknown;
+    };
+    let Ok(tuning) = source.call(Method::GetTuningState, json!({ "gpu": gpu })) else {
+        return Standing::Unknown;
+    };
+    if !tuning["state"].is_object() || tuning["state"]["status"] == "unknown" {
+        return Standing::Unknown;
+    }
+    if tuning["state"]["profile"] != json!(profile) {
+        return Standing::NotApplied;
+    }
+    let Ok(listed) = source.call(Method::ListProfiles, json!({})) else { return Standing::Unknown };
+    let profiles = crate::commands::list(&listed["profiles"]);
+    match profiles.iter().find(|known| known["id"] == json!(profile)).map(|known| &known["state"]) {
+        Some(state) if *state == json!(ProfileState::OnTrial) => Standing::OnTrial,
+        Some(state) if *state == json!(ProfileState::Kept) => Standing::Kept,
+        _ => Standing::Unknown,
     }
 }
 
