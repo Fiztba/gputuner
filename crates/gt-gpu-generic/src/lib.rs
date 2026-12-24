@@ -4,11 +4,13 @@
 //! telemetry through the Windows performance counters.
 
 pub mod backend;
+pub mod device;
 pub mod dxgi;
 pub mod kmt;
 pub mod pdh;
 
 pub use backend::GenericBackend;
+pub use device::device_of;
 
 pub use dxgi::{enumerate_adapters, enumerate_adapters_with_outputs, AdapterInfo, Luid};
 pub use pdh::{EngineUse, GpuCounters, GpuUsage};

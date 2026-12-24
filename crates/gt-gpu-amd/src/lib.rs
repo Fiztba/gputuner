@@ -1,6 +1,11 @@
-//! AMD backend. Follows milestone 1 core, on top of the generic backend;
-//! the hardware family is unverified.
+//! AMD GPU backend: the generic backend with what AMD's ADLX library adds to
+//! it ("AMD GPUs" in `docs/ARCHITECTURE.md`).
 //!
-//! Stub for now. It will implement [`gt_core::GpuBackend`].
+//! Read-only: none of the library's functions that change anything is
+//! called. Not tried on hardware.
 
-pub use gt_core as core;
+pub mod adlx;
+pub mod backend;
+pub mod readings;
+
+pub use backend::{open_all, AmdBackend};

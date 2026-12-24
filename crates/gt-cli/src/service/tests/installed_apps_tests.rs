@@ -12,8 +12,12 @@ use super::super::install::install;
 use super::super::status::status;
 use super::super::status_json::to_json;
 use super::super::status_text::to_text;
+use super::super::texts::TEXTS;
 use super::super::uninstall::uninstall;
-use super::{failure, Machine, FAKE_ENTRY_KEY, NEW_CLI_BYTES, NEW_REMOVE_BYTES, NEW_SERVICE_BYTES};
+use super::{
+    failure, Machine, FAKE_ENTRY_KEY, NEW_CLI_BYTES, NEW_LOAD_BYTES, NEW_OVERLAY_BYTES, NEW_REMOVE_BYTES,
+    NEW_SERVICE_BYTES,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -52,7 +56,9 @@ fn install_writes_every_value_after_the_shortcut_and_keeps_none_that_was_there()
     let machine = Machine::new("appsnowindow");
     let report = install(&machine.env()).unwrap();
     let remove = machine.program_dir.join(REMOVE_EXE_NAME);
-    let bytes = NEW_SERVICE_BYTES.len() + NEW_CLI_BYTES.len() + NEW_REMOVE_BYTES.len();
+    let bytes = NEW_SERVICE_BYTES.len() + NEW_CLI_BYTES.len() + NEW_REMOVE_BYTES.len()
+        + NEW_LOAD_BYTES.len() + NEW_OVERLAY_BYTES.len()
+        + TEXTS.iter().map(|(_, text)| text.len()).sum::<usize>();
     let size = u32::try_from(bytes.div_ceil(1024)).unwrap();
     assert_eq!(values(&machine), Some(expected(&machine, &remove.display().to_string(), size)));
     let line = format!(
@@ -71,7 +77,8 @@ fn install_writes_every_value_after_the_shortcut_and_keeps_none_that_was_there()
     // up to whole KiB. Values put there by hand, and a changed one, are
     // gone afterwards: every value is written and none kept.
     let machine = Machine::new("appswindow");
-    let window_bytes = vec![b'w'; 5000];
+    // So long that one byte is over a whole KiB.
+    let window_bytes = vec![b'w'; 5 * 1024 + 1 - bytes % 1024];
     std::fs::write(machine.source_dir.join(WINDOW_EXE_NAME), &window_bytes).unwrap();
     *machine.installed_apps.values.borrow_mut() = Some(vec![
         ("DisplayName".to_owned(), text("Something else")),
@@ -81,8 +88,7 @@ fn install_writes_every_value_after_the_shortcut_and_keeps_none_that_was_there()
     install(&machine.env()).unwrap();
     let window = machine.program_dir.join(WINDOW_EXE_NAME);
     let size = u32::try_from((bytes + window_bytes.len()).div_ceil(1024)).unwrap();
-    // Some 5,075 bytes: 4.96 KiB, written as 5 (rounded up, not down).
-    assert_eq!(size, 5);
+    assert_eq!(size as usize, bytes / 1024 + 6);
     assert_eq!(values(&machine), Some(expected(&machine, &window.display().to_string(), size)));
 }
 

@@ -6,8 +6,8 @@ This is the build contract. Code and this file must agree; change both together.
 
 A Windows GPU tuning app, laptop-first, for public release. NVIDIA is first-class.
 AMD and Intel GPUs get every feature that is viable on them; the rest is shown as
-unavailable, never hidden failures. Open source, with a no-warranty notice; the
-packaged installer is sold.
+unavailable, never hidden failures. Open source under the GNU GPL, version 3 or later;
+the packaged installer is sold.
 
 **Open source, and the installer sold (owner, 2026-12-06).** Until this date this
 paragraph said "Closed source for now". The owner: "I intentionally made the repo open,
@@ -25,17 +25,25 @@ source projects work." And: "Don't send the installer to github as a release."
   build service.
 - A test build goes from the owner to a tester directly.
 
+**The licence is the GNU GPL, version 3 or later (owner, 2026-12-24)**, chosen over a "source
+available" licence that would have kept others from giving away installers of their own.
+
+- `LICENSE` is the Free Software Foundation's text, unchanged. `README.md` has the copyright and
+  no-warranty notice, the root `Cargo.toml` the licence's name for every crate.
+- Version 3 and not 2: dependencies may be under Apache-2.0, which fits version 3 alone. (Read
+  2026-12-24: every crate in the build offers MIT, so none of them forces it.)
+- Others may build, change, give away and sell the app, with the source and under the same
+  licence. Selling the packaged installer stays open to the owner and to them.
+- Code that others contribute comes under the same licence. The installer can be sold with it;
+  a change to a licence other than the GPL would then need each contributor's agreement.
+- The GPU vendors' libraries come with their drivers, are loaded at run time and are not passed on.
+- What is passed on under other licences is said in the installed files: see "The licence and the
+  notices in the installer".
+- What this project takes in does not change: the licences allowed for dependencies and the rule
+  that nothing is copied from other tuning tools stand, whatever the licence of those.
+
 *Open, the owner's to decide.*
 
-- *The licence.* The repository has none (read 2026-12-06), which gives a reader no
-  right to build, change or pass on the code. Which licence decides whether others may
-  give away installers of their own: a permissive or copyleft licence allows it; a
-  licence that allows building for one's own use and forbids passing on built programs
-  does not, and is then "source available" rather than open source as the term is
-  usually defined.
-- *Notices.* The installer carries .NET, WPF and the Rust crates in built form. Their
-  licences (MIT, Apache-2.0, BSD, Zlib) allow selling and ask that their notices go
-  with what is passed on. No notices file is made or installed yet.
 - *Signing* weighs more for a file people pay for: unsigned, Windows names no
   publisher and warns about the download.
 - *Where it is sold*, and how a buyer gets updates.
@@ -100,8 +108,8 @@ crates/
                            always-on service does not carry it.
   gt-gpu-generic/          Any-vendor GPU backend built on Windows itself (DXGI, D3DKMT, PDH).
   gt-gpu-nvidia/           NVIDIA backend (NVML and NVAPI, loaded at runtime).
-  gt-gpu-intel/            Intel backend (after milestone 1 core).
-  gt-gpu-amd/              AMD backend (after milestone 1 core; unverified hardware).
+  gt-gpu-intel/            Intel backend (readings, through Intel's control library; on top of the generic one).
+  gt-gpu-amd/              AMD backend (readings, through AMD's ADLX library; on top of the generic one; not tried on hardware).
   gt-engine/               Ties backends together: discovery, sampling, baseline, reports.
   gt-service/              gputuner-service.exe
   gt-cli/                  gputuner.exe
@@ -595,8 +603,8 @@ person has just started the setup and answered Windows' prompt.
 
 | When | Title | Lines | Buttons |
 |---|---|---|---|
-| Nothing installed | Install GPUTuner *version*? | "Adds the GPUTuner app and a service that starts with Windows." "It comes without warranty. Changing power limits is at your own risk." | Install, Cancel |
-| A service program is in the program folder | Update GPUTuner to *version*? | "GPUTuner is already installed. Your settings and profiles are kept." and the warranty line | Update, Cancel |
+| Nothing installed | Install GPUTuner *version*? | "Adds the GPUTuner app and a service that starts with Windows." "It comes without warranty. Changing power limits is at your own risk." "By continuing, you accept the license terms." (since 2026-12-24) | Install, Cancel |
+| A service program is in the program folder | Update GPUTuner to *version*? | "GPUTuner is already installed. Your settings and profiles are kept." and the warranty and license lines | Update, Cancel |
 | While it works | Installing GPUTuner | a moving bar | Close, greyed out: a task dialog cannot be without a button |
 | Done | GPUTuner is installed | "Open it from the Start menu." | Close; since the second slice, with a window: the line is "It is also in the Start menu." and the buttons are Open GPUTuner (the default), Close |
 | Failed | GPUTuner was not installed | "The details say what was changed and what was not." | Copy details, Close |
@@ -604,7 +612,7 @@ person has just started the setup and answered Windows' prompt.
 "More details" of the question: where the programs and the data go, that the service
 runs as SYSTEM and also starts in Safe Mode, the command that removes it all (since
 the second slice: that removal is under Windows' "Installed apps", and the command as
-the second way). Of the end: install's own output, word for word (since 2026-12-08
+the second way), and since 2026-12-24 what the license terms are. Of the end: install's own output, word for word (since 2026-12-08
 on a failure only; see "No log on a page that reports success").
 
 *What it cannot close.* The setup is started, with administrator rights, from a folder the
@@ -907,7 +915,8 @@ older version running, should auto close and reopen the app").* `open_windows.rs
 *A version on the files.* The setup and the remove program carry a version resource:
 the workspace's version, the product name GPUTuner, the company name Fiztba, and a
 description that Windows shows in its prompt ("GPUTuner Setup", "Remove GPUTuner").
-No copyright line until the licence is decided. The build script writes the resources
+Since the licence was decided (2026-12-24), the copyright line too; the window has the
+same one. The build script writes the resources
 itself as an object file (the version, the icon, the manifest), from Microsoft Learn's
 "PE Format" and resource reference, because the GNU toolchain brings no resource
 compiler the build may rely on; `embed-manifest` is then no longer needed. A test
@@ -1265,6 +1274,76 @@ lies beside the program (Microsoft Learn, "Universal CRT deployment").
 - The service's start still does not set an unreadable cap journal aside; only
   uninstall does.
 - The icon's dark square is close to a dark taskbar's colour; the dial carries it.
+
+### The licence and the notices in the installer (2026-12-24)
+
+*Built, the owner's "Yes, add them". Two files are put in the program folder, for anybody to read: `license.txt`,
+the GPL, and `third-party-notices.txt`, what the app comes with and under which terms.*
+
+**What is passed on, and under which terms** (read from the packages and from Microsoft's own pages):
+
+| Part | Terms |
+|---|---|
+| .NET and WPF | MIT, but for the next two rows |
+| The .NET runtime inside the window's program, `presentationnative_cor3.dll`, `vcruntime140_cor3.dll`, `wpfgfx_cor3.dll` | Microsoft .NET Library License |
+| `d3dcompiler_47_cor3.dll` | Windows SDK License; the file is on its list of what may be passed on |
+| Rust crates | MIT (each offers it); one also Unicode-3.0 |
+| Rust's standard library | MIT or Apache-2.0; parts under Unicode-3.0 and with LLVM's exception |
+| MinGW-w64 runtime, linked into every Rust program | several short permissive ones, whose notices have to go along |
+| GCC runtime, the same | GPL with the runtime library exception: any licence for what is built with it |
+
+Microsoft's two let a program pass the files on, in built form and unchanged, when it does more than they do, shows a
+copyright notice, and has its users agree to terms that protect them as much. They also forbid putting *their source*
+under a licence like the GPL; nothing here does. So the setup's question has one more line, "By continuing, you accept
+the license terms.", and "More details" says which they are and where they can be read. An install from the command line
+does not ask: whoever runs it built the app or was handed a build.
+
+**The notices are made, not written:** `assets/make_notices.py` puts `THIRD-PARTY-NOTICES.txt` together from the licence
+files of the crates, the notices of the Rust toolchain and those of the .NET package the window is published with. Three
+texts that no package brings are kept in `assets/notices`. Each different text is there once, under the names it is for.
+It lists more than is linked in (what a crate is built with, what the standard library is tested with): too much does no
+harm. It is run again when a dependency, the toolchain or .NET changes; a test fails when `Cargo.lock` has a crate that
+the notices do not name. An update of .NET is not noticed by a test.
+
+**The two files are part of `gputuner.exe`,** so that no build can come without them and the payload has no new file.
+Install writes them after the programs, with the same care (a new file, read back, moved into place) and the programs'
+access list; one that is already as it should be is left alone. Nothing needs them to run, so one that cannot be written
+is a warning and not a failure. The program folder's rules, the size under "Installed apps" and the removal know them.
+`stage` does not.
+
+Tests: 3,539 Rust tests, in the ordinary and in the optimised build.
+
+### Test builds and what the report tells (2026-12-24)
+
+A test build goes from the owner to a tester directly, as one folder: the setup file and
+one page, `assets/test-package/Read me first.html` (its `@VERSION@` is filled in when the
+folder is made). The page says what to try, what to leave alone and how to send the report.
+Nothing built is published. A test build gets a version of its own, in the workspace's
+`Cargo.toml` and the window's project file, which must agree; the first is 0.2.0. Two builds
+in other people's hands never share a version.
+
+The compatibility report is all that comes back, so it says more than what the hardware is.
+For each GPU it also has:
+
+- `controls`: what the clients are offered, with states, ranges and present values, as
+  `get_controls` gives them;
+- `last_incident`: the newest one. Its sentence names a profile by its id only, because the
+  name is the user's own text;
+- `samples`: at most 60 of the last half hour's, spread evenly, the newest always the last.
+  A report made after a game so shows the GPU under load. Samples taken while the GPU was
+  left alone hold no readings and are left out, but for the newest.
+
+And for the machine `system_sample`, the newest reading of mains, battery and processor.
+`format_version` stays 1: every new field may be missing, and is in an older report. On a
+closed engine no control is read; the rest comes from memory. `get_system`, asked at every
+connection, and the judging of a discovery use the engine's `overview`, the report without
+these parts, so they cost what they did before.
+
+What a tester is asked in the first round: AMD and Intel, the readings only; NVIDIA, a lower
+temperature limit, a lower power limit and, on a desktop card, the fans, which no real card
+has been under yet (the page says so). Raised limits, clocks, the auto-tuner and automatic
+profiles are left out of it. Checked: 3,542 Rust tests in both builds, 1,092 of the window
+and 382 of its pipe client.
 
 ## The service at run time
 
@@ -2950,7 +3029,8 @@ Milestone 1 methods, all read-only: `hello` (protocol and build versions),
 `get_system` (machine, CPU, power source as of the latest system sample, GPUs with
 capabilities), `get_baseline`,
 `get_telemetry` (latest sample per GPU), `get_history` (ring buffer),
-`subscribe`/`unsubscribe` (telemetry events), `get_report` (compatibility report as JSON).
+`subscribe`/`unsubscribe` (telemetry events), `get_report` (compatibility report as JSON; its
+parts: "Test builds and what the report tells").
 
 System-level additions (battery and adapter telemetry), also read-only toward hardware:
 
@@ -4005,6 +4085,139 @@ Delivers something safe to run on any machine:
 Not in milestone 1: any write to hardware; AMD and Intel vendor backends (they follow immediately after, on top
 of the generic backend); CPU power limits and CPU temperature limit control (milestone 4,
 needs a privileged kernel component, which is a separate decision).
+
+## Intel GPUs
+
+*Designed 2026-12-23. The first step reads and sets nothing: clock, voltage, temperatures, fans and power
+where Intel's driver gives them. Setting anything on Intel's cards is a step of its own and needs somebody
+who has one.*
+
+**The library.** Intel's graphics driver brings a control library (`ControlLib.dll` in the system directory).
+It is loaded by its full path, as NVML is, and nothing of it is bundled. Its licence allows its use on Intel's
+platforms and forbids taking it apart, so the header and the documentation Intel publishes are the only
+source, and the structures are written fresh from them. Five calls are looked up, and none of them sets
+anything: `ctlInit`, `ctlEnumerateDevices`, `ctlGetDeviceProperties`, `ctlPowerTelemetryGet`, `ctlClose`.
+
+**What was found by reading** (integrated graphics, not elevated):
+
+- The devices' handles answer "not initialised" to every call unless the library was first asked how many
+  there are, and then for the list.
+- One reading takes about 0.2 ms. The library gives the same reading again within 50 ms (Intel's documentation).
+- Started without Level Zero the library takes 1 MB of memory, with it 28 MB, and the readings are the same.
+  Intel's own samples start it with Level Zero for their cards. So it is started without, and anew with it
+  only where one of the adapters is a card of its own (not tried).
+- **The energy counter of integrated graphics is the processor package's**: with the processor loaded and the
+  graphics idle it gave the same draw as Windows' energy meter for the whole package. The app has that already
+  ("CPU package"), so for integrated graphics no GPU power is shown.
+- The five "limited by" flags do not say whether the driver fills them in. On integrated graphics none was
+  set while the clock was lowered for want of work, which one of them is for. So they are read for cards
+  only.
+- A second start in the same process gives the same handle, and a close then says that somebody else still
+  has it open. Started on one thread, read on a second, closed and freed on a third, and started again, the
+  library answers as before.
+
+**Who reads what.** The Intel backend (`gt-gpu-intel`) stands on the generic one, which it keeps inside: name,
+PCI ids, memory in use and total stay Windows', and so do the bus address and the driver's version, from Windows'
+record of the device. So who the GPU is, and the key of its baseline, do not depend on whether the library runs.
+From Intel's library come the clocks, the voltage, the temperatures, the fans, the limiter and the share of time any
+engine was busy; that share and the power are worked out from two readings of a counter, at most ten seconds apart.
+Where the library has no value, Windows' stands (use, core temperature). An item counts only when the library says
+it is supported, gives it in the unit the documentation names, and it can be true; anything else is absent, never
+zero. A card's power is the whole card's where the library has that, else the chip's.
+
+**The id stays the one the generic backend gives.** A GPU is the same GPU whether or not the library starts
+this time, and what is stored for it stays its own.
+
+**Matching.** The library gives each adapter's LUID, which is also what Windows lists it by. The device's record is
+found by its PCI ids, and with several GPUs of one model by the bus address Windows gives for that LUID.
+
+**When the library is not there or does not start,** the GPU is read through Windows as before, and each item that is
+missing says why. That is not a degraded discovery: a repeated discovery opens every vendor's libraries again, may
+wake a sleeping GPU, and would go on for ever on a machine whose Intel graphics are too old for the library. The
+backend tries again by itself, 5, 15 and 60 seconds after a failure, at a sampling pass, and then leaves it until
+the next discovery (an adapter that arrives brings one). A library that is not installed is not tried again. A
+library that answered and then fails ten passes in a row, as after a reset of the graphics driver, is closed and
+opened anew in the same way.
+
+**Closing.** When Windows is about to stop an adapter the library is closed under the lock every call takes, as
+NVIDIA's libraries are ("The adapter goes away and comes back"). What keeps a call that is asked for later from
+reaching a closed library is `gt_core::closing`, written for this backend and the next; the NVIDIA backend keeps its
+own.
+
+**What can be set on it: nothing yet.** The limits, the curve and the controls say so. A command that changes
+something goes to the machine's other GPU without asking which one is meant, as before.
+
+**Built 2026-12-23** and read on integrated graphics; everything about a card stands against fakes only. Tests:
+3,501 Rust tests, in the ordinary and in the optimised build.
+
+**Seen on hardware since:** the library answers a service (LocalSystem, session 0) as it answers a user's program:
+clock, voltage and use of an integrated GPU, with no errors. A discrete GPU beside it is still left to sleep.
+
+**Not known until it is tried:** a card, with its power, fans, memory and limiter; two Intel GPUs in one machine; an
+update of the Intel driver while the service runs.
+
+## AMD GPUs
+
+*Designed 2026-12-24. The first step reads and sets nothing, as with Intel's GPUs above, and the same rules hold where
+this section says nothing else. Nobody working on it has an AMD GPU, so all of it stands against fakes.*
+
+**The library.** AMD's graphics driver brings ADLX (`amdadlx64.dll` in the system directory). It is loaded by its full
+path and nothing of it is bundled. AMD publishes the header and the documentation under the MIT licence; the interfaces
+are written fresh from them. The repository AMD publishes them in also has bindings for other languages, one of them for
+Rust: those are wrappers and stay unopened. Three functions are looked up: `ADLXInitialize`, `ADLXQueryVersion` and
+`ADLXTerminate`. Everything else is called through tables of functions, by position.
+
+**A wrong position calls another function.** In the table that gives a GPU's LUID, the calls that switch the GPU on and
+off stand ten places before it. So the positions are not counted by hand: a C compiler gave them from AMD's header. A
+library made from that header, whose every other function reports that it was called, is read by the backend in a test
+that needs the header (`crates/gt-gpu-amd/tests/library`); the ordinary tests do the same with tables of their own.
+
+**A service gets answers only while somebody is signed in** (AMD's documentation). ADLX serves a service from version
+1.4 on. When the user signs out, every call answers `ADLX_ORPHAN_OBJECTS`; whatever came from the library has to be
+given back, the library ended, and started again once somebody is signed in. So:
+
+- In session 0 the library is not started before Windows lists a session that is active. While there is none, that is
+  looked for at each sampling pass, the GPU is read through Windows, and the missing items say why. It is no fault, and
+  no try is used up.
+- On that answer the library is ended in the same pass. The next pass starts it again if somebody else is signed in.
+
+**One reading** is `GetCurrentGPUMetrics`, once a pass. AMD recommends its history for continuous reading, which has the
+library read the GPU by a clock of its own; then a GPU that this app leaves alone, so that Windows can switch it off,
+would go on being read. An item counts only when the library says that it is supported, answers for it, and it can be
+true. When none of the supported items answers, that is a fault and not an empty reading.
+
+| Reading | From |
+|---|---|
+| Core and memory clock, core voltage, use | ADLX |
+| Core temperature (the edge of the chip), hotspot, memory temperature (1.3) | ADLX |
+| Power | ADLX: the whole board's where the library has that, else the chip's. A card's only |
+| Fan speed, and its percentage (1.5) | ADLX, as one fan |
+| Memory in use and total, name, PCI ids, bus address, driver version | Windows |
+| What holds the clock down | nothing: ADLX does not say |
+
+**No power for a processor's own graphics.** Intel's figure for those turned out to be the whole processor's, and AMD's
+documentation does not say what its figure covers there. It is left out, with that reason, until it has been compared on
+hardware with Windows' energy meter.
+
+**Matching** is by LUID, which ADLX gives from version 1.4 on, the version a service needs anyway. An older library, or
+one that does not list the GPU (AMD leaves out some old ones), leaves it to Windows' readings.
+
+**What the two backends share.** `gt_core::library` holds the vendor's library, or why there is none, and says when it
+is started again: 5, 15 and 60 seconds after a failure and then not before the next discovery; at every pass while it
+only waits for something, such as somebody to sign in; never when it is not installed. Ten failed passes in a row close
+it and begin that anew. Windows' record of the device is found by the PCI ids and, with several GPUs of one model, by
+the bus address that Windows gives for the LUID, so that this no longer depends on the vendor's library
+(`gt_gpu_generic::device_of`).
+
+**What can be set on it: nothing yet,** as with Intel's.
+
+**Built 2026-12-24**, against fakes and against the library made from AMD's header. Tests: 3,534 Rust tests, in the
+ordinary and in the optimised build.
+
+**Not known until it is tried:** all of it on an AMD GPU. First: whether the readings are right, whether the library
+answers the service and comes back after a sign-out, how long one reading takes, whose power a processor's own graphics
+report, whether the library being open keeps a laptop's second GPU from being switched off, and whether a wrong or old
+driver version answers as described.
 
 ## Milestone 2: core tuning with crash-safe apply
 

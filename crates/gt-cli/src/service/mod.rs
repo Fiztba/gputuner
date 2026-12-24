@@ -61,6 +61,7 @@ mod status_json;
 mod status_text;
 mod stop;
 mod text;
+mod texts;
 mod uninstall;
 mod verify;
 mod winfile;

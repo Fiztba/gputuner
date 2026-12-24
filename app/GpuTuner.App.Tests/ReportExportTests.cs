@@ -53,5 +53,8 @@ public sealed class ReportExportTests
         var json = await session.Ui.RunAsync(() => session.Window.GetReportJsonAsync()).WaitAsync(Patience);
 
         Assert.Contains("\"system_capabilities\"", json);
+        // What the service said is in the file, with nothing lost on the way.
+        foreach (var field in (string[])["controls", "last_incident", "samples", "system_sample"])
+            Assert.Contains($"\"{field}\"", json);
     }
 }

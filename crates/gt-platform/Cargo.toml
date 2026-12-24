@@ -35,7 +35,7 @@ windows = { workspace = true, features = [
     "Win32_System_EventLog",
     "Win32_System_Performance",
     "Win32_System_Pipes",
-    # ProcessIdToSessionId (process.rs).
+    # ProcessIdToSessionId, WTSEnumerateSessionsW (process.rs).
     "Win32_System_RemoteDesktop",
     # EVENT_TRACE_LOGFILEW holds a time zone.
     "Win32_System_Time",

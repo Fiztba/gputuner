@@ -29,7 +29,9 @@ use std::time::Duration;
 
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{FILETIME, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTS_SESSION_INFOW,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
     TerminateProcess, WaitForSingleObject, INFINITE, PROCESS_NAME_WIN32,
@@ -130,6 +132,30 @@ pub fn session_of(pid: u32) -> Option<u32> {
     Some(session)
 }
 
+/// Whether somebody is signed in to Windows and using it: there is an active
+/// session. The sign-in screen's own session is not one, and neither is that
+/// of services. True when Windows does not say, so that nothing waits for an
+/// answer that never comes.
+/// <https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsenumeratesessionsw>
+pub fn somebody_is_signed_in() -> bool {
+    let (mut list, mut count) = (std::ptr::null_mut::<WTS_SESSION_INFOW>(), 0u32);
+    // SAFETY: both pointers are to locals that outlive the call. On success
+    // `list` is an array of `count` entries, to be freed below.
+    let listed = unsafe { WTSEnumerateSessionsW(None, 0, 1, &mut list, &mut count) };
+    if listed.is_err() || list.is_null() {
+        return true;
+    }
+    // SAFETY: the call succeeded, so the array has `count` entries, and it is
+    // not used after it is freed.
+    let active = unsafe {
+        let sessions = std::slice::from_raw_parts(list, count as usize);
+        let active = sessions.iter().any(|session| session.State == WTSActive);
+        WTSFreeMemory(list.cast());
+        active
+    };
+    active
+}
+
 /// When process `pid` was created, as a `FILETIME` value: 100-nanosecond
 /// intervals since 1601-01-01 UTC. `None` when the process cannot be opened
 /// for a limited query, or Windows gives no time for it. Read-only: the
@@ -193,6 +219,14 @@ mod tests {
         let image = me.image_path().unwrap();
         let exe = std::env::current_exe().unwrap();
         assert!(crate::dirs::same_file(&image, &exe).unwrap(), "{image:?} vs {exe:?}");
+    }
+
+    #[test]
+    fn somebody_is_signed_in_while_a_person_runs_the_tests() {
+        // In session 0 the answer may be either.
+        if session_of(current_process_id()) != Some(0) {
+            assert!(somebody_is_signed_in());
+        }
     }
 
     #[test]

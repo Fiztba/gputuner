@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{BackendDescription, ItemError};
 use crate::baseline::{Baseline, ExternalModification};
+use crate::battery::SystemSample;
 use crate::capability::CapabilitySet;
+use crate::control::ControlInfo;
 use crate::identity::{CpuInfo, GpuIdentity, MachineInfo};
 use crate::limits::GpuLimits;
 use crate::power_policy::PowerReading;
+use crate::telemetry::TelemetrySample;
+use crate::tuning::TuningIncident;
 
 /// Version of the report JSON layout. Raised on any breaking change.
 pub const REPORT_FORMAT_VERSION: u32 = 1;
@@ -39,6 +43,18 @@ pub struct GpuReport {
     pub modifications: Vec<ExternalModification>,
     /// Pieces that could not be read while building this report.
     pub errors: Vec<ItemError>,
+    /// The controls as clients are offered them: their states, ranges and
+    /// present values. Empty in reports written before it existed.
+    #[serde(default)]
+    pub controls: Vec<ControlInfo>,
+    /// The newest incident of the GPU, if there was one. Its sentence names
+    /// a profile by its id only: the name is the user's own text.
+    #[serde(default)]
+    pub last_incident: Option<TuningIncident>,
+    /// Readings of the last half hour, thinned, oldest first; the newest
+    /// sample is always the last. Empty in reports written before it existed.
+    #[serde(default)]
+    pub samples: Vec<TelemetrySample>,
 }
 
 impl GpuReport {
@@ -53,6 +69,9 @@ impl GpuReport {
             baseline_trusted: None,
             modifications: Vec::new(),
             errors: Vec::new(),
+            controls: Vec::new(),
+            last_incident: None,
+            samples: Vec::new(),
         }
     }
 
@@ -102,6 +121,10 @@ pub struct CompatibilityReport {
     /// system-scoped ids only; empty in reports written before these existed.
     #[serde(default)]
     pub system_capabilities: CapabilitySet,
+    /// The newest reading of the machine as a whole (mains, battery and
+    /// processor), if one has been taken.
+    #[serde(default)]
+    pub system_sample: Option<SystemSample>,
 }
 
 impl CompatibilityReport {
@@ -121,6 +144,7 @@ impl CompatibilityReport {
             backends: Vec::new(),
             gpus: Vec::new(),
             system_capabilities: CapabilitySet::new(),
+            system_sample: None,
         }
     }
 
@@ -219,9 +243,15 @@ mod tests {
         assert_eq!(json["system_capabilities"][0]["id"], "battery_telemetry");
         assert_eq!(json["system_capabilities"][1]["state"], "unavailable");
         assert_eq!(serde_json::from_value::<CompatibilityReport>(json.clone()).unwrap(), report);
-        // A report written before the field existed still reads.
-        json.as_object_mut().unwrap().remove("system_capabilities");
+        // A report written before the fields existed still reads.
+        for field in ["system_capabilities", "system_sample"] {
+            json.as_object_mut().unwrap().remove(field).expect(field);
+        }
+        for field in ["controls", "last_incident", "samples"] {
+            json["gpus"][0].as_object_mut().unwrap().remove(field).expect(field);
+        }
         let old: CompatibilityReport = serde_json::from_value(json).unwrap();
-        assert!(old.system_capabilities.is_empty());
+        assert!(old.system_capabilities.is_empty() && old.system_sample.is_none());
+        assert_eq!(old.gpus, report.gpus);
     }
 }

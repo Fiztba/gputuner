@@ -15,6 +15,9 @@ pub const PRODUCT_NAME: &str = "GPUTuner";
 /// `gt_platform::PUBLISHER` (checked by the same test).
 pub const COMPANY_NAME: &str = "Fiztba";
 
+/// The copyright line in the version resources; the window carries the same.
+pub const COPYRIGHT: &str = "Copyright (C) 2026 Fiztba. GNU GPL, version 3 or later.";
+
 /// The language of every resource: U.S. English, as the version's
 /// translation says.
 pub const LANGUAGE: u32 = version::LANGUAGE as u32;
@@ -72,6 +75,7 @@ pub fn version_strings(program: &Program, cargo_version: &str) -> Vec<(&'static 
         ("FileDescription", program.description.to_string()),
         ("FileVersion", cargo_version.to_string()),
         ("InternalName", program.bin.to_string()),
+        ("LegalCopyright", COPYRIGHT.to_string()),
         ("OriginalFilename", program.original_filename.to_string()),
         ("ProductName", PRODUCT_NAME.to_string()),
         ("ProductVersion", cargo_version.to_string()),

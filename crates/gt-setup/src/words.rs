@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gt_platform::{CLI_EXE_NAME, START_MENU_SHORTCUT_NAME, WARNING_PREFIX};
+use gt_platform::{CLI_EXE_NAME, LICENSE_NAME, NOTICES_NAME, START_MENU_SHORTCUT_NAME, WARNING_PREFIX};
 
 use crate::warnings;
 
@@ -133,6 +133,10 @@ fn removal(mut page: Page) -> Page {
 pub const WARRANTY_LINE: &str =
     "It comes without warranty. Changing power limits is at your own risk.";
 
+/// The license line of the question. Microsoft's terms for the parts of .NET
+/// that the window carries ask that users agree to them.
+pub const LICENSE_LINE: &str = "By continuing, you accept the license terms.";
+
 /// The question when nothing is installed, or (`update`) when a service
 /// program is in the program folder. Install (or Update) is the default
 /// button: the person has just started the setup and answered Windows'
@@ -155,7 +159,7 @@ pub fn question(version: &str, update: bool, details: String) -> Page {
         kind: PageKind::Question,
         window_title: WINDOW_TITLE,
         title,
-        lines: vec![first.to_owned(), WARRANTY_LINE.to_owned()],
+        lines: vec![first.to_owned(), WARRANTY_LINE.to_owned(), LICENSE_LINE.to_owned()],
         buttons: vec![button(PROCEED, verb), button(CANCEL, "Cancel")],
         default_button: PROCEED,
         details: Some(details),
@@ -174,8 +178,8 @@ fn data_words(data_dir: Option<&Path>) -> String {
 
 /// What lies under "More details" of the question: where the programs and
 /// the data go, that the service runs as SYSTEM and also starts in Safe
-/// Mode, and how to remove it: under Windows' "Installed apps", or by the
-/// command line. Pure.
+/// Mode, how to remove it: under Windows' "Installed apps", or by the
+/// command line; and what the license terms are and where they lie. Pure.
 pub fn question_details(program_dir: &Path, data_dir: Option<&Path>) -> String {
     let cli = program_dir.join(CLI_EXE_NAME);
     format!(
@@ -183,7 +187,11 @@ pub fn question_details(program_dir: &Path, data_dir: Option<&Path>) -> String {
          starts with Windows, and also in Safe Mode, where it removes this app's power limit \
          changes.\n\nTo remove GPUTuner, find it under Installed apps in Windows' Settings and \
          choose Uninstall. The settings folder is kept.\nOr run in an administrator terminal:\n\
-         PowerShell: & \"{}\" service uninstall\nCommand Prompt: \"{}\" service uninstall",
+         PowerShell: & \"{}\" service uninstall\nCommand Prompt: \"{}\" service uninstall\n\n\
+         License terms: the GNU General Public License, version 3 or later (gnu.org/licenses), and \
+         Microsoft's for the .NET inside the app (dotnet.microsoft.com/dotnet_library_license.htm, \
+         learn.microsoft.com/legal/windows-sdk/license). They are put in the programs folder as \
+         {LICENSE_NAME} and {NOTICES_NAME}.",
         program_dir.display(),
         data_words(data_dir),
         cli.display(),

@@ -55,7 +55,7 @@ pub mod store;
 mod switching;
 
 pub(crate) use rules::DraftGpu;
-pub(crate) use start_up::StartUp;
+pub(crate) use start_up::{without_names, StartUp};
 pub(crate) use switching::{Switching, SUPPLY_SETTLES_MS};
 pub use ops::MARK_LOST_WITH_VALUES;
 pub use rules::NOT_TESTED_AT_START;

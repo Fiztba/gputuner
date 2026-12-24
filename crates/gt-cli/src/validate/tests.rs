@@ -196,7 +196,8 @@ fn a_test_that_passes_is_announced_reported_and_ended() {
     assert!(report.contains("temperature: 84 C at most, hotspot 97 C"), "{report}");
     let begun = example("start_test.response.json")["result"].clone();
     let started = &told(&fake, Method::StartTest)[0];
-    assert_eq!((&started["kind"], &started["load_version"]), (&json!("stability"), &json!("0.1.0")));
+    assert_eq!(started["kind"], "stability");
+    assert_eq!(started["load_version"], env!("CARGO_PKG_VERSION"));
     let reports = told(&fake, Method::ReportTest);
     assert_eq!(reports.len(), 3);
     assert_eq!(

@@ -445,13 +445,21 @@ fn the_reply_is_what_is_printed_and_a_later_write_is_not_called_the_first() {
 /// The example's `get_system` with a second GPU that can be tuned.
 pub(crate) fn two_to_tune() -> Value {
     let mut system = example("get_system.response.json")["result"].clone();
-    system["gpus"][1]["backend"] = json!("intel");
+    system["gpus"][1]["backend"] = json!("nvidia");
     system
 }
 
 #[test]
 fn a_change_goes_to_the_only_gpu_that_can_be_tuned() {
-    // The laptop's processor graphics, of which nothing can be set.
+    // The laptop's processor graphics, of which nothing can be set, whichever
+    // backend reads them.
+    let mut system = example("get_system.response.json")["result"].clone();
+    assert_eq!(system["gpus"][1]["backend"], "generic");
+    for backend in ["generic", "intel", "amd"] {
+        system["gpus"][1]["backend"] = json!(backend);
+        let settable: Vec<bool> = gpus_of(&system).iter().map(|gpu| gpu.settable).collect();
+        assert_eq!(settable, [true, false], "{backend}");
+    }
     let mut fake = Fake::service();
     text(&mut fake, limit(80), None);
     assert_eq!(fake.calls[1], (Method::Apply, example("apply.request.json")["params"].clone()));

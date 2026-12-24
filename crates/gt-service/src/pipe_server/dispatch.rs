@@ -233,9 +233,9 @@ impl Session {
             Method::GetSystem => {
                 parse::<m::GetSystem>(params)?;
                 let system = engine.system();
-                // Backend names and capabilities come from the report, which
-                // asks each backend with read-only queries.
-                let report = engine.report(env!("CARGO_PKG_VERSION"));
+                // Backend names and capabilities come from the overview,
+                // which asks each backend with read-only queries.
+                let report = engine.overview(env!("CARGO_PKG_VERSION"));
                 let gpus = report
                     .gpus
                     .into_iter()

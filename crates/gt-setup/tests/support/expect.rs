@@ -128,6 +128,7 @@ pub fn judge_version(what: &str, bytes: &[u8], expected: &Expected) {
         ("FileDescription", expected.description),
         ("FileVersion", version),
         ("InternalName", expected.bin),
+        ("LegalCopyright", "Copyright (C) 2026 Fiztba. GNU GPL, version 3 or later."),
         ("OriginalFilename", expected.original_filename),
         ("ProductName", "GPUTuner"),
         ("ProductVersion", version),

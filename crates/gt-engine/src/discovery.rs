@@ -1,9 +1,12 @@
 //! Finds the machine's GPUs and picks one backend for each.
 //!
 //! NVIDIA adapters get the NVIDIA backend; if that backend cannot start, the
-//! adapter falls back to the generic backend and the reason is kept. Every
-//! other vendor uses the generic backend. Each chosen backend is wrapped in
-//! [`Guarded`], so a panic inside a backend call comes back as an error.
+//! adapter falls back to the generic backend and the reason is kept. Intel's
+//! and AMD's get their own, which stand on the generic one and read through
+//! it alone where the vendor's library does not run: that is no fallback,
+//! and no reason to discover again. Every other vendor uses the generic
+//! backend. Each chosen backend is wrapped in [`Guarded`], so a panic inside
+//! a backend call comes back as an error.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -242,11 +245,16 @@ impl DiscoveredGpu {
 
 /// Item name of a problem with the generic backend as a whole.
 pub const GENERIC_BACKEND_ITEM: &str = "generic_backend";
+/// Item name of a problem with the Intel backend as a whole.
+pub const INTEL_BACKEND_ITEM: &str = "intel_backend";
+/// Item name of a problem with the AMD backend as a whole.
+pub const AMD_BACKEND_ITEM: &str = "amd_backend";
 /// Item name of a problem with the NVIDIA backend as a whole.
 pub const NVIDIA_BACKEND_ITEM: &str = "nvidia_backend";
 
-/// Chooses one backend per adapter. `generic` lists every adapter; `nvidia`
-/// lists the NVIDIA backend's adapters in the same relative order.
+/// Chooses one backend per adapter. `generic` lists every adapter, each with
+/// the backend that reads it without NVIDIA's libraries; `nvidia` lists the
+/// NVIDIA backend's adapters in the same relative order.
 ///
 /// A candidate that is dropped is never dropped silently: the reason goes
 /// into `errors`, so that a machine whose NVIDIA GPU did not come up reads
@@ -309,6 +317,65 @@ pub struct Discovery {
     pub errors: Vec<ItemError>,
 }
 
+/// Takes over the generic backends of one vendor's GPUs, all at once because
+/// they share one library, and gives a candidate for each, in their order.
+type Open = fn(Vec<GenericBackend>) -> Vec<Candidate>;
+
+/// A candidate for each of `backends`, with the identity it gives.
+fn probed<B: GpuBackend + 'static>(
+    backends: Vec<B>,
+    identity: fn(&B) -> Partial<GpuIdentity>,
+) -> Vec<Candidate> {
+    let probe = |backend: B| {
+        let identity = guard("identity", || identity(&backend));
+        Candidate::probe(Box::new(backend), identity)
+    };
+    backends.into_iter().map(probe).collect()
+}
+
+/// The vendors whose backend stands on the generic one.
+const ON_THE_GENERIC: [(GpuVendor, &str, Open); 2] = [
+    (GpuVendor::Intel, INTEL_BACKEND_ITEM, |generic| {
+        probed(gt_gpu_intel::open_all(generic), gt_gpu_intel::IntelBackend::identity)
+    }),
+    (GpuVendor::Amd, AMD_BACKEND_ITEM, |generic| {
+        probed(gt_gpu_amd::open_all(generic), gt_gpu_amd::AmdBackend::identity)
+    }),
+];
+
+/// The candidates of the adapters Windows lists, in its order, each with the
+/// backend of its vendor among `vendors`, or the generic one. A panic while
+/// a vendor's backends open is recorded, and its GPUs are then missing until
+/// the next discovery.
+fn with_vendors(
+    mut generic: Vec<GenericBackend>,
+    vendors: &[(GpuVendor, &str, Open)],
+    errors: &mut Vec<ItemError>,
+) -> Vec<Candidate> {
+    let vendor_of = |backend: &GenericBackend| backend.adapter().vendor();
+    let order: Vec<GpuVendor> = generic.iter().map(vendor_of).collect();
+    let mut opened = Vec::new();
+    for (vendor, item, open) in vendors {
+        let (theirs, others) = generic.into_iter().partition(|backend| vendor_of(backend) == *vendor);
+        generic = others;
+        let theirs = guard("vendor open", || open(theirs)).unwrap_or_else(|error| {
+            errors.push(ItemError::new(*item, error));
+            Vec::new()
+        });
+        opened.push((*vendor, theirs.into_iter()));
+    }
+    let mut others = generic.into_iter();
+    let candidate = |vendor: GpuVendor| {
+        if let Some((_, theirs)) = opened.iter_mut().find(|(one, _)| *one == vendor) {
+            return theirs.next();
+        }
+        let backend = others.next()?;
+        let identity = Ok(Partial::complete(backend.identity()));
+        Some(Candidate::probe(Box::new(backend), identity))
+    };
+    order.into_iter().filter_map(candidate).collect()
+}
+
 /// Reads machine facts and opens the backends. Read-only.
 pub fn discover() -> Discovery {
     let mut errors = Vec::new();
@@ -323,10 +390,7 @@ pub fn discover() -> Discovery {
             Vec::new()
         }
     };
-    let generic = generic.into_iter().map(|backend| {
-        let identity = backend.identity();
-        Candidate::probe(Box::new(backend), Ok(Partial::complete(identity)))
-    });
+    let generic = with_vendors(generic, &ON_THE_GENERIC, &mut errors);
     let nvidia = guard("nvidia open", NvidiaBackend::open_all).unwrap_or_else(|error| {
         errors.push(ItemError::new(NVIDIA_BACKEND_ITEM, error));
         Vec::new()
@@ -335,7 +399,7 @@ pub fn discover() -> Discovery {
         let identity = guard("identity", || backend.identity());
         Candidate::probe(Box::new(backend), identity)
     });
-    let gpus = assemble(generic.collect(), nvidia.collect(), &mut errors);
+    let gpus = assemble(generic, nvidia.collect(), &mut errors);
     let system = SystemInfo {
         machine: gt_platform::machine::machine_info(),
         cpu: gt_platform::machine::cpu_info(),
@@ -446,6 +510,69 @@ mod tests {
         assert_eq!(Guarded::new(Box::new(fake)).health(), degraded);
         let reason = Guarded::new(Box::new(Sick)).health();
         assert!(reason.degraded_reason().is_some_and(|r| r.contains("health exploded")), "{reason:?}");
+    }
+
+    /// Adapters no machine has, in this order, by vendor.
+    fn listed(vendors: &[u16]) -> Vec<GenericBackend> {
+        let adapter = |(index, vendor_id): (usize, &u16)| {
+            let info = gt_gpu_generic::AdapterInfo {
+                description: format!("adapter {index}"),
+                vendor_id: *vendor_id,
+                device_id: 0x1234,
+                subsystem_vendor_id: 0,
+                subsystem_device_id: 0,
+                revision: 0,
+                luid: gt_gpu_generic::Luid { high: 0x7FFF_FFFF, low: 0xFFFF_FF00 + index as u32 },
+                dedicated_video_memory_bytes: 0,
+            };
+            GenericBackend::new(index, info)
+        };
+        vendors.iter().enumerate().map(adapter).collect()
+    }
+
+    #[test]
+    fn each_vendors_adapters_get_its_backend_and_every_adapter_keeps_its_place() {
+        const AMD: u16 = 0x1002;
+        const OTHER: u16 = 0x1414;
+        let mut errors = Vec::new();
+        // No vendor's library lists any of these, so all of it is read
+        // through Windows; the backend is the vendor's all the same, and no
+        // fallback.
+        let found = with_vendors(listed(&[AMD, INTEL, OTHER, AMD, NV]), &ON_THE_GENERIC, &mut errors);
+        let gpus = assemble(found, Vec::new(), &mut errors);
+        let seen: Vec<(String, String)> = gpus
+            .iter()
+            .map(|gpu| (gpu.identity.name.clone().unwrap(), gpu.backend.describe().name))
+            .collect();
+        let expected = [
+            ("adapter 0", "amd"),
+            ("adapter 1", "intel"),
+            ("adapter 2", "generic"),
+            ("adapter 3", "amd"),
+            ("adapter 4", "generic"),
+        ];
+        assert_eq!(seen, expected.map(|(name, backend)| (name.to_owned(), backend.to_owned())));
+        // Only the NVIDIA adapter lacks its own backend.
+        assert_eq!(gpus.iter().filter(|gpu| gpu.fallback_reason.is_some()).count(), 1);
+        assert_eq!(gpus[0].identity.id, GpuId::new("generic:1002:1234:0"));
+        assert_eq!(gpus[1].identity.id, GpuId::new("generic:8086:1234:1"));
+        assert!(gpus[..4].iter().all(|gpu| gpu.backend.health().is_ready()));
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn a_panic_while_a_vendors_library_opens_leaves_the_other_gpus() {
+        const AMD: u16 = 0x1002;
+        let [intel, (amd, item, _)] = ON_THE_GENERIC;
+        let vendors = [intel, (amd, item, (|_| panic!("the library exploded")) as Open)];
+        let mut errors = Vec::new();
+        let found = with_vendors(listed(&[AMD, INTEL, NV]), &vendors, &mut errors);
+        let names: Vec<_> =
+            found.iter().map(|candidate| candidate.backend.describe().name).collect();
+        assert_eq!(names, ["intel", "generic"]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].item, AMD_BACKEND_ITEM);
+        assert!(errors[0].error.to_string().contains("the library exploded"));
     }
 
     #[test]

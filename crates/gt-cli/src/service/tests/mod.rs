@@ -24,6 +24,7 @@ mod reload_driver_tests;
 mod remove_program_tests;
 mod stage_tests;
 mod status_tests;
+mod texts_tests;
 mod library_tests;
 mod shortcut_tests;
 mod waits;
@@ -39,7 +40,9 @@ use gt_platform::pipe_peer::PipePeer;
 use gt_platform::secure_dir::{self, Kind, Trust};
 use gt_platform::token::{self, TokenFacts, LOCAL_SYSTEM_SID};
 use gt_platform::installed_apps::{RegData, UninstallEntry};
-use gt_platform::{CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME};
+use gt_platform::{
+    CLI_EXE_NAME, LICENSE_NAME, LOAD_EXE_NAME, NOTICES_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME,
+};
 use gt_svcctl::{Clock, State};
 
 use super::env::{
@@ -702,11 +705,13 @@ impl Machine {
         assert_eq!(Self::names_in(&self.program_dir), OLD_PROGRAMS_SORTED);
     }
 
-    /// The names in `dir`, sorted.
+    /// The names in `dir`, sorted, without the two texts that every install
+    /// writes (`texts_tests` looks at those).
     pub fn names_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| ![LICENSE_NAME, NOTICES_NAME].contains(&name.as_str()))
             .collect();
         names.sort();
         names

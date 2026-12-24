@@ -52,8 +52,8 @@ use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Kind, SecureDirError, Trust};
 use gt_platform::{
-    CLI_EXE_NAME, LOAD_EXE_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME, SERVICE_EXE_NAME, WINDOW_EXE_NAME,
-    WINDOW_LIBRARY_NAMES,
+    CLI_EXE_NAME, LICENSE_NAME, LOAD_EXE_NAME, NOTICES_NAME, OVERLAY_EXE_NAME, REMOVE_EXE_NAME,
+    SERVICE_EXE_NAME, WINDOW_EXE_NAME, WINDOW_LIBRARY_NAMES,
 };
 
 use super::env::Env;
@@ -95,11 +95,17 @@ pub fn build_programs(window: bool) -> Vec<&'static str> {
     ALL_PROGRAM_NAMES.into_iter().filter(|name| window || *name != WINDOW_EXE_NAME).collect()
 }
 
-/// Every file name the program folder may hold besides the lock and
-/// install's leftovers: the programs, the service first, then the window's
-/// libraries. Pure.
-pub fn installed_names() -> impl Iterator<Item = &'static str> {
+/// Every file name a build may hold: the programs, the service first, then
+/// the window's libraries. Pure.
+pub fn build_names() -> impl Iterator<Item = &'static str> {
     ALL_PROGRAM_NAMES.into_iter().chain(WINDOW_LIBRARY_NAMES)
+}
+
+/// Every file name the program folder may hold besides the lock and
+/// install's leftovers: a build's, then the two texts install writes
+/// itself (`texts`). Pure.
+pub fn installed_names() -> impl Iterator<Item = &'static str> {
+    build_names().chain([LICENSE_NAME, NOTICES_NAME])
 }
 
 /// Whether `name` is one of the window's libraries, without regard to
@@ -550,6 +556,22 @@ fn move_into_place(
         ));
     }
     Ok(Some(aside))
+}
+
+/// Puts the one file `name`, which no build holds, into the program folder
+/// with `bytes` in it: written as `<name>.new`, then moved into place.
+pub(super) fn put(
+    env: &Env<'_>,
+    program_dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let result = write_new(env, program_dir, name, bytes)
+        .and_then(|()| move_into_place(env, program_dir, name));
+    if result.is_err() {
+        let _ = std::fs::remove_file(program_dir.join(new_name(name)));
+    }
+    result.map(|_| ())
 }
 
 /// The one line that says a build holds no window, for `stage` and install:

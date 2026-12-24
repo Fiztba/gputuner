@@ -183,8 +183,8 @@ impl Source for Direct {
                 "build": "in-process",
             }),
             Method::GetSystem => {
-                // Capabilities live in the report; reuse it so both modes agree.
-                let report = json!(engine.report(env!("CARGO_PKG_VERSION")));
+                // Capabilities live in the overview; reuse it so both modes agree.
+                let report = json!(engine.overview(env!("CARGO_PKG_VERSION")));
                 let gpus: Vec<Value> = report["gpus"]
                     .as_array()
                     .map(|list| list.iter().map(|g| json!({

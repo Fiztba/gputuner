@@ -2,14 +2,49 @@
 //! fresh read-only queries.
 
 use gt_core::{
-    BackendDescription, CapabilityScope, CompatibilityReport, GpuBackend, GpuReport, ItemError,
+    BackendDescription, CapabilityScope, CompatibilityReport, GpuBackend, GpuError, GpuReport,
+    GpuState, ItemError, TelemetrySample,
 };
 
 use super::close::restarting_read;
 use super::{unix_now, Engine, EngineGpu};
 
+/// How many samples of each GPU the report carries. The engine holds half
+/// an hour, so that is about one every thirty seconds.
+const REPORT_SAMPLES: usize = 60;
+
 impl Engine {
-    /// Builds the compatibility report from fresh read-only queries.
+    /// The compatibility report: [`Engine::overview`], and for each GPU the
+    /// controls as clients are offered them, its newest incident and its
+    /// readings of the last half hour, thinned; and the newest reading of
+    /// the machine as a whole. A report made after a game so shows the GPU
+    /// under load.
+    ///
+    /// On a closed engine no control is read (it would ask the backend);
+    /// the rest comes from memory and is there.
+    pub fn report(&self, app_version: &str) -> CompatibilityReport {
+        let mut report = self.overview(app_version);
+        report.system_sample = self.latest_system();
+        for gpu in &mut report.gpus {
+            let id = gpu.identity.id.clone();
+            if !self.is_closed() {
+                match self.controls(&id) {
+                    Ok(controls) => gpu.controls = controls,
+                    Err(e) => gpu.errors.push(ItemError::new("controls", GpuError::other(e.to_string()))),
+                }
+            }
+            gpu.last_incident = self.tuning_state(&id).last_incident.map(|mut incident| {
+                incident.detail = crate::profiles::without_names(&incident.detail);
+                incident
+            });
+            gpu.samples = thinned(self.history(&id, None, usize::MAX), REPORT_SAMPLES);
+        }
+        report
+    }
+
+    /// What the machine and its GPUs are and what was detected on them,
+    /// from fresh read-only queries: the report without the controls, the
+    /// incidents and the readings.
     ///
     /// On an engine that has been asked to close its hardware
     /// ([`Engine::close_hardware`]) no backend is asked anything: each GPU
@@ -17,7 +52,7 @@ impl Engine {
     /// start and its baseline, nothing read from the hardware, and an error
     /// that says the graphics adapter is restarting; each backend is
     /// described as unavailable for that reason.
-    pub fn report(&self, app_version: &str) -> CompatibilityReport {
+    pub fn overview(&self, app_version: &str) -> CompatibilityReport {
         let mut report = CompatibilityReport::new(
             app_version,
             unix_now(),
@@ -103,6 +138,23 @@ impl Engine {
     }
 }
 
+/// At most `max` of `samples`, spread evenly and in their order, with the
+/// newest always the last. A sample taken while the GPU was left alone holds
+/// no readings, so only the newest may be one of those.
+fn thinned(mut samples: Vec<TelemetrySample>, max: usize) -> Vec<TelemetrySample> {
+    let Some(newest) = samples.pop() else {
+        return samples;
+    };
+    samples.retain(|sample| sample.state == GpuState::Awake);
+    let (len, room) = (samples.len(), max.saturating_sub(1));
+    let mut kept: Vec<TelemetrySample> = match len > room {
+        true => (0..room).map(|n| samples[n * len / room].clone()).collect(),
+        false => samples,
+    };
+    kept.push(newest);
+    kept
+}
+
 /// A backend of a closed engine as the report describes it, without asking
 /// it: the name read at start, and unavailable because the graphics adapter
 /// is restarting.
@@ -112,5 +164,45 @@ fn closed_description(gpu: &EngineGpu) -> BackendDescription {
         vendor: gpu.identity.vendor,
         library_version: None,
         unavailable: Some(restarting_read()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn samples(states: &[GpuState]) -> Vec<TelemetrySample> {
+        let sample = |(at, state): (usize, &GpuState)| TelemetrySample {
+            state: *state,
+            ..TelemetrySample::empty(at as u64)
+        };
+        states.iter().enumerate().map(sample).collect()
+    }
+
+    fn stamps(samples: &[TelemetrySample]) -> Vec<u64> {
+        samples.iter().map(|sample| sample.timestamp_ms).collect()
+    }
+
+    #[test]
+    fn the_samples_are_spread_evenly_and_end_with_the_newest() {
+        let awake = |count| samples(&vec![GpuState::Awake; count]);
+        assert!(thinned(awake(0), 60).is_empty());
+        assert_eq!(stamps(&thinned(awake(1), 60)), [0]);
+        assert_eq!(stamps(&thinned(awake(60), 60)), (0..60).collect::<Vec<u64>>());
+        assert_eq!(stamps(&thinned(awake(9), 5)), [0, 2, 4, 6, 8]);
+
+        // Half an hour of one a second.
+        let kept = stamps(&thinned(awake(1_800), REPORT_SAMPLES));
+        assert_eq!(kept.len(), REPORT_SAMPLES);
+        assert_eq!((kept[0], kept[59]), (0, 1_799));
+        assert!(kept.windows(2).all(|pair| (30..=31).contains(&(pair[1] - pair[0])) || pair[1] == 1_799));
+    }
+
+    #[test]
+    fn samples_without_readings_are_left_out_but_for_the_newest() {
+        use GpuState::{Awake, PoweredDown, Resting};
+        let mixed = [PoweredDown, Awake, Awake, Resting, PoweredDown];
+        assert_eq!(stamps(&thinned(samples(&mixed), 60)), [1, 2, 4]);
+        assert_eq!(stamps(&thinned(samples(&[PoweredDown; 200]), 60)), [199]);
     }
 }

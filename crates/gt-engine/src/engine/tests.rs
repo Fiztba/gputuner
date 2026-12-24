@@ -121,6 +121,21 @@ fn report_describes_a_clean_gpu() {
     assert_eq!(g.baseline_trusted, Some(true));
     assert!(g.limits.power.is_some());
     assert!(g.errors.is_empty() && !report.any_modified());
+    assert_eq!(g.last_incident, None);
+    assert_eq!(g.controls, engine.controls(&GpuId::new("g0")).unwrap());
+
+    // With readings once the first pass has been, and none in the overview.
+    let waited = std::time::Instant::now();
+    while engine.latest(&GpuId::new("g0")).is_none() || engine.latest_system().is_none() {
+        assert!(waited.elapsed() < Duration::from_secs(10), "no first pass");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let report = engine.report("0.1.0");
+    assert!(!report.gpus[0].samples.is_empty() && report.system_sample.is_some());
+    let overview = engine.overview("0.1.0");
+    let g = &overview.gpus[0];
+    assert!(g.samples.is_empty() && g.controls.is_empty() && overview.system_sample.is_none());
+    assert_eq!((&g.capabilities, &g.limits), (&report.gpus[0].capabilities, &report.gpus[0].limits));
 }
 
 /// A power reading as a laptop gives it: one policy with a role and no

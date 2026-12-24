@@ -21,6 +21,7 @@ fn the_question_when_nothing_is_installed_is_the_tables() {
         [
             "Adds the GPUTuner app and a service that starts with Windows.",
             "It comes without warranty. Changing power limits is at your own risk.",
+            "By continuing, you accept the license terms.",
         ]
     );
     assert_eq!(buttons(&page), ["Install", "Cancel"]);
@@ -38,6 +39,7 @@ fn the_question_when_a_service_program_is_there_is_the_tables() {
         [
             "GPUTuner is already installed. Your settings and profiles are kept.",
             "It comes without warranty. Changing power limits is at your own risk.",
+            "By continuing, you accept the license terms.",
         ]
     );
     assert_eq!(buttons(&page), ["Update", "Cancel"]);

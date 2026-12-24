@@ -19,7 +19,7 @@ use gt_platform::secure_dir::{self, Kind};
 use gt_platform::dirs;
 
 use super::env::Env;
-use super::programs::{installed_names, is_library};
+use super::programs::{build_names, is_library};
 use super::{folders, Progress};
 
 /// What is added to the program folder's name to name the staging folder.
@@ -67,7 +67,7 @@ pub fn classify(name: &str) -> Entry {
     if name == STAGE_LOCK_NAME {
         return Entry::Lock;
     }
-    for file in installed_names() {
+    for file in build_names() {
         let Some(rest) = name.strip_prefix(file) else {
             continue;
         };

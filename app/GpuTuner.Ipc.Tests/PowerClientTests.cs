@@ -156,4 +156,28 @@ public sealed class PowerClientTests
         var older = report.Deserialize<GetReportResult>(JsonOptions.Wire)!.Report;
         Assert.All(older.Gpus, gpu => Assert.Null(gpu.Power));
     }
+
+    [Fact]
+    public void TheReportCarriesControlsReadingsAndTheIncidentAndAnOlderReportHasNone()
+    {
+        var report = TuningClientTests.Example("get_report.response.json")["result"]!;
+
+        var read = report.Deserialize<GetReportResult>(JsonOptions.Wire)!.Report;
+        Assert.Equal([ControlId.GpuTempLimit, ControlId.PowerLimit], read.Gpus[0].Controls!.Select(c => c.Id));
+        Assert.Equal(TuningIncidentKind.Dropped, read.Gpus[0].LastIncident!.Kind);
+        Assert.Equal(2, read.Gpus[0].Samples!.Count);
+        Assert.Equal(109_800, read.Gpus[0].Samples![0].PowerMw);
+        Assert.Empty(read.Gpus[1].Controls!);
+        Assert.Null(read.Gpus[1].LastIncident);
+        Assert.Empty(read.Gpus[1].Samples!);
+        Assert.Equal(43_070, read.SystemSample!.CpuPackagePowerMw);
+
+        report["report"]!.AsObject().Remove("system_sample");
+        foreach (var gpu in report["report"]!["gpus"]!.AsArray())
+            foreach (var field in (string[])["controls", "last_incident", "samples"])
+                Assert.True(gpu!.AsObject().Remove(field));
+        var older = report.Deserialize<GetReportResult>(JsonOptions.Wire)!.Report;
+        Assert.Null(older.SystemSample);
+        Assert.All(older.Gpus, gpu => Assert.True(gpu is { Controls: null, LastIncident: null, Samples: null }));
+    }
 }

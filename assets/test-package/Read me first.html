@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPUTuner @VERSION@ test build</title>
+<style>
+  :root { color-scheme: light dark; --ink: #1b1b1b; --soft: #5c5c5c; --page: #ffffff; --line: #dedede; --mark: #0067c0; --warn: #8a5300; --warnbg: #fff4e0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #f0f0f0; --soft: #b4b4b4; --page: #202020; --line: #3d3d3d; --mark: #60bdff; --warn: #ffc163; --warnbg: #3a2e1a; }
+  }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.55 "Segoe UI Variable Text", "Segoe UI", sans-serif; }
+  main { max-width: 41rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 .25rem; }
+  h2 { font-size: 1.2rem; margin: 2.25rem 0 .5rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+  .sub { color: var(--soft); margin: 0; }
+  li { margin: .4rem 0; }
+  ol, ul { padding-left: 1.4rem; margin: .5rem 0; }
+  .warn { background: var(--warnbg); border-left: 4px solid var(--warn); padding: .6rem .9rem; margin: 1rem 0; }
+  a { color: var(--mark); }
+  code { font: .92em Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+<h1>GPUTuner @VERSION@ test build</h1>
+<p class="sub">Shows what your graphics card is doing, and tunes NVIDIA cards. Windows 10 or 11, 64-bit.</p>
+
+<h2>1. Install</h2>
+<ol>
+  <li>Save your work and close other tuning programs, such as MSI Afterburner. Two of them at once can undo each other's settings.</li>
+  <li>Run <b>GPUTuner-Setup.exe</b>. If Windows says it protected your PC, choose <b>More info</b>, then <b>Run anyway</b>: the setup is not signed yet.</li>
+</ol>
+
+<h2>2. Check the readings</h2>
+<ol>
+  <li>On <b>Overview</b>, compare the numbers with Task Manager or your card's own app. Is your card there? Is anything missing or plainly wrong?</li>
+  <li>Play a game for ten minutes, then look again.</li>
+</ol>
+<p>With an AMD or Intel card, that is the whole test: this version only shows their readings. Go to step 4.</p>
+
+<h2>3. Change something (NVIDIA)</h2>
+<p>After each change, see whether the card follows it, then press <b>Put back</b>.</p>
+<ul>
+  <li><b>Limits:</b> lower <b>GPU temperature limit</b> by 5 °C and press <b>Apply</b>.</li>
+  <li><b>Limits:</b> lower <b>Power limit</b> by about a fifth and press <b>Apply</b>. In a game, the power on Overview should stay near the new limit.</li>
+  <li><b>Fans</b> (desktop cards): choose <b>Fixed</b>, a little faster than they run now, and press <b>Apply</b>. Then try <b>Max</b>.</li>
+</ul>
+<div class="warn"><b>Fan control has not been tried on a real card yet.</b> Stay at the PC, and watch the temperature on Overview while you try it.</div>
+<p>Please leave these alone in this version:</p>
+<ul>
+  <li>raising the power limit above its factory maximum</li>
+  <li><b>Clocks</b> and <b>Auto-tune</b></li>
+  <li>applying a profile automatically</li>
+</ul>
+
+<h2>4. Send the report</h2>
+<ol>
+  <li>Within half an hour of the game, choose <b>Export compatibility report</b> at the bottom left and save the file.</li>
+  <li>Send it to the person who gave you this, with a few words on what you tried and what went wrong. If nothing did, say that too.</li>
+</ol>
+<p>The file holds your PC's model, its BIOS, Windows and driver versions, your processor and graphics card, their limits and the last half hour of readings. It does not hold your name, your PC's name or any serial number. GPUTuner itself sends nothing over the internet.</p>
+
+<h2>If something goes wrong</h2>
+<ul>
+  <li>Press <b>Put back</b>.</li>
+  <li>If the PC freezes or the screen stays black, restart it. The settings above do not survive a restart.</li>
+  <li>To remove GPUTuner, open Windows' <b>Settings &gt; Apps</b>, find GPUTuner and choose <b>Uninstall</b>. Its settings are put back first. Its log and profiles stay in <code>C:\ProgramData\GPUTuner2</code>.</li>
+</ul>
+
+<h2>License</h2>
+<p>GPUTuner is free software under the GNU GPL, version 3 or later, and comes without any warranty. You use it at your own risk. Source code: <a href="https://github.com/Fiztba/gputuner">github.com/Fiztba/gputuner</a>.</p>
+</main>
+</body>
+</html>

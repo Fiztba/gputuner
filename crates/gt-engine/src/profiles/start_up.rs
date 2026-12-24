@@ -246,7 +246,32 @@ fn test_is_old(profile: &Profile, target: &Target<'_>) -> Option<String> {
 
 /// A profile as a log line names it.
 pub(super) fn named(profile: &Profile) -> String {
-    format!("the profile `{}` ({})", profile.name, profile.id)
+    format!("{NAMED}{}` ({})", profile.name, profile.id)
+}
+
+/// How [`named`] begins.
+const NAMED: &str = "the profile `";
+
+/// `text` without the names [`named`] wrote into it: "the profile (id)" is
+/// left. For what leaves the machine, since a name is the user's own text.
+pub(crate) fn without_names(text: &str) -> String {
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find(NAMED) {
+        let name = &rest[at + NAMED.len()..];
+        // The name ends where an id in brackets follows; it may itself hold
+        // a backtick.
+        let ends = |(end, _): &(usize, &str)| {
+            let id = name[end + 3..].split(')').next().unwrap_or_default();
+            gt_core::is_profile_id(id)
+        };
+        let Some((end, _)) = name.match_indices("` (").find(ends) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        out.push_str("the profile ");
+        rest = &name[end + 2..];
+    }
+    out + rest
 }
 
 /// A phase in the words of a log line.
@@ -858,3 +883,23 @@ impl Tuning {
 }
 
 mod settle;
+
+#[cfg(test)]
+mod tests {
+    use super::without_names;
+
+    #[test]
+    fn a_profiles_name_is_left_out_and_its_id_stays() {
+        let id = gt_core::profile_id_from(7);
+        let text = |name: &str| format!("the profile {name}({id}) was not applied at start: gone");
+        for name in ["Quiet", "a `b` (c)", "Quiet` (", "\u{e9}t\u{e9}"] {
+            assert_eq!(without_names(&text(&format!("`{name}` "))), text(""), "{name}");
+        }
+        let two = format!("{}; {}", text("`A` "), text("`B` "));
+        assert_eq!(without_names(&two), format!("{}; {}", text(""), text("")));
+        // What names no profile is left as it is.
+        for plain in ["", "the driver was reset", "the profile `", "the profile `x` (no id)"] {
+            assert_eq!(without_names(plain), plain);
+        }
+    }
+}

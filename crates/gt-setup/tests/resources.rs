@@ -234,8 +234,8 @@ fn the_version_resource_reads_back_to_its_strings() {
     assert_eq!(get("ProductVersion"), Some("2.30.400"));
     assert_eq!(get("ProductName"), Some("GPUTuner"));
     assert_eq!(get("CompanyName"), Some("Fiztba"));
-    assert_eq!(get("LegalCopyright"), None);
-    assert_eq!(strings.len(), 7);
+    assert_eq!(get("LegalCopyright"), Some(programs::COPYRIGHT));
+    assert_eq!(strings.len(), 8);
     assert_eq!(back.translations, [0x04B0_0409]);
 }
 

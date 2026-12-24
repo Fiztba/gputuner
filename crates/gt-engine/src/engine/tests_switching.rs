@@ -268,7 +268,12 @@ fn a_profile_lost_under_way_is_not_applied_by_itself_again_until_it_was_by_hand(
     let lines = laptop.on(true, 11);
     assert!(lines[0].contains("`Fast`") && lines[0].contains("its values were lost while they were applied"), "{lines:?}");
     let state = laptop.state();
-    assert_eq!(state.last_incident.map(|incident| incident.kind), Some(IncidentKind::SwitchRefused));
+    let incident = state.last_incident.unwrap();
+    assert_eq!(incident.kind, IncidentKind::SwitchRefused);
+    assert!(incident.detail.starts_with("the profile `Fast` (p-"), "{}", incident.detail);
+    // The report leaves the machine, so the name stays out of it.
+    let reported = laptop.engine.report("t").gpus[0].last_incident.clone().unwrap();
+    assert_eq!(reported.detail, incident.detail.replace("`Fast` ", ""));
     // What is meant for the battery goes all the same.
     assert_eq!(state.status, TuningStatus::None);
 

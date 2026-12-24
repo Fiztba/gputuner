@@ -143,6 +143,9 @@ pub(crate) fn vf_settable(source: &mut dyn Source, gpu: &str) -> Result<gt_core:
     Ok(info.curve(step.unwrap_or(gt_core::VF_STEP_FLOOR_KHZ)))
 }
 
+/// The backends that set nothing on any GPU.
+const READ_ONLY_BACKENDS: [&str; 3] = ["generic", "intel", "amd"];
+
 /// A GPU as `get_system` lists it.
 pub(crate) struct Gpu {
     /// Its id, as every other call names it.
@@ -152,8 +155,8 @@ pub(crate) struct Gpu {
     /// Its PCI ids as the wire carries them (`identity.pci`): the GPU model
     /// a profile is matched by. `None` when the GPU reports none.
     pub model: Option<Value>,
-    /// False for a GPU that only Windows' own counters are read of: nothing
-    /// of it can be set.
+    /// False for a GPU of which nothing can be set, because its backend only
+    /// reads ([`READ_ONLY_BACKENDS`]).
     pub settable: bool,
 }
 
@@ -178,7 +181,7 @@ pub(crate) fn gpus_of(system: &Value) -> Vec<Gpu> {
             id: identity["id"].as_str()?.to_owned(),
             name: name.map(str::to_owned),
             model,
-            settable: listed["backend"] != "generic",
+            settable: !READ_ONLY_BACKENDS.iter().any(|name| listed["backend"] == *name),
         })
     };
     list(&system["gpus"]).iter().filter_map(gpu).collect()

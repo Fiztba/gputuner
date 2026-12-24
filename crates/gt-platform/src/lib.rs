@@ -147,6 +147,14 @@ pub const WINDOW_LIBRARY_NAMES: [&str; 5] = [
     "wpfgfx_cor3.dll",
 ];
 
+/// File name of the app's license in the program folder, in lower case.
+/// Install writes it, and the notices, from texts the command line program
+/// holds.
+pub const LICENSE_NAME: &str = "license.txt";
+
+/// File name of the notices of what the app comes with, in lower case.
+pub const NOTICES_NAME: &str = "third-party-notices.txt";
+
 /// File name of the service log in the data folder.
 pub const SERVICE_LOG_NAME: &str = "service.log";
 

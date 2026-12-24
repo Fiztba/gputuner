@@ -70,7 +70,7 @@ use windows::Win32::Storage::FileSystem::{
 
 use super::env::Env;
 use super::programs::{
-    build_of, count_in_words, installed_names, is_library, is_there, move_with_retries,
+    build_of, count_in_words, build_names, is_library, is_there, move_with_retries,
     names_in_words, new_name, no_window_line, take_away, Build, TakenAway, MAX_PROGRAM_BYTES,
     REQUIRED_PROGRAM_NAMES,
 };
@@ -296,7 +296,7 @@ fn put_in_place(
     build: Build,
 ) -> Result<TakenFromEarlier, String> {
     let remove_new_files = || {
-        for name in installed_names() {
+        for name in build_names() {
             let _ = std::fs::remove_file(dir.join(new_name(name)));
         }
     };
@@ -459,7 +459,7 @@ pub fn stage_from(env: &Env<'_>, from: Option<&Path>) -> Result<Staged, ActionEr
     let mut hashes = Vec::new();
     // The window and its libraries are optional in a build; where they are
     // there, they are read and judged as the five programs are.
-    for name in installed_names() {
+    for name in build_names() {
         let path = source_dir.join(name);
         let read = if name == WINDOW_EXE_NAME || is_library(name) {
             read_program_if_there(&path)

@@ -30,8 +30,8 @@ use gt_svcctl::{Registration, StartType, Status};
 use super::checks::{self, Checked, Source};
 use super::env::{Env, HelloInfo};
 use super::{
-    folders, installed_apps, programs, safe_mode, shortcut, staging, stop, verify, InstallError,
-    Progress, Report,
+    folders, installed_apps, programs, safe_mode, shortcut, staging, stop, texts, verify,
+    InstallError, Progress, Report,
 };
 
 /// The steps after the checks, in order, as messages name them.
@@ -135,6 +135,7 @@ fn later_steps(
         }
     }
     programs::check_installed_service(env, program_dir).map_err(step)?;
+    texts::write(env, program_dir, progress);
     // Whether or not anything was copied: an earlier build's lists let
     // Users read the service program, and so hold it open.
     programs::narrow_installed(env, program_dir, progress).map_err(|message| {

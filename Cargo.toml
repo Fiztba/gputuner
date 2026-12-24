@@ -18,13 +18,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 # Older compilers can compile correct code wrongly (rust-lang/rust#163728):
 # docs/ARCHITECTURE.md, "Compilers that get it wrong".
 edition = "2021"
 rust-version = "1.100"
 publish = false
-license = "LicenseRef-Proprietary"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 # Third-party. Keep this list short; every entry is recorded in docs/DEPENDENCIES.md.
@@ -42,6 +42,8 @@ gt-platform = { path = "crates/gt-platform" }
 gt-svcctl = { path = "crates/gt-svcctl" }
 gt-gpu-generic = { path = "crates/gt-gpu-generic" }
 gt-gpu-nvidia = { path = "crates/gt-gpu-nvidia" }
+gt-gpu-intel = { path = "crates/gt-gpu-intel" }
+gt-gpu-amd = { path = "crates/gt-gpu-amd" }
 gt-engine = { path = "crates/gt-engine" }
 
 [workspace.lints.rust]

@@ -79,10 +79,10 @@ pub fn is_better(current: &Quality, new: &Quality) -> bool {
 }
 
 /// Reads what `engine`'s discovery came to. It asks the backends (through
-/// the engine's report), so it can take as long as a vendor call: it runs
+/// the engine's overview), so it can take as long as a vendor call: it runs
 /// on the discovery thread, inside the discovery limit.
 pub fn quality_of(engine: &Engine) -> Quality {
-    let report = engine.report(env!("CARGO_PKG_VERSION"));
+    let report = engine.overview(env!("CARGO_PKG_VERSION"));
     let fell_back =
         |gpu: &gt_core::GpuReport| gpu.errors.iter().any(|e| e.item == VENDOR_BACKEND_ITEM);
     Quality {

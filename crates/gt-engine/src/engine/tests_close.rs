@@ -194,6 +194,7 @@ fn the_fresh_reads_for_clients_ask_no_backend_on_a_closed_engine() {
     assert!(engine.power(&g0).unwrap().errors.is_empty());
     let report = engine.report("test");
     assert_eq!(report.gpus[0].backend.as_deref(), Some("counting"));
+    assert!(!report.gpus[0].controls.is_empty());
     assert!(reads.load(std::sync::atomic::Ordering::SeqCst) > before);
 
     engine.close_hardware(LIMIT);
@@ -214,6 +215,7 @@ fn the_fresh_reads_for_clients_ask_no_backend_on_a_closed_engine() {
     assert_eq!(report.backends.len(), 1);
     assert_eq!(report.backends[0].name, "counting");
     assert!(!report.backends[0].is_available());
+    assert!(gpu.controls.is_empty(), "a control cannot be read without the backend");
     assert!(engine.shutdown_within(Duration::from_secs(5)));
 }
 
