@@ -42,7 +42,7 @@ public sealed class ProfilePanelTests
         Assert.Equal(
             [
                 "InfoBar|ProblemBar", "StackPanel|EmptyState", "Border|ListCard", "TextBlock|ProfileOutcome",
-                "StackPanel|SavePanel", "TextBlock|Details", "Expander|ValuesDetails", "Expander|AtStartDetails",
+                "StackPanel|SavePanel", "TrayPart|TrayCard", "TextBlock|Details", "Expander|ValuesDetails", "Expander|AtStartDetails",
             ],
             Panel().Elements().Select(e => e.Name.LocalName + "|" + (Attr(e, X + "Name") ?? Attr(e, "Text"))));
         Assert.Contains("ProfilesNoteIsProblem", Attr(Named("ProblemBar"), "Visibility"));

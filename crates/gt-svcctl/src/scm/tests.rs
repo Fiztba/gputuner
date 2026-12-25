@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use windows::Win32::System::Services::{SC_ACTION_NONE, SC_ACTION_RESTART};
 
-use super::write::{failure_steps, quoted_program_wide};
+use super::write::{failure_steps, quoted_program_wide, start_vector};
 use super::{wide, Scm};
 use crate::control::ServiceControl;
 use crate::error::SvcError;
@@ -31,6 +31,14 @@ fn wide_strings_end_with_one_nul() {
     assert_eq!(wide("ab"), Some(vec![0x61, 0x62, 0]));
     assert_eq!(wide(""), Some(vec![0]));
     assert_eq!(wide("a\0b"), None);
+}
+
+#[test]
+fn a_start_with_arguments_begins_with_the_services_name() {
+    assert_eq!(start_vector("svc", &[]), Ok(Vec::new()));
+    let vector = start_vector("svc", &["--one=1".to_owned()]);
+    assert_eq!(vector, Ok(vec![wide("svc").unwrap(), wide("--one=1").unwrap()]));
+    assert!(start_vector("svc", &["a\0b".to_owned()]).is_err());
 }
 
 #[test]

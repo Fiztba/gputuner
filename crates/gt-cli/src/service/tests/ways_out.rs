@@ -90,8 +90,9 @@ fn an_upgrade_that_fails_after_registering_for_safe_mode_undoes_it() {
     *machine.control.fail.borrow_mut() = Some(("start", SvcError::Other { call: "x", code: 5 }));
     let (_, _, aftermath) = failure(install(&machine.env()).unwrap_err());
     let events = machine.events();
-    assert!(position(&events, "register_for_safe_mode") < position(&events, "start"));
-    assert!(position(&events, "start") < position(&events, "unregister_for_safe_mode"));
+    let start = position(&events, &format!("start(--replaces={OLD_PID})"));
+    assert!(position(&events, "register_for_safe_mode") < start);
+    assert!(start < position(&events, "unregister_for_safe_mode"));
     assert_eq!(machine.ways_out.registered.get(), Some(false));
     assert_eq!(
         aftermath[1],

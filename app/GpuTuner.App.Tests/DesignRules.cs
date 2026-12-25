@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using GpuTuner.App.ViewModels;
 
 namespace GpuTuner.App.Tests;
 
@@ -103,7 +104,15 @@ internal static partial class DesignRules
         var texts = Texts(root);
         var broken = new List<string>();
         broken.AddRange(TooLong(texts).Select(s => $"longer than {LongestSentence} characters ({s.Length}): \"{s}\""));
-        broken.AddRange(Repeated(texts).Select(t => $"said twice: \"{t}\""));
+        // A profile's name stands in the list and again over its shortcut: there it names a row, and
+        // is not the same thing said twice.
+        var once = texts.ToList();
+        foreach (var name in MainLevel(root).OfType<TextBlock>().Where(t => t.DataContext is ShortcutRowViewModel row && t.Text == row.Name))
+        {
+            once.Remove(name.Text);
+        }
+
+        broken.AddRange(Repeated(once).Select(t => $"said twice: \"{t}\""));
         broken.AddRange(Internals(texts).Select(t => $"an internal outside Details: \"{t}\""));
         var primary = PrimaryButtons(root);
         if (primary.Count > 1) broken.Add($"{primary.Count} primary buttons: {string.Join(", ", primary.Select(b => b.Content))}");

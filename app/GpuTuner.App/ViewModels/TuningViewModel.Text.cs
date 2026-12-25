@@ -251,6 +251,7 @@ public sealed partial class TuningViewModel
             TuningSource.StartUp => " at start-up,",
             TuningSource.PluggedIn => " when plugged in,",
             TuningSource.OnBattery => " on battery,",
+            TuningSource.AfterUpdate => " after an update,",
             _ => string.Empty,
         };
         if (itself.Length == 0 && state.Source != TuningSource.Profile && state.Profile is null) return string.Empty;

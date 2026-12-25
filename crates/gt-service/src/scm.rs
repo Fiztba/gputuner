@@ -194,7 +194,10 @@ unsafe extern "system" fn on_control(
 }
 
 /// Entry point the SCM calls on a fresh thread once the dispatcher connects.
-unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
+unsafe extern "system" fn service_main(argc: u32, argv: *mut PWSTR) {
+    // SAFETY: Windows passes `argc` pointers to NUL-terminated texts, which
+    // stay valid while this function runs.
+    let replaces = replaced(&unsafe { arguments(argc, argv) });
     let name = HSTRING::from(gt_platform::SERVICE_NAME);
     // SAFETY: the name is a NUL-terminated string that outlives the call and
     // the handler is a plain function that lives for the whole process.
@@ -217,7 +220,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     // A pipe name another process holds does not keep the service off: it
     // runs on without serving clients until it has the name.
     let without_pipe = crate::serve::WithoutPipe::CarryOn;
-    let outcome = crate::run_service(|| report(SERVICE_RUNNING, 0), without_pipe);
+    let outcome = crate::run_service(|| report(SERVICE_RUNNING, 0), without_pipe, replaces);
     let exit_code = outcome.exit_code();
     report(SERVICE_STOPPED, exit_code);
     if outcome.abandon {
@@ -225,6 +228,27 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         // would let the process linger, or run exit handlers under them.
         gt_platform::process::terminate_current_process(exit_code);
     }
+}
+
+/// The texts Windows starts the service with; the first is its name.
+///
+/// # Safety
+///
+/// `argv` is null, or points to `argc` pointers that are each null or point
+/// to a NUL-terminated text.
+unsafe fn arguments(argc: u32, argv: *const PWSTR) -> Vec<String> {
+    if argv.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: as the caller promises.
+    let texts = unsafe { std::slice::from_raw_parts(argv, argc as usize) };
+    // SAFETY: the same.
+    texts.iter().filter(|text| !text.is_null()).filter_map(|text| unsafe { text.to_string() }.ok()).collect()
+}
+
+/// The process of the service this one replaces, when an update says so. Pure.
+fn replaced(arguments: &[String]) -> Option<u32> {
+    arguments.iter().skip(1).find_map(|one| one.strip_prefix(gt_platform::REPLACES_ARGUMENT)?.parse().ok())
 }
 
 /// Hands the main thread to the SCM dispatcher; returns when the service has
@@ -268,6 +292,24 @@ mod tests {
 
     fn reporter() -> Reporter {
         Reporter { handle: 0, stopped: false, checkpoint: 0 }
+    }
+
+    #[test]
+    fn an_update_names_the_process_it_replaced_and_nothing_else_does() {
+        let of = |texts: &[&str]| replaced(&texts.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>());
+        assert_eq!(of(&["GPUTuner2Service", "--replaces=4712"]), Some(4712));
+        assert_eq!(of(&["GPUTuner2Service", "x", "--replaces=1"]), Some(1));
+        assert_eq!((of(&[]), of(&["GPUTuner2Service"]), of(&["--replaces=4712"])), (None, None, None));
+        assert_eq!((of(&["s", "--replaces="]), of(&["s", "--replaces=-1"])), (None, None));
+        // As Windows hands them over.
+        let mut texts: Vec<Vec<u16>> =
+            ["s", "--replaces=7"].iter().map(|text| text.encode_utf16().chain([0]).collect()).collect();
+        let mut vector: Vec<PWSTR> = texts.iter_mut().map(|text| PWSTR(text.as_mut_ptr())).collect();
+        vector.push(PWSTR::null());
+        // SAFETY: `vector` holds pointers to the texts above, and a null one.
+        assert_eq!(replaced(&unsafe { arguments(3, vector.as_ptr()) }), Some(7));
+        // SAFETY: null is allowed.
+        assert_eq!(replaced(&unsafe { arguments(1, std::ptr::null()) }), None);
     }
 
     #[test]

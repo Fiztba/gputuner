@@ -51,7 +51,8 @@ pub enum ApplyWhat {
     /// is not touched; a control this service does not know makes the
     /// request invalid.
     Values(TuningValues),
-    /// A stored profile, named by its id (`profile`).
+    /// A stored profile, named by its id (`profile`). It takes the place of
+    /// whatever was applied: a control it does not name is put back.
     Profile(String),
 }
 

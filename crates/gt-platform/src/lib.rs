@@ -65,6 +65,11 @@ pub const PROGRAM_DIR_NAME: &str = "GPUTuner2";
 /// Name the Windows service is registered under.
 pub const SERVICE_NAME: &str = "GPUTuner2Service";
 
+/// How the argument begins with which an update starts the service: what
+/// follows is the process id of the service it has stopped, whose applied
+/// values the new one takes over.
+pub const REPLACES_ARGUMENT: &str = "--replaces=";
+
 /// Name of the service as Windows shows it.
 pub const SERVICE_DISPLAY_NAME: &str = "GPUTuner Service";
 
@@ -90,15 +95,17 @@ pub const REMOVE_EXE_NAME: &str = "gputuner-remove.exe";
 /// starts it from its own folder. Every build holds it.
 pub const LOAD_EXE_NAME: &str = "gputuner-load.exe";
 
-/// File name of the overlay in the program folder: the small window with
-/// the frame rate and the readings, shown over a game ("Milestone 5: the
-/// overlay" in docs/ARCHITECTURE.md). The window starts it, and Windows does
-/// at sign-in while it is switched on. Every build holds it.
+/// File name of the program in the background, in the program folder: the
+/// small window with the frame rate and the readings, shown over a game, and
+/// the icon with the profiles' shortcuts ("Milestone 5: the overlay" and
+/// "The tray icon and profile shortcuts" in docs/ARCHITECTURE.md). The
+/// window starts it, and Windows does at sign-in while either is switched
+/// on. Every build holds it.
 pub const OVERLAY_EXE_NAME: &str = "gputuner-overlay.exe";
 
 /// The name of the value under the user's
-/// `Software\Microsoft\Windows\CurrentVersion\Run` that starts the
-/// overlay at sign-in. The window writes it and takes it away
+/// `Software\Microsoft\Windows\CurrentVersion\Run` that starts that
+/// program at sign-in. The window writes it and takes it away
 /// (`OverlayProgram.cs` holds the same name), and uninstall takes away the
 /// one of the user who runs it.
 pub const OVERLAY_RUN_VALUE: &str = "GPUTuner overlay";

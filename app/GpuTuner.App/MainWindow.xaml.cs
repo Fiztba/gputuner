@@ -24,7 +24,12 @@ public partial class MainWindow : Window
         _viewModel.BudgetCard.Ask = ask;
         // The firmware image file is chosen in WPF's own open-file dialog.
         _viewModel.OverrideCard.FileChooser = new FirmwareFileChooser(this);
-        if (Application.Current is App app) RememberRange(_viewModel.HistoryCard, app.Settings, () => app.Settings.Save());
+        if (Application.Current is App app)
+        {
+            RememberRange(_viewModel.HistoryCard, app.Settings, () => app.Settings.Save());
+            _viewModel.StartAgain = app.GivingWay(_viewModel.StartAgain);
+        }
+
         DataContext = _viewModel;
         // Posted, not called inline: the warning is modal and must not hold up the session.
         _viewModel.HardwareIdentified += (_, key) => Dispatcher.BeginInvoke(

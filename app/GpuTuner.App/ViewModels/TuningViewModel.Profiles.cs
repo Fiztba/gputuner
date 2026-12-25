@@ -184,6 +184,12 @@ public sealed partial class TuningViewModel
         Render();
     }
 
+    /// <summary>
+    /// Called with every stored profile, and with those listed for the selected GPU, each time the
+    /// list is shown: the card for the shortcuts follows it.
+    /// </summary>
+    internal Action<IReadOnlyList<Profile>, IReadOnlyList<Profile>>? ProfilesShown { get; set; }
+
     /// <summary>The row of the profile <paramref name="id"/>, if it is listed now.</summary>
     private ProfileRowViewModel? Row(string? id) =>
         Profiles.FirstOrDefault(row => string.Equals(row.Id, id, StringComparison.Ordinal));
@@ -222,6 +228,7 @@ public sealed partial class TuningViewModel
         }
 
         HasRaisedProfile = listed.Any(profile => Raised(profile, load) is not null);
+        if (shown is { Kind: ProfilesLoadKind.Loaded }) ProfilesShown?.Invoke(shown.Profiles, listed);
 
         var (note, caution) = DescribeProfiles(shown, listed.Count > 0);
         ProfilesNoteIsCaution = caution;
@@ -273,24 +280,27 @@ public sealed partial class TuningViewModel
         // where the card would let the slider set that limit (hard rule 6).
         var canApply = idle && load is { Kind: TuningLoadKind.Loaded, IsUnknown: false }
                        && (profile.Values.GpuTempLimitMc is null || _canChange);
-        // A limit above the factory maximum is applied, and marked to be applied at start, only
-        // for an elevated administrator. Taking the mark away needs no more than tuning does.
+        // A limit above the factory maximum is marked to be applied at start only for an elevated
+        // administrator, and applied only for one until the profile is kept: from then on these
+        // very values need no more than tuning does, as taking the mark away.
         var raised = Raised(profile, load);
         var needsElevation = raised is not null && !Elevated();
+        var applyNeedsElevation = needsElevation && profile.State != ProfileState.Kept;
         // And it is marked only once it has passed the stability test, by a service that knows tests.
         var needsTest = raised is { Max: not null } && TestVersions?.Invoke() is not null
                         && profile.Tests?.Stability is not { Outcome: TestOutcome.Passed };
         return new ProfileSwitches(
             IsApplied: applied,
-            CanApply: canApply && !needsElevation,
+            CanApply: canApply && !applyNeedsElevation,
             CanKeep: idle && applied && profile.State == ProfileState.OnTrial,
             // Not while its values are, or may still be, on any GPU: the service would refuse.
             CanDelete: idle && !_loads.Values.Any(other => other.Holds(profile.Id)),
             CanSetAtStart: MayMark(HasBattery ? profile.Automatic.Mains : profile.Automatic.Any),
-            ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value) : string.Empty,
+            ElevationText: needsElevation ? RaisedProfileNeedsElevation(raised!.Value, applyNeedsElevation) : string.Empty,
             CanSetOnBattery: MayMark(profile.Automatic.Battery),
             HasBattery: HasBattery,
-            CanLower: idle && !_loads.Values.Any(other => other.Holds(profile.Id)));
+            CanLower: idle && !_loads.Values.Any(other => other.Holds(profile.Id)),
+            ApplyNeedsElevation: applyNeedsElevation);
 
         // A mark that is there can always be taken away.
         bool MayMark(bool marked) => idle && profile.CanApplyAutomatically && ((!needsElevation && !needsTest) || marked);

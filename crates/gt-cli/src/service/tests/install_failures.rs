@@ -245,7 +245,8 @@ fn a_pipe_name_still_held_after_the_stop_stops_install_and_puts_the_service_back
     machine.old_build_is_still_installed();
     let events = machine.events();
     let tail: Vec<&str> = events.iter().rev().take(3).rev().map(String::as_str).collect();
-    assert_eq!(tail, ["set_start_type(automatic)", "set_failure_actions(3 steps)", "start"]);
+    let start = format!("start(--replaces={OLD_PID})");
+    assert_eq!(tail, ["set_start_type(automatic)", "set_failure_actions(3 steps)", start.as_str()]);
     assert!(!events.contains(&"create_or_rewrite".to_owned()), "{events:?}");
     let registration = machine.control.registration().unwrap();
     assert_eq!(registration.start_type, StartType::Automatic);
@@ -412,7 +413,10 @@ fn a_failed_upgrade_after_the_stop_puts_back_start_type_failure_actions_and_the_
         .skip(1)
         .map(String::as_str)
         .collect();
-    assert_eq!(after, ["set_start_type(automatic)", "set_failure_actions(3 steps)", "start"]);
+    // The one that comes back is told too, so that it applies again what
+    // it had applied.
+    let start = format!("start(--replaces={OLD_PID})");
+    assert_eq!(after, ["set_start_type(automatic)", "set_failure_actions(3 steps)", start.as_str()]);
     let registration = machine.control.registration().unwrap();
     assert_eq!(registration.start_type, StartType::Automatic);
     assert_eq!(registration.failure_actions, Some(wanted_failure_actions()));

@@ -360,12 +360,25 @@ pub(super) fn clear_leftovers(service: SC_HANDLE) -> Result<(), SvcError> {
     clear_triggers(service)
 }
 
-/// Asks Windows to start the service, with no arguments. Needs
+/// The argument vector of a start: the service's name and then
+/// `arguments`, as Windows wants them; empty when there are none.
+pub(super) fn start_vector(name: &str, arguments: &[String]) -> Result<Vec<Vec<u16>>, SvcError> {
+    if arguments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = std::iter::once(name).chain(arguments.iter().map(String::as_str));
+    all.map(|text| wide_or(text, "an argument of the service's start holds a NUL")).collect()
+}
+
+/// Asks Windows to start the service `name` with `arguments`. Needs
 /// `SERVICE_START`.
-pub(super) fn start(service: SC_HANDLE) -> Result<(), SvcError> {
-    // SAFETY: `service` is an open service handle; no argument vector is
-    // passed.
-    unsafe { StartServiceW(service, None) }
+pub(super) fn start(service: SC_HANDLE, name: &str, arguments: &[String]) -> Result<(), SvcError> {
+    let texts = start_vector(name, arguments)?;
+    let vector: Vec<PCWSTR> = texts.iter().map(|text| PCWSTR(text.as_ptr())).collect();
+    // SAFETY: `service` is an open service handle, and every pointer in
+    // `vector` is to a NUL-terminated text of `texts`, which outlives the
+    // call.
+    unsafe { StartServiceW(service, (!vector.is_empty()).then_some(&vector[..])) }
         .map_err(|error| from_windows("StartServiceW", &error))
 }
 

@@ -636,6 +636,10 @@ fn settle_again_after_the_gate(engine: &Engine, stopping: Stopping, settled: &Se
 /// looked at again (a cap it set is put back once more), and an engine it
 /// put into the slot gets the steps above now.
 ///
+/// Then, at a stop that was asked for, what is applied is noted for the
+/// service an update may put in the place of this one
+/// (`Engine::note_applied_at_stop`), which writes a file.
+///
 /// Then every GPU with something applied is put back to what was there
 /// before this app's first change, read back by the engine, and logged.
 /// When Windows is shutting down nothing is written to hardware: the values
@@ -687,6 +691,13 @@ pub fn settle_at_stop(slot: &EngineSlot, stopping: Stopping) {
         }
     }
     let applied = applied_states(&engine);
+    // For the service of an update; a stop for any other reason leaves a
+    // note that nobody reads.
+    if stopping == Stopping::Requested {
+        if let Some(line) = engine.note_applied_at_stop(std::process::id()) {
+            log::line(&format!("stopping: {line}"));
+        }
+    }
     if applied.is_empty() {
         log::line("stopping: the service has nothing applied, so nothing has to be put back");
     }

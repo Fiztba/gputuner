@@ -1,11 +1,13 @@
-//! The two files profiles keep in the data folder, and nothing else.
+//! The three files profiles keep in the data folder, and nothing else.
 //!
 //! - `profiles.json`: every stored profile, with its state.
 //! - `start-apply.json`: the record of start-up applies, one per GPU: which
 //!   profile was applied at start, in which run of Windows, and how that
 //!   ended. It is what the boot guard reads.
+//! - `applied-at-stop.json`: what was applied when the service was stopped,
+//!   for the one an update puts in its place (`super::after_update`).
 //!
-//! Both are read and written exactly like the tuning journal
+//! All are read and written exactly like the tuning journal
 //! ([`crate::tuning::store`]): only through [`gt_platform::secure_dir`],
 //! with the folder checked each time, the size capped at 1 MiB, and a change
 //! written to a new protected file that is flushed and moved over the old
@@ -13,7 +15,8 @@
 
 use std::path::Path;
 
-use gt_core::{is_profile_id, GpuId, Profile, MAX_PROFILES};
+use gt_core::identity::PciIds;
+use gt_core::{is_profile_id, GpuId, Profile, TuningSource, TuningValues, MAX_PROFILES};
 use gt_platform::secure_dir::Trust;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +26,8 @@ use crate::tuning::store::{self, TuningStoreError, Versioned, TUNING_FILE_VERSIO
 pub const PROFILES_FILE: &str = "profiles.json";
 /// The file the record of start-up applies is kept in.
 pub const START_APPLY_FILE: &str = "start-apply.json";
+/// The file the note of what was applied at a stop is kept in.
+pub const APPLIED_AT_STOP_FILE: &str = "applied-at-stop.json";
 
 /// The contents of the profiles file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +170,51 @@ impl StartRecords {
     }
 }
 
+/// What was applied to one GPU when the service was stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftApplied {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// Its PCI ids, so that nothing is applied to another model.
+    pub pci: Option<PciIds>,
+    /// Who had asked for it.
+    pub source: TuningSource,
+    /// The id of the profile it was; `None` for values set by hand.
+    pub profile: Option<String>,
+    /// The values.
+    pub values: TuningValues,
+}
+
+/// The contents of the note of what was applied at a stop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedAtStop {
+    /// The file version, [`TUNING_FILE_VERSION`].
+    pub version: u32,
+    /// The process the service ran in: only the service that is told it
+    /// replaces this one goes by the note.
+    pub process: u32,
+    /// The run of Windows, as in [`StartRecord::boot_session`].
+    pub boot_session: u64,
+    /// Whether the profiles followed the mains (else the battery); `None`
+    /// when that was not known yet.
+    pub on_mains: Option<bool>,
+    /// The GPUs with something applied; none once the note has been used.
+    pub gpus: Vec<LeftApplied>,
+}
+
+impl Default for AppliedAtStop {
+    fn default() -> Self {
+        let (version, gpus) = (TUNING_FILE_VERSION, Vec::new());
+        Self { version, process: 0, boot_session: 0, on_mains: None, gpus }
+    }
+}
+
+impl Versioned for AppliedAtStop {
+    fn version(&self) -> u32 {
+        self.version
+    }
+}
+
 /// Reads the profiles in `dir`; none when the folder or the file is not
 /// there. Read-only. What a profile says about being applicable at start is
 /// worked out from its values, never taken from the file.
@@ -222,6 +272,21 @@ pub fn save_start_records(
     records: &StartRecords,
 ) -> Result<(), TuningStoreError> {
     store::save(dir, START_APPLY_FILE, trust, records)
+}
+
+/// Reads the note of what was applied at the last stop in `dir`; empty when
+/// the folder or the file is not there. Read-only.
+pub fn load_applied_at_stop(dir: &Path, trust: &Trust) -> Result<AppliedAtStop, TuningStoreError> {
+    store::load(dir, APPLIED_AT_STOP_FILE, trust)
+}
+
+/// Writes the note of what is applied at a stop into `dir` and flushes it.
+pub fn save_applied_at_stop(
+    dir: &Path,
+    trust: &Trust,
+    note: &AppliedAtStop,
+) -> Result<(), TuningStoreError> {
+    store::save(dir, APPLIED_AT_STOP_FILE, trust, note)
 }
 
 #[cfg(test)]

@@ -71,10 +71,10 @@
         <StackPanel x:Name="PageRoot" Margin="32,24,32,32" MaxWidth="1040">
             <TextBlock Text="{x:Static vm:OverlayViewModel.Page}" Style="{StaticResource PageTitle}" Margin="0,0,0,4" />
 
-            <!-- In a window that runs as administrator there is only this -->
+            <!-- Where the user's own rights are out of reach there is only this -->
             <ui:InfoBar x:Name="ElevatedBar" Kind="Information" Title="{x:Static vm:OverlayViewModel.ElevatedTitle}"
                         Message="{x:Static vm:OverlayViewModel.ElevatedText}" Margin="0,16,0,0"
-                        Visibility="{Binding IsElevated, Converter={StaticResource BoolToVisibility}}" />
+                        Visibility="{Binding IsOutOfReach, Converter={StaticResource BoolToVisibility}}" />
 
             <!-- The one thing that keeps the overlay from being seen -->
             <ui:InfoBar x:Name="ProblemBar" Kind="Attention" Title="{Binding ProblemTitle}" Message="{Binding ProblemText}"
@@ -141,7 +141,7 @@
                                         Visibility="{Binding IsShortcutTaken, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Style="{StaticResource Icon}" Text="{x:Static ui:StateGlyphs.Attention}" FontSize="14"
                                            Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBlock Text="{x:Static vm:OverlayViewModel.ShortcutTakenText}" Style="{StaticResource Body}"
+                                <TextBlock Text="{Binding ShortcutTakenBy}" Style="{StaticResource Body}"
                                            Foreground="{DynamicResource CautionBrush}" VerticalAlignment="Center" />
                             </StackPanel>
                         </WrapPanel>

@@ -129,7 +129,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             },
         };
         AutoTuneCard = new AutoTuneViewModel(TuningCard, TestsCard);
-        OverlayCard = new OverlayViewModel(overlay ?? new OverlayProgram(), userFolder ?? Protocol.UserDataFolder, () => IsElevated());
+        var background = overlay ?? new OverlayProgram();
+        var folder = userFolder ?? Protocol.UserDataFolder;
+        OverlayCard = new OverlayViewModel(background, folder, () => HasUserRights());
+        TrayCard = new TrayViewModel(background, folder, () => HasUserRights(), () => MayTune());
+        TuningCard.ProfilesShown = TrayCard.ShowProfiles;
         Overview = new OverviewViewModel(this);
     }
 
@@ -303,6 +307,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>The Overlay page: the user's choices for the overlay, which the service has no part in.</summary>
     public OverlayViewModel OverlayCard { get; }
 
+    /// <summary>The icon in the notification area and the profiles' shortcuts, on the Profiles page.</summary>
+    public TrayViewModel TrayCard { get; }
+
+    /// <summary>Whether the user's own files and programs are within reach. Tests put their own here.</summary>
+    internal Func<bool> HasUserRights { get; set; } = () => UserRights.AreThere;
+
+    /// <summary>Whether this account may apply a profile. Tests put their own here.</summary>
+    internal Func<bool> MayTune { get; set; } = () => Elevation.MayTune;
+
     /// <summary>The History page: what the selected GPU did over the last minutes or hours. Only reads.</summary>
     public HistoryViewModel HistoryCard { get; } = new();
 
@@ -358,6 +371,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (_loop is not null) return;
         _loop = RunAsync(_cts.Token);
         OverlayCard.Begin();
+        TrayCard.Begin();
     }
 
     /// <summary>The longest the compatibility report may take: the service gathers it from every part of the machine.</summary>

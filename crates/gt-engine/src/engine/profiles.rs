@@ -232,7 +232,25 @@ impl Engine {
         // What cannot be told counts as mains.
         let now = self.system_source.read(crate::engine::unix_now_ms()).ok();
         let supply = now.and_then(|sample| Supply::of(sample.on_ac)).unwrap_or(Supply::Mains);
-        self.tuning.start_up_apply(&self.tuning_home(), session, supply, targets, &ceiling_now)
+        let home = self.tuning_home();
+        self.tuning.start_up_apply(&home, session, supply, self.replaces, targets, &ceiling_now)
+    }
+
+    /// Tells the engine that an update has put this service in the place of
+    /// the one that ran in `process`: the start-up apply then begins with
+    /// what that one had applied ("What was applied before an update is
+    /// applied again" in the contract).
+    pub fn set_replaces(&mut self, process: u32) {
+        self.replaces = Some(process);
+    }
+
+    /// Notes what is applied, for the service an update puts in the place
+    /// of this one, which runs in `process`. To be called at a stop that
+    /// was asked for, before anything is put back. Writes a file of the
+    /// data folder and never hardware. Returns a line for the log when that
+    /// failed.
+    pub fn note_applied_at_stop(&self, process: u32) -> Option<String> {
+        self.tuning.note_applied(&self.tuning_home(), process, (self.boot_session)())
     }
 
     /// Takes a sample of the machine's, for the supply the profiles follow

@@ -126,43 +126,56 @@ public sealed class ProfileLimitsTests
     }
 
     [Fact]
-    public async Task NotElevatedARaisedProfilesApplyAndStartMarkAreOffWithTheReasonAndTheWayUp()
+    public async Task NotElevatedARaisedProfileIsAppliedOnceItIsKeptAndItsStartMarkIsOffWithTheReason()
     {
         await using var session = await StartAsync(s =>
         {
+            s.Tuning.AddProfile("Tried", Raised(), canApplyAtStart: true);
             s.Tuning.AddProfile("Raised", Raised(), state: "kept", canApplyAtStart: true);
             s.Tuning.AddProfile("Marked", Raised(), state: "kept", applyAtStart: true, canApplyAtStart: true);
             s.Tuning.AddProfile("Lower", new JsonObject { ["power_limit_mw"] = 100000 }, canApplyAtStart: true);
         });
 
+        var tried = await Row(session, "Tried");
+        await session.Ui.Run(() =>
+        {
+            Assert.False(tried.CanApply);
+            Assert.False(tried.CanSetAtStart);
+            Assert.True(tried.CanDelete);
+            Assert.True(tried.NeedsElevation);
+            Assert.Equal(
+                "It holds the power limit at 145 W, above its factory maximum of 140 W. Until it is kept, " +
+                "applying it needs the window to run as administrator.",
+                tried.ElevationText);
+        });
+        // Kept, these very values were applied by an administrator.
         var raised = await Row(session, "Raised");
         await session.Ui.Run(() =>
         {
-            Assert.False(raised.CanApply);
+            Assert.True(raised.CanApply);
             Assert.False(raised.CanSetAtStart);
-            Assert.True(raised.CanDelete);
-            Assert.True(raised.NeedsElevation);
+            Assert.False(raised.NeedsElevation);
             Assert.Equal(
-                "It holds the power limit at 145 W, above its factory maximum of 140 W. Applying it, or " +
-                "marking it to be applied when Windows starts, needs the window to run as administrator.",
+                "It holds the power limit at 145 W, above its factory maximum of 140 W. Switching it to " +
+                "apply automatically needs the window to run as administrator.",
                 raised.ElevationText);
         });
         // A mark that is there may still be taken away: that needs no more than tuning.
         var marked = await Row(session, "Marked");
         await session.Ui.Run(() =>
         {
-            Assert.False(marked.CanApply);
+            Assert.True(marked.CanApply);
             Assert.True(marked.CanSetAtStart);
         });
         var lower = await Row(session, "Lower");
         await session.Ui.Run(() =>
         {
             Assert.True(lower.CanApply);
-            Assert.False(lower.NeedsElevation);
+            Assert.False(lower.NeedsElevation || lower.HasElevationText);
         });
 
         // Nothing is sent for the row that is off.
-        await session.ApplyProfileAsync("Raised");
+        await session.ApplyProfileAsync("Tried");
         Assert.Equal(0, session.Tuning.Count(Methods.Apply));
     }
 

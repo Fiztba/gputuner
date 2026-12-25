@@ -60,7 +60,7 @@ pub fn show(name: &str, picture: &Picture) {
 
 #[test]
 fn each_layout_is_drawn_at_the_size_of_the_design() {
-    let painter = Painter::new().unwrap();
+    let painter = Painter::default();
     let mut now = at_work();
     for (layout, name, height) in
         [(Layout::Standard, "standard", 24 + 80 + 5 * 21), (Layout::Tuning, "tuning", 24 + 80 + 8 * 21 + 7)]
@@ -90,7 +90,7 @@ fn each_layout_is_drawn_at_the_size_of_the_design() {
 
 #[test]
 fn a_larger_screen_gets_a_larger_picture_of_the_same() {
-    let painter = Painter::new().unwrap();
+    let painter = Painter::default();
     let now = panel(Layout::Standard, &at_work());
     let picture = painter.draw(&now, 2.0).unwrap();
     assert_eq!((picture.width, picture.height), (488, 418));
@@ -102,7 +102,7 @@ fn a_larger_screen_gets_a_larger_picture_of_the_same() {
 
 #[test]
 fn long_words_and_wild_numbers_stay_inside() {
-    let painter = Painter::new().unwrap();
+    let painter = Painter::default();
     let mut now = at_work();
     now.profile = Some("A profile with a name that nobody would ever give one".into());
     (now.fps, now.low_fps) = (Some(8_888.0), Some(7_777.0));
@@ -133,14 +133,15 @@ fn write_png(painter: &Painter, picture: &Picture, file: &std::path::Path) {
             *colour = ((u32::from(*colour) * 255 + alpha / 2) / alpha).min(255) as u8;
         }
     }
+    let wic = &painter.0.get().expect("it drew the picture").wic;
     // SAFETY: plain calls on objects of this function; `pixels` holds the
     // rows it is said to.
     unsafe {
-        let stream = painter.wic.CreateStream().unwrap();
+        let stream = wic.CreateStream().unwrap();
         let name = HSTRING::from(file.as_os_str());
         stream.InitializeFromFilename(&name, GENERIC_WRITE.0).unwrap();
         let null = std::ptr::null();
-        let encoder = painter.wic.CreateEncoder(&GUID_ContainerFormatPng, null).unwrap();
+        let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, null).unwrap();
         encoder.Initialize(&stream, WICBitmapEncoderNoCache).unwrap();
         let mut frame = None;
         encoder.CreateNewFrame(&mut frame, std::ptr::null_mut()).unwrap();
@@ -161,7 +162,7 @@ fn write_png(painter: &Painter, picture: &Picture, file: &std::path::Path) {
 #[test]
 #[ignore = "writes into the window's sources"]
 fn the_pictures_of_the_window() {
-    let painter = Painter::new().unwrap();
+    let painter = Painter::default();
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/GpuTuner.App/Assets");
     for (layout, name) in
         [(Layout::Minimal, "minimal"), (Layout::Standard, "standard"), (Layout::Tuning, "tuning")]
@@ -170,4 +171,20 @@ fn the_pictures_of_the_window() {
         let file = std::path::Path::new(folder).join(format!("overlay-{name}.png"));
         write_png(&painter, &picture, &file);
     }
+}
+
+#[test]
+fn a_note_is_as_wide_as_its_words() {
+    let painter = Painter::default();
+    let note = |text: &str, refused| {
+        painter.draw(&Panel::Note { text: text.into(), refused }, 1.0).unwrap()
+    };
+    let (short, long) = (note("Quiet", None), note("A name of some length", None));
+    assert_eq!((short.height, long.height), (44, 44));
+    assert!(short.width > 60 && short.width < long.width && long.width < 260);
+    assert!(has(&short, 10, 36, [255, 255, 255]) && !has(&short, 0, 44, [255, 200, 87]));
+    let refused = note("Quiet", Some("not applied"));
+    assert!(has(&refused, 10, 36, [255, 200, 87]) && refused.width > short.width);
+    show("note", &short);
+    show("note-refused", &refused);
 }

@@ -1,14 +1,14 @@
-//! Puts the parts together: what is in front, whether to show, what the
-//! service says, the picture, the window.
+//! The overlay: what is in front, whether to show, what the service says,
+//! the picture, the window.
 
 use gt_platform::front;
 
 use crate::draw::Painter;
-use crate::own::{Fate, Own};
+use crate::keys::Keys;
 use crate::settings::{Files, Settings, State};
 use crate::view::panel;
 use crate::when::{self, When};
-use crate::window::{Handler, Window};
+use crate::window::{Home, Window};
 use crate::worker::{Found, Want, Worker};
 
 /// How often it looks while it has nothing to show, in milliseconds.
@@ -16,18 +16,20 @@ const IDLE_MS: u32 = 1_000;
 /// How often while it follows a program.
 const BUSY_MS: u32 = 250;
 
-/// The program.
+/// The number of its shortcut.
+pub const KEYS: i32 = 1;
+
+/// The overlay.
 pub struct Overlay {
-    files: Files,
     settings: Settings,
     state: State,
     /// What the file holds.
     kept: State,
+    window: Window,
     painter: Painter,
     worker: Worker,
     when: When,
     shown: bool,
-    own: Option<Own>,
 }
 
 /// What stands at the foot when the service gives nothing, or not all.
@@ -40,62 +42,49 @@ fn trouble(found: &Found) -> Option<String> {
 }
 
 impl Overlay {
-    /// With the choices the user has made; `None` when they have not
-    /// switched it on.
-    pub fn new(
-        mut files: Files,
-        painter: Painter,
-        worker: Worker,
-        own: Option<Own>,
-    ) -> Option<Self> {
-        let settings = files.changed().filter(|settings| settings.enabled)?;
-        let state = files.state();
+    /// With the choices the user has made. It does nothing while it is
+    /// switched off.
+    pub fn new(settings: Settings, state: State, window: Window, worker: Worker) -> Self {
         let kept = state.clone();
-        let (when, shown) = (When::default(), false);
-        Some(Self { files, settings, state, kept, painter, worker, when, shown, own })
+        let (painter, when) = (Painter::default(), When::default());
+        Self { settings, state, kept, window, painter, worker, when, shown: false }
+    }
+
+    /// The choices in use.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Takes other choices.
+    pub fn choose(&mut self, settings: Settings, home: &Home) {
+        self.settings = settings;
+        self.take_keys(home);
     }
 
     /// Takes the shortcut that was chosen, and remembers when it could not.
-    fn take_shortcut(&mut self, window: &Window) {
-        self.state.shortcut_taken = !window.take_shortcut(self.settings.shortcut.key());
+    pub fn take_keys(&mut self, home: &Home) {
+        let key = self.settings.shortcut.key().filter(|_| self.settings.enabled);
+        let keys = key.map(|key| Keys { ctrl: true, alt: false, shift: true, key });
+        self.state.shortcut_taken = !home.take_keys(KEYS, keys);
     }
 
-    /// Whether it is to end because its program was replaced or removed. A
-    /// new build that does not start is tried again at the next look.
-    fn gives_way(&mut self) -> bool {
-        self.own.as_mut().is_some_and(|own| match own.look() {
-            Fate::Same => false,
-            Fate::Replaced => own.start_new(),
-            Fate::Gone => true,
-        })
-    }
-
-    fn keep(&mut self) {
+    fn keep(&mut self, files: &Files) {
         if self.state != self.kept {
-            self.files.keep(&self.state);
+            files.keep(&self.state);
             self.kept = self.state.clone();
         }
     }
-}
 
-impl Handler for Overlay {
-    fn begin(&mut self, window: &Window) {
-        self.take_shortcut(window);
-        self.keep();
-    }
-
-    fn look(&mut self, window: &Window) -> Option<u32> {
-        if self.gives_way() {
-            return None;
-        }
-        if let Some(settings) = self.files.changed() {
-            let before = std::mem::replace(&mut self.settings, settings);
-            if !settings.enabled {
-                return None;
+    /// Shows, draws anew or hides. Says after how many milliseconds it wants
+    /// to look again.
+    pub fn look(&mut self, files: &Files) -> u32 {
+        if !self.settings.enabled {
+            if std::mem::take(&mut self.shown) {
+                self.window.hide();
             }
-            if before.shortcut != settings.shortcut {
-                self.take_shortcut(window);
-            }
+            self.worker.want(None);
+            self.keep(files);
+            return IDLE_MS;
         }
         let front = front::front();
         let exclusive = front.is_some() && front::exclusive();
@@ -109,7 +98,7 @@ impl Handler for Overlay {
         self.worker.want(doing.follow.map(|pid| Want { pid, layout }));
 
         self.remember(exclusive && doing.follow.is_some(), doing.over.is_some(), found.as_ref());
-        self.keep();
+        self.keep(files);
 
         let shown = doing.over.zip(found).is_some_and(|(over, found)| {
             let mut readings = found.readings.clone();
@@ -121,17 +110,18 @@ impl Handler for Overlay {
                 && self.painter.draw(&panel, scale).is_ok_and(|picture| {
                     let size = (picture.width, picture.height);
                     let at = when::place(&over, self.settings.corner, size, scale);
-                    window.show(&picture, at).is_ok()
+                    self.window.show(&picture, at).is_ok()
                 })
         });
         if self.shown && !shown {
-            window.hide();
+            self.window.hide();
         }
         self.shown = shown;
-        Some(if doing.follow.is_some() { BUSY_MS } else { IDLE_MS })
+        if doing.follow.is_some() { BUSY_MS } else { IDLE_MS }
     }
 
-    fn shortcut(&mut self, _: &Window) {
+    /// Its shortcut was pressed: shows or hides it over what is in front.
+    pub fn switch(&mut self) {
         if let (Some(game), Some(front)) = (self.when.game(), front::front()) {
             if game.pid == front.pid {
                 when::switch(&mut self.state, game, self.shown);
@@ -160,4 +150,4 @@ impl Overlay {
 
 #[cfg(test)]
 #[path = "overlay_tests.rs"]
-mod tests;
+pub mod tests;

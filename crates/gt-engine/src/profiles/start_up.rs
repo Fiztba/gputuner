@@ -41,7 +41,7 @@ use std::sync::{Mutex, PoisonError};
 use gt_core::{GpuId, IncidentKind, Profile, Supply, TuningSource, TuningValues};
 use gt_platform::secure_dir::Trust;
 
-use super::rules;
+use super::{after_update, rules};
 use super::store::{self, StartPhase, StartRecord, StartRecords};
 use crate::tuning::store::{self as tuning_store, RaisedValue, TuningStoreError};
 use crate::tuning::{
@@ -116,6 +116,7 @@ impl Pending {
         let what = match self.source {
             TuningSource::PluggedIn => "apply when plugged in",
             TuningSource::OnBattery => "apply on battery",
+            TuningSource::AfterUpdate => "apply after the update",
             _ => "start-up apply",
         };
         format!("{what} for {}: the profile {}", self.gpu, self.profile)
@@ -303,9 +304,9 @@ fn set_phase(records: &mut StartRecords, pending: &Pending, phase: StartPhase) -
 }
 
 /// The folder a start-up apply keeps its record in.
-struct Folder<'a> {
-    dir: &'a std::path::Path,
-    trust: &'a Trust,
+pub(super) struct Folder<'a> {
+    pub(super) dir: &'a std::path::Path,
+    pub(super) trust: &'a Trust,
 }
 
 impl Folder<'_> {
@@ -317,15 +318,15 @@ impl Folder<'_> {
 
 /// What a start-up apply knows about the start it is made in.
 #[derive(Clone, Copy)]
-struct Start<'a, 'h> {
-    home: &'a Home<'h>,
+pub(super) struct Start<'a, 'h> {
+    pub(super) home: &'a Home<'h>,
     /// This run of Windows; `None` when it cannot be told.
     session: Option<u64>,
     /// What feeds the machine.
     supply: Supply,
     /// The GPUs the boot guard has just tripped on.
-    tripped: &'a [GpuId],
-    ceiling_now: CeilingNow<'a>,
+    pub(super) tripped: &'a [GpuId],
+    pub(super) ceiling_now: CeilingNow<'a>,
 }
 
 impl Tuning {
@@ -348,6 +349,10 @@ impl Tuning {
     /// profile applied. An apply that fails clears the record and leaves the
     /// profile kept, with the incident recorded.
     ///
+    /// Before that, when an update has put this service in the place of the
+    /// one that ran in the process `replaces`, a GPU gets back what was
+    /// applied to it then (`super::after_update`), and is left at that.
+    ///
     /// A raised profile is applied only while `ceiling_now` says that a
     /// ceiling of this app's is in force on the GPU, and with the `override`
     /// level only when its mark was made with it (see the module
@@ -358,6 +363,7 @@ impl Tuning {
         home: &Home<'_>,
         session: Option<u64>,
         supply: Supply,
+        replaces: Option<u32>,
         targets: impl FnOnce() -> Vec<Target<'a>>,
         ceiling_now: CeilingNow<'_>,
     ) -> Vec<String> {
@@ -392,7 +398,13 @@ impl Tuning {
         // Set aside by recovery at this start: known to the boot guard
         // above, and for no later start.
         self.start_up.forget_aside_at_start();
-        if !self.profiles.list().iter().any(|profile| profile.automatic.on(supply)) {
+        let note = replaces.and_then(|process| self.take_note(&folder, process, session, &mut lines));
+        // A plug pulled or put in during the update is a change to follow.
+        if let Some(on_mains) = note.as_ref().and_then(|note| note.on_mains) {
+            self.switching.begins_on(if on_mains { Supply::Mains } else { Supply::Battery });
+        }
+        let marked = self.profiles.list().iter().any(|profile| profile.automatic.on(supply));
+        if note.is_none() && !marked {
             // The boot guard has said why there is none any more.
             if tripped.is_empty() {
                 let nothing = "start-up apply: no profile is marked to be applied at start";
@@ -400,8 +412,25 @@ impl Tuning {
             }
             return lines;
         }
-        for target in targets() {
+        let targets = targets();
+        if let Some(note) = &note {
+            let found: Vec<GpuId> = targets.iter().map(|target| target.id.clone()).collect();
+            lines.extend(after_update::not_found(note, &found));
+        }
+        for target in targets {
             let at = Start { home, session, supply, tripped: &tripped, ceiling_now };
+            let left = note.as_ref().and_then(|note| {
+                Some((note.boot_session, note.gpus.iter().find(|left| &left.gpu == target.id)?))
+            });
+            if let Some((session, left)) = left {
+                match self.comes_back(&at, left, &target) {
+                    Ok(back) => {
+                        lines.push(self.put_on_again(home, session, left.source, back, target));
+                        continue;
+                    }
+                    Err(line) => lines.push(line),
+                }
+            }
             let line = self.start_one(&at, &records, target);
             lines.extend(line);
         }

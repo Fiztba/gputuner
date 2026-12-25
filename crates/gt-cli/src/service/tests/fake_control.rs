@@ -203,8 +203,11 @@ impl ServiceControl for FakeControl {
         })
     }
 
-    fn start(&self) -> Result<(), SvcError> {
-        self.note("start");
+    fn start(&self, arguments: &[String]) -> Result<(), SvcError> {
+        match arguments {
+            [] => self.note("start"),
+            some => self.note(&format!("start({})", some.join(" "))),
+        }
         self.check("start")?;
         let on_start = self.on_start.get();
         self.change(|registration, status| {

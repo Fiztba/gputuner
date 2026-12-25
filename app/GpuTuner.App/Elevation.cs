@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Claims;
 using System.Security.Principal;
 using GpuTuner.Ipc;
 
@@ -59,6 +60,14 @@ public static class Elevation
     /// the process runs, so it is asked once.
     /// </summary>
     public static bool IsElevated => Elevated.Value;
+
+    private static readonly Lazy<bool> Administrator = new(QueryAccount);
+
+    /// <summary>
+    /// True when this account is an administrator's, whether or not this window uses its rights:
+    /// the service lets such an account tune within factory limits.
+    /// </summary>
+    public static bool MayTune => Administrator.Value;
 
     /// <summary>The program this window runs from; null when Windows does not say.</summary>
     public static string? ProgramPath => Environment.ProcessPath;
@@ -173,6 +182,24 @@ public static class Elevation
 
     /// <summary>ERROR_CANCELLED: the user answered "No".</summary>
     private const int ErrorCancelled = 1223;
+
+    /// <summary>
+    /// Whether the token names the group of administrators in any form. An ordinary window of
+    /// such an account has it only to be denied things ("User Account Control", Microsoft Learn).
+    /// </summary>
+    private static bool QueryAccount()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var group = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null).Value;
+            return identity.Claims.Any(claim => claim.Type is ClaimTypes.GroupSid or ClaimTypes.DenyOnlySid && claim.Value == group);
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     private static bool Query()
     {

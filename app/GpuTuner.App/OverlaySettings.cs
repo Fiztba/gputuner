@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -18,8 +19,8 @@ public enum OverlayShortcut { CtrlShiftF9, CtrlShiftF10, CtrlShiftF11, CtrlShift
 
 /// <summary>
 /// The user's choices for the overlay: overlay.json beside the window's own settings. The window
-/// writes it; the overlay reads it once a second and ends when it says "off", so nothing has to
-/// be sent to it.
+/// writes it, and the icon's menu its switch; the overlay reads it once a second, so nothing has
+/// to be sent to it.
 /// </summary>
 public sealed record OverlaySettings
 {
@@ -28,6 +29,8 @@ public sealed record OverlaySettings
     internal static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
+        // A file of the user's own, which may be read: "Ctrl+Shift+1" as it is, not with \u002B in it.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
     };
@@ -43,8 +46,11 @@ public sealed record OverlaySettings
     public OverlayShortcut Shortcut { get; init; } = OverlayShortcut.CtrlShiftF10;
 
     /// <summary>The choices in <paramref name="folder"/>; the first ones when there are none or they cannot be read.</summary>
-    public static OverlaySettings Load(string folder) =>
-        UserFile.Read(Path.Combine(folder, FileName)) is { } text && Parse<OverlaySettings>(text) is { } read ? read : new();
+    public static OverlaySettings Load(string folder) => TryLoad(folder) ?? new();
+
+    /// <summary>The same, but null when there are none or they cannot be read.</summary>
+    public static OverlaySettings? TryLoad(string folder) =>
+        UserFile.Read(Path.Combine(folder, FileName)) is { } text ? Parse<OverlaySettings>(text) : null;
 
     /// <summary>Whether they were written.</summary>
     public bool Save(string folder) =>

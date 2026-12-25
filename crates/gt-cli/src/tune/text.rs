@@ -373,6 +373,11 @@ fn requested(source: &Value) -> String {
              (on_battery)"
                 .to_owned()
         }
+        Some("after_update") => {
+            "by the service after an update, from the profile that was applied before it \
+             (after_update)"
+                .to_owned()
+        }
         Some(other) => other.replace('_', " "),
         None => NA.to_owned(),
     }

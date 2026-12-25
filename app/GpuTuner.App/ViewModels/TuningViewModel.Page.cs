@@ -321,7 +321,7 @@ public sealed partial class TuningViewModel
             TuningSource.StartUp => "From " + name + " at start-up",
             TuningSource.PluggedIn => "From " + name + ", plugged in",
             TuningSource.OnBattery => "From " + name + ", on battery",
-            TuningSource.Profile => "From " + name,
+            TuningSource.Profile or TuningSource.AfterUpdate => "From " + name,
             _ when state.Profile is not null => "From " + name,
             _ => "Set by hand",
         };

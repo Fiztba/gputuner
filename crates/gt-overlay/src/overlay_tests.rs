@@ -4,6 +4,7 @@ use crate::view::Readings;
 use gt_ipc::Method;
 use serde_json::{json, Value};
 use std::time::Instant;
+use windows::core::w;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -12,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, WindowFromPoint};
 
 use crate::draw::Picture;
+use crate::window::Handler;
 
 #[test]
 fn what_the_service_does_not_give_has_a_few_words() {
@@ -37,7 +39,7 @@ impl Ask for Service {
 }
 
 /// What the screen shows there.
-fn screen(at: (i32, i32), width: u32, height: u32) -> Picture {
+pub fn screen(at: (i32, i32), width: u32, height: u32) -> Picture {
     let (w, h) = (width as i32, height as i32);
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     let mut info = BITMAPINFO {
@@ -74,6 +76,7 @@ fn screen(at: (i32, i32), width: u32, height: u32) -> Picture {
 
 /// The overlay, for two seconds; then looks at the screen and ends.
 struct Seen {
+    files: Files,
     overlay: Overlay,
     began: Instant,
     front: isize,
@@ -81,13 +84,11 @@ struct Seen {
 }
 
 impl Handler for Seen {
-    fn begin(&mut self, window: &Window) {
-        self.overlay.begin(window);
-    }
-    fn look(&mut self, window: &Window) -> Option<u32> {
-        let next = self.overlay.look(window);
+    fn begin(&mut self, _: &Home) {}
+    fn look(&mut self, _: &Home) -> Option<u32> {
+        let next = self.overlay.look(&self.files);
         if self.began.elapsed().as_secs() < 2 {
-            return next;
+            return Some(next);
         }
         let front = front::front().unwrap();
         let scale = when::scale(&front.screen, 1.0);
@@ -96,12 +97,9 @@ impl Handler for Seen {
         // SAFETY: plain questions about the desktop.
         let (now, hit) = unsafe { (GetForegroundWindow().0 as isize, WindowFromPoint(under)) };
         crate::draw::tests::show("on-screen", &screen(at, 420, 260));
-        assert_ne!(Some(hit), window.handle(), "the mouse goes through");
+        assert_ne!(Some(hit), self.overlay.window.handle(), "the mouse goes through");
         self.seen.send(self.overlay.shown && now == self.front).unwrap();
         None
-    }
-    fn shortcut(&mut self, window: &Window) {
-        self.overlay.shortcut(window);
     }
 }
 
@@ -120,13 +118,18 @@ fn a_real_window_is_seen_and_takes_nothing_from_the_one_in_front() {
     };
     write("overlay.json", json!({ "enabled": true, "shortcut": "none" }));
     write("overlay-state.json", json!({ "programs": [{ "program": program, "shown": true }] }));
-    let files = Files::new(folder.clone(), true);
+    let mut files = Files::new(folder.clone(), true);
+    let (settings, state) = (files.changed().unwrap(), files.state());
     let worker = Worker::start(|| Some(Service));
-    let overlay = Overlay::new(files, Painter::new().unwrap(), worker, None).unwrap();
     let (seen, was) = std::sync::mpsc::channel();
     // SAFETY: a plain question.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
-    crate::window::run(Box::new(Seen { overlay, began: Instant::now(), front, seen })).unwrap();
+    crate::window::run(|_| {
+        let window = Window::new(w!("GPUTuner overlay"))?;
+        let overlay = Overlay::new(settings, state, window, worker);
+        Ok(Box::new(Seen { files, overlay, began: Instant::now(), front, seen }))
+    })
+    .unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(was.recv().unwrap(), "shown, and the same window is still in front");
 }

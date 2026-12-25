@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 # Older compilers can compile correct code wrongly (rust-lang/rust#163728):
 # docs/ARCHITECTURE.md, "Compilers that get it wrong".
 edition = "2021"

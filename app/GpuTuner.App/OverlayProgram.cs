@@ -1,12 +1,11 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security;
 using Microsoft.Win32;
 
 namespace GpuTuner.App;
 
-/// <summary>What the window does with the overlay's program. Tests put their own in its place.</summary>
+/// <summary>What the window does with the program in the background: the overlay, the icon and the shortcuts. Tests put their own in its place.</summary>
 public interface IOverlayProgram
 {
     /// <summary>Whether it is installed with this window.</summary>
@@ -20,11 +19,14 @@ public interface IOverlayProgram
 
     /// <summary>Has Windows start it when the user signs in, or no longer; false when that failed.</summary>
     bool StartWithWindows(bool on);
+
+    /// <summary>Has one that runs let go of its shortcuts, so that a box gets the keys, or take them again.</summary>
+    void PauseShortcuts(bool paused);
 }
 
 /// <summary>
-/// The overlay's program beside this window's, started with this window's rights: the user's.
-/// Only a window that is not elevated uses it.
+/// The program in the background beside this window's. It is started, and entered in the user's
+/// list, with the user's ordinary rights (<see cref="UserRights"/>), whatever this window has.
 /// </summary>
 public sealed class OverlayProgram : IOverlayProgram
 {
@@ -38,8 +40,13 @@ public sealed class OverlayProgram : IOverlayProgram
     /// <summary>Its name there. Must match <c>gt_platform::OVERLAY_RUN_VALUE</c>, by which the uninstall removes it.</summary>
     public const string RunValue = "GPUTuner overlay";
 
-    /// <summary>Held by the overlay while it runs (<c>crates/gt-overlay/src/main.rs</c>).</summary>
+    /// <summary>Held by the program while it runs (<c>crates/gt-overlay/src/main.rs</c>).</summary>
     private const string MutexName = @"Local\GPUTuner2.Overlay";
+
+    /// <summary>The class of its hidden window, and the message that window takes (<c>crates/gt-overlay/src/window.rs</c>).</summary>
+    internal const string WindowClass = "GPUTuner2.Background";
+
+    internal const string PauseMessage = "GPUTuner2.Shortcuts";
 
     private readonly string? _path =
         Path.GetDirectoryName(Environment.ProcessPath) is { Length: > 0 } folder ? Path.Combine(folder, ProgramName) : null;
@@ -64,33 +71,40 @@ public sealed class OverlayProgram : IOverlayProgram
         }
     }
 
-    public bool Start()
-    {
-        if (_path is null) return false;
-        try
-        {
-            var start = new ProcessStartInfo(_path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(_path)! };
-            using var started = Process.Start(start);
-            return started is not null;
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
-        {
-            return false;
-        }
-    }
+    public bool Start() => _path is not null && UserRights.Start(_path);
 
     public bool StartWithWindows(bool on)
     {
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (on) key.SetValue(RunValue, $"\"{_path}\"");
-            else key.DeleteValue(RunValue, throwOnMissingValue: false);
-            return true;
+            return UserRights.With(() =>
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+                if (on) key.SetValue(RunValue, $"\"{_path}\"");
+                else key.DeleteValue(RunValue, throwOnMissingValue: false);
+                return true;
+            });
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException or IOException)
         {
             return false;
         }
     }
+
+    public void PauseShortcuts(bool paused)
+    {
+        // One that does not run holds none, and its window is not found.
+        var window = FindWindowW(WindowClass, null);
+        if (window != IntPtr.Zero) PostMessageW(window, RegisterWindowMessageW(PauseMessage), paused ? 1 : 0, 0);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr FindWindowW(string className, string? title);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint RegisterWindowMessageW(string name);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessageW(IntPtr window, uint message, nint w, nint l);
 }

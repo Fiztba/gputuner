@@ -29,7 +29,7 @@ const BATTERY: Automatic = Automatic { mains: false, battery: true };
 /// A run of the service on a laptop whose power limit and memory clock can
 /// be changed.
 pub(super) struct Laptop {
-    dir: PathBuf,
+    pub dir: PathBuf,
     pub controls: FakeControls,
     system: Arc<FakeSystem>,
     pub engine: Engine,
@@ -129,13 +129,13 @@ impl Laptop {
         (state.profile, state.source, state.applied)
     }
 
-    fn profile(&self, id: &str) -> Profile {
+    pub(super) fn profile(&self, id: &str) -> Profile {
         self.engine.profiles().into_iter().find(|profile| profile.id == id).expect("it is stored")
     }
 
     /// The machine goes down and Windows starts anew on `mains`; the
     /// start-up apply's lines.
-    fn crashed(self, mains: bool) -> (Self, Vec<String>) {
+    pub(super) fn crashed(self, mains: bool) -> (Self, Vec<String>) {
         let Self { dir, controls, system, engine, seconds } = self;
         drop(engine);
         controls.mem_clock().set_current(0);
@@ -147,6 +147,42 @@ impl Laptop {
         laptop.wind();
         let lines = laptop.engine.start_up_apply();
         (laptop, lines)
+    }
+
+    /// What feeds the machine from now on; nobody has looked yet.
+    pub(super) fn feed(&self, mains: bool) {
+        self.system.set(Ok(supply(mains)));
+    }
+
+    /// The service, which runs in `process`, is asked to stop: what is
+    /// applied is noted, and then put back.
+    pub(super) fn stopped(&self, process: u32) {
+        assert_eq!(self.engine.note_applied_at_stop(process), None);
+        self.engine.settle_start_up_apply(Settle::Stopped);
+        self.engine.revert(&id()).unwrap();
+    }
+
+    /// The service starts again in the run of Windows `session`, told that
+    /// it replaces the one that ran in `replaces`; the start-up apply's
+    /// lines.
+    pub(super) fn started_again(self, session: u64, replaces: Option<u32>) -> (Self, Vec<String>) {
+        let Self { dir, controls, system, engine, seconds } = self;
+        drop(engine);
+        let mut engine = engine_over(&dir, &controls, &system, session);
+        if let Some(process) = replaces {
+            engine.set_replaces(process);
+        }
+        engine.recover_tuning_at_start();
+        let laptop = Self { dir, controls, system, engine, seconds };
+        laptop.wind();
+        let lines = laptop.engine.start_up_apply();
+        (laptop, lines)
+    }
+
+    /// An update of the service that runs in `process`: both of the above.
+    pub(super) fn updated(self, process: u32, session: u64, replaces: Option<u32>) -> (Self, Vec<String>) {
+        self.stopped(process);
+        self.started_again(session, replaces)
     }
 
     pub(super) fn finish(self) {

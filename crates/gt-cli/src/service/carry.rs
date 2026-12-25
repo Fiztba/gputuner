@@ -14,6 +14,7 @@
 //! | `confirmed-writes.json` | `tuning::store::CONFIRMED_FILE` | the same |
 //! | `profiles.json` | `profiles::store::PROFILES_FILE` | the same |
 //! | `start-apply.json` | `profiles::store::START_APPLY_FILE` | the same |
+//! | `applied-at-stop.json` | `profiles::store::APPLIED_AT_STOP_FILE` | the same |
 //! | `budget.json` | `budget::file::BUDGET_FILE` | the same |
 //! | `cpu-cap-journal.json` | `cpu_cap::journal::CPU_CAP_FILE` | the same |
 //! | `proofs.json` | `ceiling::proofs::PROOFS_FILE` | the same |
@@ -49,7 +50,7 @@ use gt_engine::ceiling::files::{
 use gt_engine::ceiling::journal::{journal_file_name, OVERRIDE_FILE_PREFIX};
 use gt_engine::ceiling::proofs::PROOFS_FILE;
 use gt_engine::cpu_cap::journal::CPU_CAP_FILE;
-use gt_engine::profiles::store::{PROFILES_FILE, START_APPLY_FILE};
+use gt_engine::profiles::store::{APPLIED_AT_STOP_FILE, PROFILES_FILE, START_APPLY_FILE};
 use gt_engine::settings_store::{MAX_SETTINGS_BYTES, SETTINGS_FILE};
 use gt_engine::tuning::store::{CONFIRMED_FILE, JOURNAL_FILE, MAX_TUNING_FILE_BYTES};
 use gt_platform::secure_dir::{self, Kind, SecureDirError};
@@ -59,13 +60,14 @@ use super::{text, Progress};
 
 /// The files with one fixed name, each with the cap the engine reads it
 /// with, in the order they are carried.
-pub const FIXED_STATE_FILES: [(&str, u64); 9] = [
+pub const FIXED_STATE_FILES: [(&str, u64); 10] = [
     (BASELINE_FILE, MAX_BASELINE_BYTES),
     (SETTINGS_FILE, MAX_SETTINGS_BYTES),
     (JOURNAL_FILE, MAX_TUNING_FILE_BYTES),
     (CONFIRMED_FILE, MAX_TUNING_FILE_BYTES),
     (PROFILES_FILE, MAX_TUNING_FILE_BYTES),
     (START_APPLY_FILE, MAX_TUNING_FILE_BYTES),
+    (APPLIED_AT_STOP_FILE, MAX_TUNING_FILE_BYTES),
     (BUDGET_FILE, MAX_TUNING_FILE_BYTES),
     (CPU_CAP_FILE, MAX_TUNING_FILE_BYTES),
     (PROOFS_FILE, MAX_TUNING_FILE_BYTES),
@@ -319,6 +321,7 @@ mod tests {
             "confirmed-writes.json",
             "profiles.json",
             "start-apply.json",
+            "applied-at-stop.json",
             "budget.json",
             "cpu-cap-journal.json",
             "proofs.json",

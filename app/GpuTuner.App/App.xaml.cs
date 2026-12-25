@@ -15,14 +15,19 @@ public partial class App : Application
         // what was being done, not the window and every line the user was reading.
         DispatcherUnhandledException += OnUnhandledException;
         base.OnStartup(e);
+        // One window: a second start brings the open one to the front.
+        _single = new SingleWindow(Elevation.IsElevated, () => Dispatcher.BeginInvoke(BringToFront));
+        if (!_single.Begin())
+        {
+            End();
+            return;
+        }
+
         // The palette the system calls for, before any window (the warning too) is made; every
         // window's title bar follows it from here on (Themes/Theme.cs).
         Themes.Theme.Apply(Resources, Themes.Theme.FromSystem());
         Themes.Theme.HookTitleBars();
-        // A window that runs as administrator does not trust the per-user settings file: it
-        // neither reads nor writes it, so it never takes "the warning was acknowledged" from
-        // it and always shows the warning (UserSettings explains why).
-        Settings = UserSettings.ForWindow(Elevation.IsElevated);
+        Settings = UserSettings.Load();
         // An elevated window judges its own program and folder once, here; the dashboard shows
         // the standing line when they are not protected.
         _ = Elevation.ElevatedFromUnprotectedPlace;
@@ -40,6 +45,36 @@ public partial class App : Application
         main.Closed += (_, _) => End();
         main.Show();
     }
+
+    private SingleWindow? _single;
+
+    /// <summary>
+    /// Shows what the user last saw of this program: the question that is open, or the window.
+    /// </summary>
+    private void BringToFront()
+    {
+        if (Windows.OfType<Window>().LastOrDefault(window => window.IsVisible) is not { } last) return;
+        if (MainWindow is { WindowState: WindowState.Minimized } main) SystemCommands.RestoreWindow(main);
+        last.Activate();
+    }
+
+    /// <summary>
+    /// <paramref name="start"/>, which starts this program again in place of this window: the new
+    /// one would find this one, and give way to it.
+    /// </summary>
+    internal Func<bool> GivingWay(Func<bool> start) => () =>
+    {
+        var started = false;
+        _single?.Release();
+        try
+        {
+            return started = start();
+        }
+        finally
+        {
+            if (!started) _single?.Begin();
+        }
+    };
 
     private bool _ending;
 

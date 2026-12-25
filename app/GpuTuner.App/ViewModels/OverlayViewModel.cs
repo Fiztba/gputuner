@@ -42,8 +42,9 @@ public sealed class OverlayOption : ObservableObject
 /// The Overlay page (docs/ARCHITECTURE.md, "Milestone 5: the overlay"): on or off, the layout, the
 /// corner, the size, the shortcut. Every choice is written to the user's own file at once
 /// (<see cref="OverlaySettings"/>), where the overlay finds it; nothing goes to the service. What
-/// keeps the overlay from being seen has one bar. A window that runs as administrator neither
-/// reads nor writes the user's files and starts nothing of the user's: its page says so.
+/// keeps the overlay from being seen has one bar. A window that runs as administrator does the same
+/// with the user's ordinary rights (<see cref="UserRights"/>); only where those cannot be had does
+/// its page say to open it normally.
 /// </summary>
 public sealed class OverlayViewModel : ObservableObject
 {
@@ -60,6 +61,8 @@ public sealed class OverlayViewModel : ObservableObject
     public const string ShortcutLabel = "Show or hide over any program";
 
     public const string ShortcutTakenText = "Another program uses it.";
+
+    public const string ShortcutOfProfileText = "A profile uses it.";
 
     public const string ElevatedTitle = "Not while GPUTuner runs as administrator";
 
@@ -95,7 +98,7 @@ public sealed class OverlayViewModel : ObservableObject
 
     private readonly IOverlayProgram _program;
     private readonly string _folder;
-    private readonly Func<bool> _isElevated;
+    private readonly Func<bool> _hasUserRights;
     private readonly Func<DateTime> _now;
     private readonly Dictionary<OverlayLayout, OverlayOption> _layouts;
     private readonly Dictionary<OverlayCorner, OverlayOption> _corners;
@@ -110,13 +113,13 @@ public sealed class OverlayViewModel : ObservableObject
 
     /// <param name="program">The overlay's program, or a test's.</param>
     /// <param name="folder">The folder of the user's own files.</param>
-    /// <param name="isElevated">Whether this window runs as administrator.</param>
+    /// <param name="hasUserRights">Whether the user's own files and programs are within reach.</param>
     /// <param name="now">The time, for tests.</param>
-    public OverlayViewModel(IOverlayProgram program, string folder, Func<bool> isElevated, Func<DateTime>? now = null)
+    public OverlayViewModel(IOverlayProgram program, string folder, Func<bool> hasUserRights, Func<DateTime>? now = null)
     {
         _program = program;
         _folder = folder;
-        _isElevated = isElevated;
+        _hasUserRights = hasUserRights;
         _now = now ?? (() => DateTime.UtcNow);
         OverlayOption Layout(OverlayLayout layout, string label, string picture) =>
             new(label, () => Change(_settings with { Layout = layout }), $"pack://application:,,,/GPUTuner;component/Assets/{picture}.png");
@@ -147,10 +150,10 @@ public sealed class OverlayViewModel : ObservableObject
     /// <summary>Whether the page is in the sidebar: only where the overlay is installed beside this window.</summary>
     public bool IsListed => _program.IsThere;
 
-    /// <summary>False in a window that runs as administrator.</summary>
-    public bool CanChange => !_isElevated();
+    public bool CanChange => _hasUserRights();
 
-    public bool IsElevated => !CanChange;
+    /// <summary>A window that runs as administrator under another account than the desktop's.</summary>
+    public bool IsOutOfReach => !CanChange;
 
     public bool IsOn => _settings.Enabled;
 
@@ -180,6 +183,12 @@ public sealed class OverlayViewModel : ObservableObject
     /// <summary>The overlay runs and could not have the shortcut.</summary>
     public bool IsShortcutTaken => IsOn && _state.ShortcutTaken && _settings.Shortcut != OverlayShortcut.None;
 
+    /// <summary>Who has it instead.</summary>
+    public string ShortcutTakenBy { get; private set; } = ShortcutTakenText;
+
+    /// <summary>The keys as the page writes them.</summary>
+    internal static string TextOf(OverlayShortcut shortcut) => Array.Find(Keys, k => k.Keys == shortcut).Text;
+
     public bool HasProblem => _problem is not null;
 
     public string ProblemTitle => _problem?.Title ?? string.Empty;
@@ -206,6 +215,14 @@ public sealed class OverlayViewModel : ObservableObject
     public void Look()
     {
         if (!IsListed || !CanChange) return;
+        // The menu of the icon has the same switch.
+        if (OverlaySettings.TryLoad(_folder) is { } settings && settings != _settings)
+        {
+            _settings = settings;
+            _notStarted = false;
+            Show();
+        }
+
         _state = OverlayState.Load(_folder);
         if (IsOn && _now() - _started > StartTime) _notStarted = !_program.IsRunning;
         ShowProblem();
@@ -216,9 +233,9 @@ public sealed class OverlayViewModel : ObservableObject
     {
         var on = !IsOn;
         if (!Change(_settings with { Enabled = on })) return;
-        // Off: the overlay reads it and ends by itself.
+        // Off: the program reads it, and ends by itself unless the icon is on.
         _notStarted = false;
-        _notWithWindows = !_program.StartWithWindows(on) && on;
+        _notWithWindows = !_program.StartWithWindows(on || TraySettings.Load(_folder).Enabled) && on;
         if (on) Start();
         ShowProblem();
     }
@@ -264,6 +281,14 @@ public sealed class OverlayViewModel : ObservableObject
         Raise(nameof(ProblemTitle));
         Raise(nameof(ProblemText));
         Raise(nameof(ProblemTip));
+        if (IsShortcutTaken)
+        {
+            var tray = TraySettings.Load(_folder);
+            var ofProfile = tray.Shortcuts.Select(s => s.Keys).Append(tray.NotTuned).Contains(TextOf(_settings.Shortcut));
+            ShortcutTakenBy = tray.Enabled && ofProfile ? ShortcutOfProfileText : ShortcutTakenText;
+            Raise(nameof(ShortcutTakenBy));
+        }
+
         Raise(nameof(IsShortcutTaken));
     }
 }

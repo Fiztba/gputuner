@@ -20,7 +20,7 @@ mod version;
 const OVERLAY: programs::Program = programs::Program {
     bin: "gputuner-overlay",
     manifest: "manifests/overlay.manifest",
-    description: "GPUTuner Overlay",
+    description: "GPUTuner",
     original_filename: "gputuner-overlay.exe",
 };
 

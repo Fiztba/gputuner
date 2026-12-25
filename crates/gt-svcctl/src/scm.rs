@@ -210,9 +210,9 @@ impl ServiceControl for Scm {
         }
     }
 
-    fn start(&self) -> Result<(), SvcError> {
+    fn start(&self, arguments: &[String]) -> Result<(), SvcError> {
         let service = self.open(SERVICE_START)?;
-        write::start(*service)
+        write::start(*service, &self.name, arguments)
     }
 
     fn request_stop(&self) -> Result<(), SvcError> {

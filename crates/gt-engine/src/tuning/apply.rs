@@ -17,7 +17,7 @@ use gt_core::{
     fans_in_place, fans_present, resolve_vf, validate_fans, validate_gpu_temp_limit,
     validate_value, Applied, CapabilityState, ControlId, ControlInfo, ControlReading,
     ControlValue, FanBounds, FanPolicy, FanSetting, FansReading, InPlace, Partial, Present,
-    Profile, TuningSource, TuningValues, VfOffsets, VfSetting,
+    Profile, ProfileState, TuningSource, TuningValues, VfOffsets, VfSetting,
 };
 
 use super::boot::BootSession;
@@ -83,6 +83,18 @@ struct Checked {
     /// shape of the V/F curve, which is the offsets made from the curve read
     /// now, with the shape they were made from.
     values: TuningValues,
+}
+
+/// What a look at the hardware says about a request that is not refused.
+struct Look {
+    /// The controls as they were read.
+    read: Partial<Vec<ControlReading>>,
+    /// The same, with what is known of each.
+    seen: Vec<Seen>,
+    /// The temperatures a fan setting starts from.
+    temps: Temps,
+    /// What the check of the values came to.
+    checked: Checked,
 }
 
 /// Why nothing is applied to a GPU whose journal entry could not be looked
@@ -642,7 +654,14 @@ impl Tuning {
     /// Applies the stored profile `id` to `target`, with the source
     /// `profile`, for a client with `level`. The profile is looked up once
     /// the operation is held, so that its values cannot change between the
-    /// look and the apply. See [`Tuning::apply_locked`].
+    /// look and the apply.
+    ///
+    /// The profile is all there is afterwards: what is applied and it does
+    /// not name is put back first ([`Tuning::make_way`]). A `kept` profile
+    /// is applied with any level, also one with a limit above the factory
+    /// maximum: only `override` applies such values for the first time, which
+    /// a keep needs, and changed values make it untested. The ceiling in force
+    /// holds as ever. See [`Tuning::apply_locked`].
     pub(crate) fn apply_profile<'a>(
         &self,
         home: &Home<'_>,
@@ -661,8 +680,75 @@ impl Tuning {
         }
         let found = self.profiles.get(id);
         let profile = found.ok_or_else(|| TuningError::NoSuchProfile(id.to_owned()))?;
+        let kept = profile.state == ProfileState::Kept;
+        let level = if kept { ApplyLevel::Override } else { level };
         let request = Request::of_profile(&profile, TuningSource::Profile, level);
-        self.apply_locked(home, target, &request)
+        // Before any backend is asked for the target.
+        self.ready(home)?;
+        let target = target();
+        self.make_way(home, &target, &request)?;
+        self.apply_locked(home, move || target, &request)
+    }
+
+    /// Puts back what is applied to `target` when it holds a control that
+    /// `request` does not name, which an apply on top would leave as it is.
+    /// **Writes to hardware** then. A request that would be refused is
+    /// refused here, before anything is put back.
+    fn make_way(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+        request: &Request<'_>,
+    ) -> Result<(), TuningError> {
+        self.not_in_the_way(target, request)?;
+        let journal = self.journal().unwrap_or_default();
+        let entry = journal.entry(target.id).filter(|entry| entry.pci == target.pci);
+        let named = request.values.controls();
+        let left = |entry: &JournalEntry| entry.applied.controls().iter().any(|id| !named.contains(id));
+        if request.values.is_empty() || !entry.is_some_and(left) {
+            return Ok(());
+        }
+        let look = self.look(home, target, request)?;
+        present_values(target, &look.read, &look.checked.values)?;
+        self.revert_locked(home, target).map(|_| ())
+    }
+
+    /// What refuses `request` whatever its values are: a profile of another
+    /// GPU model, a comparison under way, values whose fate is not known.
+    fn not_in_the_way(&self, target: &Target<'_>, request: &Request<'_>) -> Result<(), TuningError> {
+        if request.profile.is_some_and(|profile| target.pci != Some(profile.gpu_model)) {
+            return Err(TuningError::GpuMismatch(GPU_MISMATCH.to_owned()));
+        }
+        // Half of the time the values it would build on are switched off.
+        if self.validation.compares(target.id) {
+            return Err(TuningError::NotAvailable(COMPARED.to_owned()));
+        }
+        if self.is_unknown(target.id) {
+            let why = self.state(target.id).last_incident.map(|incident| incident.detail);
+            let why = why.unwrap_or_else(|| "an earlier run left it in the journal".to_owned());
+            return Err(TuningError::NotAvailable(held_back(&why)));
+        }
+        Ok(())
+    }
+
+    /// Checks `request` against what the hardware reports now, its level
+    /// with it. Reads only.
+    fn look(
+        &self,
+        home: &Home<'_>,
+        target: &Target<'_>,
+        request: &Request<'_>,
+    ) -> Result<Look, TuningError> {
+        let read = target.backend.read_controls(target.id);
+        let seen = self.seen(home, target, &read);
+        let temps = temps_for(target, &read, &request.values, true);
+        let checked = validate(&seen, &read, &request.values, &temps)?;
+        if request.level < ApplyLevel::Override {
+            if let Some(first) = checked.above.first() {
+                return Err(needs_override(first));
+            }
+        }
+        Ok(Look { read, seen, temps, checked })
     }
 
     /// Applies the values of `request` to `target`: validates them against
@@ -699,35 +785,17 @@ impl Tuning {
         // Before anything is read from or written to hardware.
         self.ready(home)?;
         let target = &target();
-        if request.profile.is_some_and(|profile| target.pci != Some(profile.gpu_model)) {
-            return Err(TuningError::GpuMismatch(GPU_MISMATCH.to_owned()));
-        }
-        // Half of the time the values it would build on are switched off.
-        if self.validation.compares(target.id) {
-            return Err(TuningError::NotAvailable(COMPARED.to_owned()));
-        }
-        if self.is_unknown(target.id) {
-            let why = self.state(target.id).last_incident.map(|incident| incident.detail);
-            let why = why.unwrap_or_else(|| "an earlier run left it in the journal".to_owned());
-            return Err(TuningError::NotAvailable(held_back(&why)));
-        }
+        self.not_in_the_way(target, request)?;
 
         // 1. Validate against what the hardware reports now.
-        let read = target.backend.read_controls(target.id);
-        let seen = self.seen(home, target, &read);
-        let temps = temps_for(target, &read, values, true);
-        let Checked { unverified, above, values: resolved } = validate(&seen, &read, values, &temps)?;
+        let Look { read, seen, temps, checked } = self.look(home, target, request)?;
+        let Checked { unverified, above, values: resolved } = checked;
         // From here on the values are those that are written: a shape of the
         // V/F curve made into offsets from the curve read just now. The
         // shape as it was asked is kept beside them for the comparison with
         // a profile (`rules::carries`).
         let asked_shape = values.vf_curve.and_then(|asked| asked.shape());
         let values = &resolved;
-        if request.level < ApplyLevel::Override {
-            if let Some(first) = above.first() {
-                return Err(needs_override(first));
-            }
-        }
         // A fan setting of this app's is run by the fan loop from here on,
         // within the card's range read now. A curve or a target is never
         // written as such: the apply writes its first speed, and the journal

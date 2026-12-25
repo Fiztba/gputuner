@@ -97,8 +97,9 @@ pub struct Service {
 
 impl Service {
     /// The service as it runs for real: the app's pipe, the machine's
-    /// hardware, state in the data folder, the contract's limits.
-    pub fn real(stop: Arc<Stop>) -> Self {
+    /// hardware, state in the data folder, the contract's limits. `replaces`
+    /// is the process of the service an update has just stopped.
+    pub fn real(stop: Arc<Stop>, replaces: Option<u32>) -> Self {
         let trends = Arc::new(gt_engine::Trends::default());
         Self {
             pipe_name: gt_ipc::PIPE_NAME.to_owned(),
@@ -110,6 +111,9 @@ impl Service {
             start_engine: Arc::new(move || {
                 let mut engine = Engine::start(SamplerConfig::default(), BaselineStore::Machine)?;
                 engine.use_trends(Arc::clone(&trends));
+                if let Some(process) = replaces {
+                    engine.set_replaces(process);
+                }
                 engine.use_class_key(Arc::new(gt_engine::PlatformRegistry));
                 engine.use_power_plan(Arc::new(gt_engine::PlatformPowerPlan::writing()));
                 // The load a calibration makes, which **keeps every core

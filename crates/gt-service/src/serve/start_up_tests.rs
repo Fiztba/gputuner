@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gt_core::{GpuId, IncidentKind, Profile, ProfileState, TuningSource, TuningStatus};
-use gt_engine::profiles::store::load_profiles;
+use gt_engine::profiles::store::{load_applied_at_stop, load_profiles};
 use gt_engine::profiles::{StartPhase, BOOT_GUARD_TRIPPED, START_APPLY_FILE};
 use gt_engine::testing::FakeLimit;
 use gt_engine::tuning::store::load_journal;
@@ -52,9 +52,20 @@ impl Folder {
     /// Starts the service over this folder in the run of Windows `session`
     /// and waits until it owns its pipe.
     fn start(&self, tag: &str, timing: Timing, session: Option<u64>) -> Run {
+        self.replace(tag, timing, session, None)
+    }
+
+    /// The same, told that it replaces the service that ran in `replaces`.
+    fn replace(&self, tag: &str, timing: Timing, session: Option<u64>, replaces: Option<u32>) -> Run {
         let (dir, gpu, limit) = (self.dir.clone(), self.gpu.clone(), self.limit.clone());
         // The marker is injected before the engine is shared.
-        let start = move || Ok(in_session(tuning_engine(&dir, &gpu, &limit), session));
+        let start = move || {
+            let mut engine = in_session(tuning_engine(&dir, &gpu, &limit), session);
+            if let Some(process) = replaces {
+                engine.set_replaces(process);
+            }
+            Ok(engine)
+        };
         let run = Run::start(tag, Limits::default(), timing, start);
         wait_for("the service to own its pipe", || run.ready.load(Ordering::SeqCst));
         run
@@ -405,6 +416,44 @@ fn values_that_are_gone_after_the_two_minutes_are_not_recorded_as_survived() {
     // "stopped".
     assert!(folder.lines("is recorded as stopped").is_empty());
     assert_eq!(folder.record().map(|record| record.2), Some(StartPhase::InProgress));
+    folder.remove();
+}
+
+#[test]
+fn an_update_brings_back_what_was_applied_and_a_start_by_hand_does_not() {
+    let folder = Folder::prepared("start-update");
+    let applied = |run: &Run| client_of(run).ok::<m::GetTuningState>(folder.params()).state;
+    // Applied at the start of Windows, and noted at the stop, before it is
+    // put back.
+    let run = folder.start("start-update", fast(), Some(MONDAY));
+    assert_eq!(applied(&run).status, TuningStatus::Applied);
+    run.stop.request();
+    assert_eq!(run.outcome(), CLEAN_STOP);
+    assert_eq!(folder.limit.current(), Some(87_000));
+    let note = load_applied_at_stop(&folder.dir, &test_trust()).unwrap();
+    assert_eq!((note.process, note.gpus.len()), (std::process::id(), 1));
+
+    // Started by hand in the same run of Windows: nothing.
+    let run = folder.start("start-update-hand", fast(), Some(MONDAY));
+    assert_eq!(applied(&run).status, TuningStatus::None);
+    // Windows shuts down with nothing applied: the note stays as it was.
+    run.stop.request_shutdown();
+    assert_eq!(run.outcome(), CLEAN_STOP);
+    assert_eq!(load_applied_at_stop(&folder.dir, &test_trust()).unwrap(), note);
+
+    // Started by the update: in force before the first client is answered.
+    let run = folder.replace("start-update-new", fast(), Some(MONDAY), Some(std::process::id()));
+    let state = applied(&run);
+    assert_eq!((state.status, state.source), (TuningStatus::Applied, Some(TuningSource::StartUp)));
+    assert_eq!(state.profile.as_deref(), Some(folder.quiet.id.as_str()));
+    let line = folder.line("after the update, ");
+    assert!(line.contains("the profile `Quiet`") && line.contains("was applied"), "{line}");
+    assert!(load_applied_at_stop(&folder.dir, &test_trust()).unwrap().gpus.is_empty(), "used once");
+
+    // A shutdown of Windows leaves no note.
+    run.stop.request_shutdown();
+    assert_eq!(run.outcome(), CLEAN_STOP);
+    assert!(load_applied_at_stop(&folder.dir, &test_trust()).unwrap().gpus.is_empty());
     folder.remove();
 }
 

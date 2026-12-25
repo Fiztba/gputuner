@@ -89,7 +89,7 @@ validation, crash-safe revert, a boot guard, good telemetry and an overlay.
 | `gputuner.exe` | Rust | Command line client. Talks to the service; with `--direct` it runs the same engine in-process for read-only commands when no service is running. `gputuner service ...` installs and manages the service. |
 | `GPUTuner.exe` (installed as `gputuner-window.exe`) | C# / WPF / .NET 10 (since 2026-12-06; the runtime is inside the window, "The setup program") | The window. A pipe client only: no hardware access, runs unelevated. What needs the `override` level is disabled there with the reason and a "Restart as administrator" button, which starts a second, elevated window after Windows has asked the user. |
 | `gputuner-load.exe` (since 2026-12-21) | Rust | The load a test of a tune runs on the GPU, with answers that are known ("Milestone 3: validation"). The command line starts it from its own folder and stops it; it runs in the user's session with the user's rights, changes no setting and does not know the service. Every build holds it. |
-| `gputuner-overlay.exe` (since 2026-12-22) | Rust | Shows the frame rate and the GPU's readings over a game, in a window of its own ("Milestone 5: the overlay"). Runs in the user's session with the user's rights; a pipe client that only reads. The window starts it, and Windows does at sign-in while it is switched on. Every build holds it. |
+| `gputuner-overlay.exe` (since 2026-12-22) | Rust | The program in the background: the frame rate and the GPU's readings over a game, in a window of its own ("Milestone 5: the overlay"), and since 2026-12-24 the icon in the notification area with the profiles' shortcuts ("The tray icon and profile shortcuts"). Runs in the user's session with the user's rights; a pipe client that reads, and applies a kept profile or puts it back. The window starts it, and Windows does at sign-in while either part is switched on. Every build holds it. |
 
 The service is small and native because it runs during games: no runtime to load,
 no garbage-collection pauses, a few MB of memory.
@@ -130,7 +130,7 @@ are labelled as unverified.
 
 | What | Where | Who can touch it |
 |---|---|---|
-| Machine state: the baselines, the machine settings, the service log, the profiles and the record of the start-up apply, the tuning journal, the override's journals, proofs and firmware images, the CPU cap's journal, the budget's numbers, the record of confirmed writes, the records of tests and of the auto-tuner's search | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
+| Machine state: the baselines, the machine settings, the service log, the profiles, the record of the start-up apply and the note of what was applied at a stop, the tuning journal, the override's journals, proofs and firmware images, the CPU cap's journal, the budget's numbers, the record of confirmed writes, the records of tests and of the auto-tuner's search | Data folder: `\ProgramData\GPUTuner2\` on the Windows volume | SYSTEM and Administrators only. Everyone else reaches the data through the service. |
 | Installed programs: the service, the command line and, since 2026-11-28, the window (`gputuner-window.exe`, one file) | Program folder: `GPUTuner2` in the Program Files folder | SYSTEM and Administrators write; Users may list the folder and read and run `gputuner.exe` and `gputuner-window.exe`; of `gputuner-service.exe` they may read the attributes and security and nothing more (since 2026-11-27, see "What ordinary users may do in the program folder") |
 | The programs of a build before it is installed | Staging folder: `GPUTuner2-staged` beside the program folder, made by `service stage` | SYSTEM and Administrators only; Users can see that it is there and judge it, and nothing more |
 | The window's per-user settings (warning acknowledged, layout), and the overlay's (`overlay.json`, `overlay-state.json`) | `%LocalAppData%\GPUTuner2\` | That user |
@@ -420,8 +420,9 @@ process itself.
    path of the installed service program; no load-order group; no dependencies; no
    triggers; display name and description; failure command and reboot message deleted.
    The service's own security descriptor stays at the Windows default.
-7. *Start and verify.* The service is started and install waits for "running", which the
-   service reports only once it owns the pipe. Install takes the process id from the
+7. *Start and verify.* The service is started (with `--replaces=<process id>` when step 4 stopped a
+   running one: "What was applied before an update is applied again") and install waits for "running",
+   which the service reports only once it owns the pipe. Install takes the process id from the
    service control manager, opens the pipe at the identification level and, before
    writing anything, checks on that handle that the pipe's owner is SYSTEM or
    Administrators and that its server process is that process id. Only then does it call
@@ -1612,7 +1613,7 @@ they write a byte.
 | Finding | Was | Now |
 |---|---|---|
 | "Restart as administrator" started the window's own program elevated from whatever folder it ran in; nothing installed the window, so a program of the same user without elevation could replace its files first and run elevated | any folder | fixed as the owner decided: **the window is installed.** It is published as one file, `service stage` and `service install` carry it into the program folder as `gputuner-window.exe` (optional in a build; treated like the command line program, moved first), and "Restart as administrator" starts nothing unless the file, its folder and the folder above pass the trust check; a window already elevated from an unprotected folder says so in a standing line |
-| The elevated window read and wrote its per-user settings through a folder the same user can redirect, and a huge file ended the window at start | read whole, written always | fixed: an elevated window neither reads nor writes them; any window reads 64 KiB at most and refuses a folder or file that is a link |
+| The elevated window read and wrote its per-user settings through a folder the same user can redirect, and a huge file ended the window at start | read whole, written always | fixed: an elevated window touches them only with the user's ordinary rights ("A window that runs as administrator loses nothing"; until 2026-12-25 it neither read nor wrote them); any window reads 64 KiB at most and refuses a folder or file that is a link |
 | Keep could be pressed seconds after a reload, inside the two minutes in which a failing GPU still costs the override (and a change of 2026-11-27 would have let Keep end that guard) | accepted on trial at once | fixed as the owner decided: **Keep waits until the two minutes after a reload are over.** The refusal and the state (`keep_possible_in_s`) say how long is left, and both clients show it. "Kept" then always means that the override lasted two minutes, as after a restart of Windows |
 | An adapter that came back from a reload with a problem code while the vendor's library still answered ended the wait as "well": no check, no guard, no second restart, and a state that said a reload was under way for the rest of the run | the wait did not look at the problem code | fixed: one test of "not well" for the decision at start and for the wait. A check after a reload that could not read the power policies is now owed and tried again, where it was dropped |
 | A failure of the call that restarts the adapter was answered "nothing was restarted", although Windows may have stopped the device before the call failed | only an answer that could not be read counted as "may have restarted" | fixed: a failure of that call itself keeps the record and arms the wait |
@@ -3100,7 +3101,7 @@ Access levels. The service decides from the client's token and never trusts the 
 |---|---|---|
 | `read` | Any authenticated local user | Everything that only reads |
 | `configure` | SYSTEM, the account the service runs as, or a member of the local Administrators group (elevated or not) | Changes to the app's own stored settings that cannot raise a hardware limit: `set_adapter_rating`, and the adapter budget's methods (its numbers, switching it on and off, its calibrations, forgetting a learned limit). Switching the budget on and a calibration write the power plan's cap on the processor's frequency, which only lowers; a calibration also keeps every core busy for its length |
-| `tune` | The same accounts as `configure` (owner's decision, 2026-11-12: no elevation prompt for ordinary tuning) | Changes to hardware that stay within the machine's own limits, and profiles (milestone 2) |
+| `tune` | The same accounts as `configure` (owner's decision, 2026-11-12: no elevation prompt for ordinary tuning) | Changes to hardware that stay within the machine's own limits, and profiles (milestone 2), a kept one above the factory maximum included (since 2026-12-24) |
 | `override` | An elevated administrator: the Administrators group enabled in the token (not deny-only), the token elevated, **and its integrity level high or above** (since 2026-11-27: an elevated token whose integrity level was lowered does not count) | Changes beyond factory limits (milestone 6) |
 
 The price of `tune` without elevation is that any program running as an administrator
@@ -3112,7 +3113,7 @@ is treated as unreadable and holds `read` only.
 
 Two error codes any method can return: `starting` (hardware discovery has not finished;
 try again shortly; `hello` never returns it) and `busy` (every client slot is taken, the
-client's account already has its four connections, or the slots for clients that may
+client's account already has its six connections, or the slots for clients that may
 only read are taken; the message says which).
 
 Pipe security. Local connections only. While it runs, the service always holds one
@@ -3122,7 +3123,7 @@ client limit (16) is answered `busy` and closed. A client has 5 s to send its fi
 request. Running as LocalSystem, the service names SYSTEM as the pipe's owner.
 
 *The slots are shared* (built 2026-11-27, after the security review). **One account may
-have at most 4 sessions at a time,** by the user of its token; clients whose account the
+have at most 6 sessions at a time** (4 until the icon came), by the user of its token; clients whose account the
 service cannot read (a token offered below the impersonation level, as the command
 line's reading calls do) count together as one account. **Clients that may only read
 take at most 12 of the 16 slots,** so that 4 are always left for a client that holds
@@ -3136,7 +3137,7 @@ limit per account. Turning a client away with every slot taken costs the accept 
 half a second at most, where it could cost eleven. Left open: connections that have not
 sent their first request yet are not counted per account, so a user who keeps opening
 silent connections (each lasts 5 s at most) can still make a `tune` client's connect a
-race; and one user who withholds the token can use up the four connections that all
+race; and one user who withholds the token can use up the six connections that all
 such clients share, which turns away other users' reading calls, not anyone's changes.
 
 *Fresh reads are paced* (built 2026-11-27, the security review's last open point on the
@@ -3148,10 +3149,10 @@ thread: `get_system`, `get_report`, `get_controls`, `get_power_policies`,
 client in a loop made the service do that work as fast as it could ask, beside the
 sampler, which needs the same hardware once a second. **The clients of one account that
 hold only `read` now get 30 such reads at once and one every 100 ms after that,**
-counted for the account and not for the connection, so an account's four connections
+counted for the account and not for the connection, so an account's six connections
 share one pace; clients whose account is not known share one, as they share their
 slots. **A read that comes too soon is answered late, not refused:** its session waits
-for its turn (at most a few tenths of a second with four connections asking at once),
+for its turn (at most a few tenths of a second with six connections asking at once),
 so a client that is merely quick sees no error, and a looping one is slowed to ten
 reads a second. Only when the wait would be longer than two seconds, which takes
 connections that ask and leave without waiting, is the read answered `busy` with the
@@ -3164,8 +3165,8 @@ answered late or refused, at most one a minute.
   an override or an event says something changed, and none on a timer; a command of
   the command line asks for a few. Thirty at once leaves both alone, and ten a second
   is far above what either does and far below what a loop can ask. With the twelve
-  slots for reading clients and four connections to an account, three accounts
-  together reach thirty reads a second at the very most.
+  slots for reading clients and six connections to an account, two accounts
+  together reach twenty reads a second at the very most.
 - *Clients that hold `tune` or more are not paced,* in their reads or their changes:
   they are trusted with the hardware, and each change costs the service more than any
   read. A program that runs without elevation in an administrator's account is such a
@@ -3430,8 +3431,7 @@ thirty minutes asked for at once.
 - A step between two points of more than two and a half of the service's samples (or of the points, where those are longer)
   is a gap. A limit has no gaps: it held between two points as well.
 - An older service without the method: the page says that the installed service is older than the window, as elsewhere.
-- The time shown is kept with the user's other settings of the window (`history_minutes`), which a window that runs as
-  administrator neither reads nor writes.
+- The time shown is kept with the user's other settings of the window (`history_minutes`).
 
 **Drawn by the app,** a control beside the curve editors: no charting library, no new dependency. One colour for the
 readings, the system's accent; the limits and the axis stay quiet. A temperature's scale begins at 30 °C and the others at
@@ -4453,7 +4453,9 @@ service starts, once per boot session at most, and only if all of this holds:
   `suspect`, and the user has to apply and keep it again by hand.
 
 (Since 2026-12-22 there is a mark for mains and one for the battery, and a profile the guard tripped
-on loses its marks: "Milestone 4: a profile for each power source".)
+on loses its marks: "Milestone 4: a profile for each power source". Since 2026-12-25 what was applied
+before an update is applied again, under the same guard, beside the once per run of Windows: "What was
+applied before an update is applied again".)
 
 At most one profile per GPU model is marked "apply at start", and the mark is refused on
 a profile whose values are not all of the safe kind. A stop request or a Windows shutdown
@@ -5815,8 +5817,8 @@ the optimised build, 361 of the window's client and 1,016 of the window.
   tell counts for neither. The watch's thread hands the samples on (`applied/supply.rs`), and the change
   passes through the gate for changes to hardware.
 - *What is applied is put back first, then the profile is applied,* in one operation. An apply on top of
-  another keeps the controls the new profile does not name, which is right when somebody asks for it and
-  wrong here: the profile is to be all there is.
+  another keeps the controls the new profile does not name, which is right for values and
+  wrong here: the profile is to be all there is. (Since 2026-12-24 every apply of a profile does this.)
 - *A marked profile that cannot be applied* (not in force: a ceiling; lost before) is an incident,
   `switch_refused`; a profile meant for the other source alone goes all the same.
 - *The same guarded apply* serves the start and the switching (`apply_watched`). Each apply has two minutes
@@ -5920,6 +5922,47 @@ the wake by a program, with the look that follows it.
 *Closed the same day:* what stayed in the driver when a loss closed an apply: "A tune that is lost in part"
 under milestone 2.
 
+### What was applied before an update is applied again (2026-12-25)
+
+**The owner: "Yes, build it".** An install over a running service stops it, and a stop puts back whatever is
+applied. Until now it stayed that way: a profile applied by hand had to be applied again, and one marked to be
+applied automatically had had its one apply in this run of Windows already.
+
+**The rule.**
+
+1. *The stopping service leaves a note.* At a stop it was asked for, before anything is put back, it writes
+   `applied-at-stop.json` in the data folder: its own process id, the run of Windows, the power source the
+   profiles followed, and for each GPU what is applied (the profile, or the values where they were set by hand)
+   and where that came from. There is no note at a shutdown of Windows, at a stop because something failed,
+   and when nothing is applied.
+2. *Only an update reads it.* `service install` starts the service with the argument `--replaces=<process id>`
+   when it has itself stopped a running one, and the note counts only when that process wrote it in this run of
+   Windows. So `service stop` and `start`, a restart by Windows and a note left lying change nothing. A failed
+   install that starts the earlier program again passes the argument too.
+3. *The note is used once.* It is emptied before anything is applied. When that cannot be written, nothing is
+   applied.
+4. *Which come back.* A profile that is **kept**, tested or not: the user kept it, and it was in force a moment
+   ago. One with a limit above the factory maximum only while a ceiling of this app's is in force, as when it is
+   applied by hand. Values set by hand when each is of the kind that cannot make the GPU unstable and none is
+   above the factory maximum. A profile on trial, and a clock, a voltage or a memory clock set by hand, stay
+   off: nobody has said yet that they are good.
+5. *The boot guard covers it* like every apply of a profile that nobody asked for: its record first, settled
+   two minutes later. A profile whose record it finds unsettled at the next start of Windows is `suspect`.
+6. *Before the marked profile, and in its place.* A GPU that got back what it had is done. For every other the
+   start goes on as always.
+7. *The power source.* The profiles go on following the one in the note, so that a plug pulled during the update
+   is a change like any other, ten seconds later.
+8. *What is said.* Success: one line in the log. The window says "From <profile>", as before the update; on the
+   wire the source is `after_update` where a user had applied it, and what it was where the service had. What
+   stays off by rule 4 is a line in the log. A kept profile that should have come back and could not is an
+   incident, `start_apply_refused`, and so are values set by hand whose apply was refused.
+
+*The update that brings this restores nothing:* the version it replaces leaves no note.
+
+*As built, against fakes:* `profiles/after_update.rs` in the engine (the note, what comes back, the apply), called
+from `start_up.rs` and by the stop in `applied.rs`; `gt_platform::REPLACES_ARGUMENT` between `service install` and
+the service. A GPU the note names and the start does not find is a line in the log. *Seen on hardware* with a kept profile.
+
 ## Milestone 5: the overlay
 
 **Designed on 2026-12-22 and built the same day as a window over the game (slices A to C). The owner chose (a)
@@ -6008,7 +6051,7 @@ its small words are lost over a bright sky.
 - *The window* has a page "Overlay" with the five choices and a small picture of the layout, writes them to
   `%LocalAppData%\GPUTuner2\overlay.json`, and starts and ends the overlay. While it is on, the overlay
   starts with the user's sign-in (the user's own `Run` key); switching it off removes that. A window that runs
-  as administrator neither writes the file nor starts the overlay, by the rule of its other settings. The overlay
+  as administrator does the same with the user's ordinary rights ("A window that runs as administrator loses nothing"). The overlay
   reads the file with the same bounds (64 KiB, no links).
 - *Setup* carries the program, ends it before an update and starts it again as it does the window, and takes the `Run`
   value of the user who uninstalls with it.
@@ -6065,16 +6108,15 @@ frame limiter (a profile setting of its own, through the driver), recording and 
 - A shortcut is chosen from Ctrl+Shift with F9, F10, F11 or Insert, or none.
 - "Profile no longer applied" stands for a minute after a tune was dropped, "Service not answering" and "No
   frame rate" for as long as it is so.
-- An overlay that runs as administrator writes no file.
+- An overlay with more than the user's ordinary rights writes no file. The window never starts it so.
 - It has a window all the time, hidden while there is nothing to show; a tool window, so it is not in
   Alt+Tab. The connection to the service is closed ten seconds after it was last needed.
 
 *The page* is the last in the window's list and is there only where the overlay's program lies beside
 the window. The window writes `overlay.json`; the overlay sees the change by the file's time within a second and ends by
-itself when it was switched off. No message passes between the two. What the overlay has to tell
+itself when it was switched off, unless the icon is on. No message passes between the two but the one that pauses the shortcuts. What the overlay has to tell
 the page (the shortcut is another program's, a game in exclusive full screen, no frame rate and why) it writes to
-`overlay-state.json`, with the choices made by the shortcut (200 programs at most). In a window that runs as
-administrator the page shows only the line that says so. The pictures of the layouts are drawn by the overlay's own
+`overlay-state.json`, with the choices made by the shortcut (200 programs at most). The pictures of the layouts are drawn by the overlay's own
 code: the ignored test `the_pictures_of_the_window` writes them to `app/GpuTuner.App/Assets/`.
 
 *Install, update and uninstall.*
@@ -6087,7 +6129,7 @@ code: the ignored test `the_pictures_of_the_window` writes them to `app/GpuTuner
   renames a file in use aside, as it always has, and the next one removes it.
 - Uninstall takes the value `GPUTuner overlay` out of the `Run` key of the user who uninstalls. In another
   user's list it stays and does nothing.
-- The program has a manifest, a version ("GPUTuner Overlay" in the lists of Windows) and the app's icon,
+- The program has a manifest, a version ("GPUTuner" in the lists of Windows, "GPUTuner Overlay" until the icon came) and the app's icon,
   written by `gt-setup`'s own resource modules.
 
 *Tried without a game:* the real window over the program in front, for two seconds: it is above it, the mouse goes
@@ -6113,6 +6155,146 @@ thousand a second, where the service took half a percent of one core.
 *Over a game* that is not in exclusive full screen the window, its frame rate and the shortcut work (seen on hardware, with the
 Tuning layout). *Not tried:* the start at sign-in, and, one by one, Direct3D 12,
 Vulkan and what is left under "Not known until it is tried".
+
+## The tray icon and profile shortcuts
+
+*Designed 2026-12-24; both choices decided as recommended (owner: "Yes, build it"), and built the same day.* Switching a
+profile took the window until then: open it, go to Profiles, press Apply, close it. In a game there was no way at
+all. An icon by the clock and a shortcut for each profile do it in one step.
+
+**What was looked at first.**
+
+- *Windows' guidance:* the user is asked before an icon stays in the notification area, and can take it away through its
+  menu. A new icon starts behind the arrow; only the user can move it beside the clock (Microsoft Learn,
+  "Notifications and the Notification Area").
+- *Shortcuts for the whole system* (`RegisterHotKey`): F12 belongs to the debugger and combinations with the Windows key to
+  Windows, and one that another program holds is refused.
+- *What it costs to ask the service:* the profiles, the state of a tune and the newest sample come from its memory. None
+  of the three wakes a GPU. An account had four connections at most then, and window, overlay and command line share them.
+
+**The design.**
+
+1. *One switch, "Tray icon and shortcuts",* on the Profiles page under the list, off until the user switches it on. With it on,
+   the same card has a row for each kept profile and one for "Not tuned", each with a box for its
+   shortcut. No new page.
+2. *The menu* (right click): "Open GPUTuner"; the kept profiles with their shortcuts, the applied one ticked; "Not tuned",
+   ticked when nothing is applied; "Overlay in games"; "Exit". With several GPUs that have profiles, each GPU's name stands over
+   its own. Values applied by hand tick nothing. A left click opens the window, or brings the open one to the front.
+3. *Only kept profiles.* One that is untested, on trial, failed or suspect is applied in the window, where its trial is.
+4. *A switch replaces.* The profile is all there is afterwards: what was applied is put back first, in one operation, as when
+   the power source changes. The window's own Apply of a profile and the command line's do the same. Until then they left the
+   controls the new profile does not name as the last one set them, and the list then ticked a profile that was not all that was in force.
+5. *Shortcuts.* None is set in advance. The user clicks the box and presses the keys. Taken are Ctrl+Shift or Alt+Shift with a
+   letter, digit or function key, Ctrl+Alt (with or without Shift) with a function key, and F13 to F24 alone. Not taken: F12, the
+   Windows key, and Ctrl+Alt with a letter or digit, which types characters on many keyboards, capitals with Shift. One that another profile or the overlay has is refused with its
+   name; one that another program holds says so beside its box. While a box waits for keys the program lets go of its own.
+6. *After a shortcut* the profile's name stands at the bottom of the screen in front for a second and a half, once the
+   service has answered, because in a game nothing else shows that it worked. Refused: the name with "not applied", in amber, for four seconds.
+   After a choice in the menu nothing is shown.
+7. *What did not go as intended* is said once by a Windows notification: a choice that was refused, a tune that was dropped or set
+   aside (also one from the last run of Windows). The icon has an amber dot until its menu or the window is opened,
+   since Windows holds notifications back over a game. Nothing is said of what went well.
+8. *The pointer on the icon* shows the profile, the temperature and the power. They are asked for at that moment.
+9. *Exit* ends the program, the overlay with it, until the next sign-in or until the window is opened. What is applied stays
+   applied: the service holds it.
+10. *A user who is no administrator* has the icon without the profiles: they cannot be applied from that account.
+
+**Choice 1 (decided: a): a profile above the factory maximum.** Applying one needed an administrator who has raised their rights
+(`override`), and a program that starts at sign-in has none. (a) **A kept profile needs `tune` only,** in the tray, by shortcut and in the window. It can only have been kept after an administrator applied these
+very values; changed values make it untested again, and then the old rule holds. The service already applies such a profile by
+itself when the power source changes, once an administrator has marked it. What it gives away: any program of an
+administrator's account can switch to such a profile without a question from Windows, as it can to every other profile. A ceiling in force,
+the ranges and the power budget are checked as before. (b) It stays as it is, and the menu shows such a profile greyed.
+
+**Choice 2 (decided: a): which program.** (a) **The overlay's, for both:** one background program, one entry at sign-in,
+nothing new for setup and uninstall. It runs while either of the two is on. (b) A second program, so that either
+can be ended without the other. The window cannot do it: it takes several times the memory, and closing it is to end it.
+
+**Who does what.**
+
+- *`gputuner-overlay.exe`* keeps its file name and its `Run` value; Windows' lists show it as "GPUTuner". It gains the icon, the menu,
+  the shortcuts and the note. "The overlay only reads" ends: it asks for `apply` and `revert`, by a profile's id and never with values of its own.
+  What draws the overlay is loaded when there is something to draw. While the icon is on it asks for the state of the tune every ten
+  seconds.
+- *The menu* is Windows' own, with its items drawn by the program so that it follows the taskbar's light or dark, and with
+  their names given to screen readers (`MSAAMENUINFO`).
+- *The window* writes `tray.json` beside `overlay.json`, under the same rules: the switch, and a shortcut for each profile's id. The
+  program writes `tray-state.json`: the shortcuts it did not get and the last incident it told. A window that runs as
+  administrator has the same card.
+- *One window.* A second start brings the open window to the front and ends. A start as administrator does not make way
+  for a window without those rights.
+- *The service* gains the replacing apply and choice 1. No new method.
+
+**As built (2026-12-24, version 0.4.0).**
+
+*The service.*
+
+- `apply` with a profile's id looks at what is applied first. Where that holds a control the profile does not name, the request is
+  checked in full against the hardware, so that a refusal changes nothing, then what is applied is put back, and the
+  profile is applied, all in one operation (`Tuning::make_way`). Values sent without a profile are still added to what is applied: that
+  is what the window's sliders mean.
+- *No way leads to `kept` for raised values but an administrator's apply.* `keep` needs the profile on trial with its
+  values carried by the journal, and changed values make a profile untested. Storing raised values has always been possible with
+  `tune`; applying them for the first time is what needs `override`. One case is left: a profile kept while the factory maximum was
+  higher (before a new firmware, say) counts as kept, and still cannot go above the ceiling in force. The service's log names the values
+  above the factory maximum whoever applies them. Marking such a profile to be applied by itself still needs `override`.
+- An account may have six connections in place of four: the window, the one that takes its place as administrator, the icon, the
+  overlay, a test, and a command by hand.
+
+*The program* (`crates/gt-overlay`).
+
+- *One thread has the windows:* one that is never shown, which has the timer, the shortcuts and the icon (`window.rs`), one for the overlay
+  and one for the note. Another asks the service (`switch.rs`), on a connection of its own beside the overlay's, so that the icon never waits for
+  an answer. The menu waits a quarter of a second for a fresh one and then shows the last. While it is open the overlay goes on.
+- *A choice* is one `apply` for every GPU of the profile's model, or for the one whose name stands over it in the menu, by
+  the profile's id. "Not tuned" is a `revert`. It goes over a connection of its own at the impersonation level, opened for that
+  choice and closed after it, as the command line does for a change (`link.rs`): the service grants reading only to a client
+  that offers less, whoever it is. The connection that looks every ten seconds stays at the identification level.
+- *A refusal* is told in one short sentence that stands alone. For missing rights, a busy service and a deleted profile it is the
+  program's own; anything else is the service's sentence, without the marks round names.
+- *What is told* (`tray.rs`): each GPU's last incident, once, also over a restart of Windows; `tray-state.json` says which. What was there
+  before the icon was switched on is not told, nor what happened while it was off, nor an `apply_failed`, whose reason goes to whoever asked.
+  While the window is in front nothing is told: it says it itself.
+- *In a program with more than the user's ordinary rights* nothing is written, and the menu has no line for the overlay. The window
+  never starts it so.
+- *The taskbar made anew* (Explorer restarted, another resolution) gets a new icon.
+- *High contrast:* Windows draws the menu itself.
+- *After an install* it gives way to the new build as the overlay always has, and after an uninstall it ends.
+
+*The window.*
+
+- The card is `TrayPart` on the Profiles page. A box takes Esc as "leave it" and Delete as "none". Keys that are not accepted leave it waiting
+  and say so beside it. While it waits, the window sends the program a registered message, the one message that passes between them, and the
+  program gives every shortcut back; it takes them again when the box is left, or by itself after thirty seconds.
+- A shortcut whose profile has been deleted leaves `tray.json` with the next change, and holds nothing up until then.
+- The Overlay page follows the switch in the menu, and says "A profile uses it." where that is why it has no shortcut.
+- The entry at sign-in stays while either part is on.
+- *One window* (`SingleWindow`): a named event for each Windows session, one for a window with administrator rights and one for a window
+  without. A second start, or a click on the icon, sets it, and the open window comes to the front with the question
+  that is open in it. All a program can do with the event is that. A window that starts itself again after an update lets go of it first.
+- A row of a kept profile above the factory maximum has its Apply; Details says that switching it to apply automatically needs the
+  window to run as administrator.
+
+*A window that runs as administrator loses nothing* (owner, 2026-12-25: "Locking features behind running as admin if necessary
+makes sense, but seems very strange for the reverse to occur."). More rights only add. The first build had closed the Overlay page, the
+card and "Don't show this again" there.
+
+- *Why it was closed.* The user's files and the list of programs at sign-in can be changed by every program of the user. One that puts a
+  junction there would have a window with an administrator's rights write where it chose.
+- *How it is open* (`UserRights`). What belongs to the user is read, written and started with the user's ordinary rights, whatever the
+  window has. They are the desktop's: the window acts with the token of the process that shows the desktop for the length of
+  each read or write, and starts the background program as a child of that process, whose rights it then has. A junction leads
+  no further than the program that made it could go. Links are refused and 64 KiB is the most that is read, as before.
+- *Where they cannot be had* the page and the card say to open GPUTuner normally: the window runs under another account than
+  the desktop's, or no desktop runs.
+- *With User Account Control off* the user has one kind of rights only, and nothing to keep apart: the window and the
+  background program use them.
+- *The safety information* stays acknowledged in such a window too. Another program of the user can write that file, and so could suppress
+  the notice; it is information, and every raise has its own question.
+- *Rule for what comes:* a page may ask for an administrator's rights. It may not end because of them.
+
+**Still to be tried on a machine:** the note, a shortcut in a game and over one that runs as administrator, a sign-in and an
+uninstall with the icon on.
 
 ## Milestone 6: the auto-tuner
 
@@ -7042,7 +7224,8 @@ reports the factory value of every field the ceiling touches. `keep_override` ma
 override that is on trial `kept`; the proof cannot be kept.
 
 *The limit.* Raising a limit above the factory maximum is then an ordinary `apply` of
-`power_limit` or of a current limit, one that needs the `override` level. Everything
+`power_limit` or of a current limit, one that needs the `override` level until the
+profile that holds it is kept (since 2026-12-24). Everything
 milestone 2 says about apply, watch, revert, crashes and start-up holds for it.
 
 *Start-up* (the owner's first requirement). A profile that is `kept` and marked "apply at
@@ -8301,7 +8484,7 @@ What the planning notes of 2026-11-10 have and nothing here built or decided aga
 - *A profile for each game,* applied when it starts and put back when it ends.
 - *A frame rate limit* in a profile, through the driver's own limiter. That setting outlasts a restart of Windows, so it needs
   a way back that does too.
-- *An icon in the notification area,* and keyboard shortcuts for profiles.
+- *An icon in the notification area,* and keyboard shortcuts for profiles: built since, see "The tray icon and profile shortcuts".
 - *Readings written to a file.*
 - *The crossbar clock (XBAR):* a test of whether it gains anything, before any control for it.
 

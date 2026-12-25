@@ -167,7 +167,7 @@ fn an_upgrade_disables_stops_waits_replaces_rewrites_and_starts() {
             "request_stop",
             format!("wait_exit({OLD_PID})").as_str(),
             "create_or_rewrite",
-            "start",
+            format!("start(--replaces={OLD_PID})").as_str(),
             "connect",
             "hello",
             "gpus",
@@ -212,9 +212,20 @@ fn an_upgrade_registers_the_service_for_safe_mode_when_it_is_missing() {
     let at = |event: &str| events.iter().position(|e| e == event).unwrap();
     // After the registration is rewritten and before the start.
     assert!(at("create_or_rewrite") < at("register_for_safe_mode"), "{events:?}");
-    assert!(at("register_for_safe_mode") < at("start"), "{events:?}");
+    let start = format!("start(--replaces={OLD_PID})");
+    assert!(at("register_for_safe_mode") < at(&start), "{events:?}");
     assert_eq!(machine.ways_out.registered.get(), Some(true));
     assert!(machine.said().contains("\nRegistered the service for Safe Mode: "));
+}
+
+#[test]
+fn a_service_the_user_had_stopped_is_not_told_that_it_replaces_one() {
+    // What was applied went with the user's own stop, and stays off.
+    let machine = Machine::new("upgradestopped").with_old_install(State::Stopped);
+    install(&machine.env()).unwrap();
+    let events = machine.events();
+    let starts: Vec<&String> = events.iter().filter(|event| event.starts_with("start")).collect();
+    assert_eq!(starts, ["start"], "{events:?}");
 }
 
 #[test]

@@ -421,8 +421,8 @@ fn changed_values_take_the_results_and_the_mark_with_them() {
 fn a_test_of_other_values_beside_the_profile_is_not_the_profiles() {
     let rig = TestRig::new("test-beside");
     let limit = TuningValues { power_limit_mw: Some(120_000), ..TuningValues::default() };
-    rig.engine.apply(&id(), &limit, ApplyLevel::Tune).unwrap();
     let profile = rig.applied("Fast", 150_000, false);
+    rig.engine.apply(&id(), &limit, ApplyLevel::Tune).unwrap();
     let applied = rig.engine.tuning_state(&id()).applied.unwrap();
     assert_eq!(applied.controls().len(), 2, "{applied:?}");
     let result = rig.tested(LoadEnd::Clean);

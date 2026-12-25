@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use gt_platform::{PIPE_NAME, SERVICE_NAME};
+use gt_platform::{PIPE_NAME, REPLACES_ARGUMENT, SERVICE_NAME};
 use gt_svcctl::{exit_code_name, wait_for_state_with, StartType, State, Status, SvcError};
 
 use super::env::{desired, wanted_failure_actions, ConnectError, Env, HelloInfo, Session};
@@ -51,10 +51,16 @@ pub fn register(env: &Env<'_>, program_dir: &Path) -> Result<bool, String> {
 /// service has reported "stopped" and the process it ran in has not ended
 /// yet; Windows then refuses to start a second one. That is tried again for
 /// `env.limits.settle` and then given up as [`SvcError::AlreadyRunning`].
-pub fn start_service(env: &Env<'_>) -> Result<(), SvcError> {
+///
+/// `replaces` is the process of the service an install has just stopped:
+/// the one that starts is told so, and applies again what that one had
+/// applied.
+pub fn start_service(env: &Env<'_>, replaces: Option<u32>) -> Result<(), SvcError> {
+    let arguments: Vec<String> =
+        replaces.iter().map(|process| format!("{REPLACES_ARGUMENT}{process}")).collect();
     let started = env.clock.now();
     loop {
-        match env.control.start() {
+        match env.control.start(&arguments) {
             Ok(()) => return Ok(()),
             Err(SvcError::AlreadyRunning) => {}
             Err(error) => return Err(error),
@@ -222,8 +228,8 @@ fn wait_for_discovery(
 /// Step 7. Starts the service, waits for "running", checks who serves the
 /// pipe before writing to it, calls `hello`, and waits for hardware
 /// discovery to finish.
-pub fn start_and_verify(env: &Env<'_>) -> Result<Verified, String> {
-    start_service(env).map_err(|error| start_failure(&error))?;
+pub fn start_and_verify(env: &Env<'_>, replaces: Option<u32>) -> Result<Verified, String> {
+    start_service(env, replaces).map_err(|error| start_failure(&error))?;
     let status = wait_running(env)?;
     let pid = status.process_id.ok_or_else(|| {
         "Windows reports the service as running without saying in which process.".to_owned()
@@ -255,8 +261,13 @@ pub fn set_failure_actions(env: &Env<'_>) -> Result<(), String> {
 ///
 /// A service that was not registered before gets no failure actions here:
 /// there are none to put back, and a first start that failed must not be
-/// tried again behind the report.
-pub fn put_back(env: &Env<'_>, data_dir: &Path, existed_before: bool) -> Vec<String> {
+/// tried again behind the report. `replaces` is as for [`start_service`].
+pub fn put_back(
+    env: &Env<'_>,
+    data_dir: &Path,
+    existed_before: bool,
+    replaces: Option<u32>,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let registered = match env.control.status() {
         Ok(Some(status)) => Some(status),
@@ -285,7 +296,7 @@ pub fn put_back(env: &Env<'_>, data_dir: &Path, existed_before: bool) -> Vec<Str
         }
     }
     if status.state == State::Stopped {
-        match start_service(env) {
+        match start_service(env, replaces) {
             Ok(()) => match wait_running(env) {
                 Ok(running) => {
                     status = running;

@@ -220,6 +220,28 @@ fn a_profile_with_a_raised_value_needs_override_and_a_mark_without_it_is_not_app
     let (kept, _) = engine.keep(&id()).unwrap();
     assert_eq!(kept.state, ProfileState::Kept);
     engine.revert(&id()).unwrap();
+    // Kept: from now on `tune` is enough, within the ceiling in force.
+    engine.apply_profile(&id(), &raised.id, Tune).unwrap();
+    assert_eq!(machine.limit.current(), Some(190_000));
+    assert!(engine.holds_raised_limit(&id()));
+    engine.revert(&id()).unwrap();
+    machine.ceiling.set_power(Some(driver_with_max(185_000)));
+    let error = engine.apply_profile(&id(), &raised.id, Tune).unwrap_err();
+    assert!(matches!(&error, TuningError::OutOfRange(_)), "{error:?}");
+    machine.ceiling.set_power(Some(driver_with_max(200_000)));
+    // The same values by hand still need `override`, and so does the
+    // profile once its values were changed.
+    let error = engine.apply(&id(), &power_limit(190_000), Tune).unwrap_err();
+    assert!(matches!(&error, TuningError::NeedsOverride(_)), "{error:?}");
+    let other = ProfileDraft { id: Some(raised.id.clone()), ..draft("Raised", 189_000, false) };
+    assert_eq!(engine.put_profile(&other).unwrap().state, ProfileState::Untested);
+    let error = engine.apply_profile(&id(), &raised.id, Tune).unwrap_err();
+    assert!(matches!(&error, TuningError::NeedsOverride(_)), "{error:?}");
+    let same = ProfileDraft { id: Some(raised.id.clone()), ..draft("Raised", 190_000, false) };
+    engine.put_profile(&same).unwrap();
+    engine.apply_profile(&id(), &raised.id, Override).unwrap();
+    engine.keep(&id()).unwrap();
+    engine.revert(&id()).unwrap();
     // A mark that got there without the `override` level (a factory
     // maximum that was higher when the profile was marked, say) is passed
     // over at start, with the reason, and the boot guard's record is not

@@ -83,35 +83,9 @@ public sealed class UserSettingsTests : IDisposable
     }
 
     [Fact]
-    public void AnElevatedWindowDoesNotTakeTheAcknowledgementFromTheFile()
+    public void WhatWasWrittenIsReadAgainAndLeavesNoTemporaryFile()
     {
-        WriteFile(Acknowledged());
-        Assert.True(UserSettings.ForWindow(elevated: false, FilePath)
-            .IsWarningAcknowledged(UserSettings.CurrentWarningVersion, "hw"));
-        var elevated = UserSettings.ForWindow(elevated: true, FilePath);
-        Assert.False(elevated.IsWarningAcknowledged(UserSettings.CurrentWarningVersion, "hw"));
-        Assert.False(elevated.IsWarningAcknowledged(UserSettings.CurrentWarningVersion, null));
-    }
-
-    [Fact]
-    public void AnElevatedWindowWritesNothing()
-    {
-        var elevated = UserSettings.ForWindow(elevated: true, FilePath);
-        elevated.AcknowledgeWarning(UserSettings.CurrentWarningVersion, "hw");
-        Assert.False(elevated.Save(FilePath));
-        Assert.False(Directory.Exists(Folder));
-        // What was acknowledged stays for this run, in memory.
-        Assert.True(elevated.IsWarningAcknowledged(UserSettings.CurrentWarningVersion, "hw"));
-
-        WriteFile("{}");
-        Assert.False(elevated.Save(FilePath));
-        Assert.Equal("{}", File.ReadAllText(FilePath));
-    }
-
-    [Fact]
-    public void AWindowThatIsNotElevatedWritesAsBefore()
-    {
-        var settings = UserSettings.ForWindow(elevated: false, FilePath);
+        var settings = UserSettings.Load(FilePath);
         settings.AcknowledgeWarning(UserSettings.CurrentWarningVersion, "hw");
         Assert.True(settings.Save(FilePath));
         Assert.False(File.Exists(FilePath + ".tmp"));
@@ -127,7 +101,7 @@ public sealed class UserSettingsTests : IDisposable
         var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
         ProgramPlaceTests.MakeJunction(Folder, elsewhere);
 
-        var settings = UserSettings.ForWindow(elevated: false, FilePath);
+        var settings = UserSettings.Load(FilePath);
         settings.AcknowledgeWarning(UserSettings.CurrentWarningVersion, "hw");
         Assert.False(settings.Save(FilePath));
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
@@ -146,7 +120,7 @@ public sealed class UserSettingsTests : IDisposable
         Directory.CreateDirectory(Folder);
         var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
         ProgramPlaceTests.MakeJunction(FilePath + ".tmp", elsewhere);
-        var settings = UserSettings.ForWindow(elevated: false, FilePath);
+        var settings = UserSettings.Load(FilePath);
         Assert.False(settings.Save(FilePath));
         Assert.True(settings.KeptInMemory);
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));

@@ -103,10 +103,14 @@ public sealed partial class TuningViewModel
         _ => kind.Heading,
     };
 
-    /// <summary>The line in a profile's row when a value above its factory maximum needs the window run as administrator.</summary>
-    internal static string RaisedProfileNeedsElevation((LimitKind Kind, long Value, long? Max) raised) =>
-        "It holds " + AboveWords(raised.Kind, raised.Value, raised.Max) + ". Applying it, or marking it " +
-        "to be applied when Windows starts, needs the window to run as administrator.";
+    /// <summary>
+    /// The line in a profile's details when a value above its factory maximum needs the window run
+    /// as administrator: to apply it by itself, and until it is kept to apply it at all.
+    /// </summary>
+    internal static string RaisedProfileNeedsElevation((LimitKind Kind, long Value, long? Max) raised, bool toApply) =>
+        "It holds " + AboveWords(raised.Kind, raised.Value, raised.Max) + ". " + (toApply
+            ? "Until it is kept, applying it needs the window to run as administrator."
+            : "Switching it to apply automatically needs the window to run as administrator.");
 
     /// <summary>
     /// A profile's state in plain words, followed by the service's sentence about it where it

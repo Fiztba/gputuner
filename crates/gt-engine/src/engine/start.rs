@@ -255,6 +255,7 @@ fn assemble(
         closing: Arc::new(closing),
         power_plan: None,
         safe_mode: false,
+        replaces: None,
         calibration_load: None,
         calibration_clock: Arc::new(super::unix_now_ms),
         idle,

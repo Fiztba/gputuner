@@ -85,6 +85,13 @@ pub enum Panel {
         /// One line at the foot, in the colour of attention.
         foot: Option<String>,
     },
+    /// What a profile's shortcut did, for a moment.
+    Note {
+        /// The profile.
+        text: String,
+        /// Said beside it, in the colour of attention, when it was refused.
+        refused: Option<&'static str>,
+    },
 }
 
 impl Panel {
@@ -92,6 +99,7 @@ impl Panel {
     pub fn is_empty(&self) -> bool {
         match self {
             Panel::Line(values) => values.is_empty(),
+            Panel::Note { text, .. } => text.is_empty(),
             Panel::Card { head, rows, foot } => {
                 head.is_none() && rows.is_empty() && foot.is_none()
             }

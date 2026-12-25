@@ -30,7 +30,7 @@ pub fn start(env: &Env<'_>) -> Result<Report, ActionError> {
         progress.say(format!("The GPUTuner service is already {status}."));
         return Ok(progress.into_report());
     }
-    match verify::start_service(env) {
+    match verify::start_service(env, None) {
         Ok(()) => {}
         Err(SvcError::NotInstalled) => return Err(failed(NOT_INSTALLED.to_owned())),
         Err(error) => return Err(failed(verify::start_failure(&error))),

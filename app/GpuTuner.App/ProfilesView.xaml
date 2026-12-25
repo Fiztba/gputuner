@@ -1,6 +1,7 @@
 <UserControl x:Class="GpuTuner.App.ProfilesView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:GpuTuner.App"
              xmlns:ui="clr-namespace:GpuTuner.App.Controls"
              xmlns:vm="clr-namespace:GpuTuner.App.ViewModels">
     <!-- Profiles: named sets of limits for the selected GPU's model. Its DataContext is the
@@ -8,7 +9,7 @@
          level: one list of profiles, each with its state word where it has one, what it sets in
          short, a switch for each power source it is applied by itself on (one, "Start with Windows",
          on a PC without a battery) and Apply, Keep and Delete; then the box that saves
-         the limits as a new profile. Each profile's values in full, and the rules for starting with
+         the limits as a new profile, and the card for the tray icon and the shortcuts (TrayPart). Each profile's values in full, and the rules for starting with
          Windows, are in the Details below. The service stores the profiles; the window asks it
          to store, apply, keep or delete one, and shows what it answers. -->
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -78,7 +79,7 @@
                                                                    Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}" />
                                                 </WrapPanel>
                                                 <TextBlock Text="{Binding ShortValues}" Style="{StaticResource Caption}" TextWrapping="Wrap" />
-                                                <!-- Apply or the switch needs rights: said in a few words, the
+                                                <!-- Apply needs rights: said in a few words, the
                                                      whole sentence is in Details -->
                                                 <StackPanel Orientation="Horizontal" Margin="0,4,0,0"
                                                             Visibility="{Binding NeedsElevation, Converter={StaticResource BoolToVisibility}}">
@@ -171,6 +172,11 @@
                                Visibility="{Binding HasSaveProfileNote, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
 
+                <!-- The icon in the notification area and the profiles' shortcuts -->
+                <app:TrayPart x:Name="TrayCard" Margin="0,24,0,0"
+                              DataContext="{Binding DataContext.TrayCard, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Visibility="{Binding IsListed, Converter={StaticResource BoolToVisibility}}" />
+
                 <!-- Details: closed at first -->
                 <TextBlock Text="Details" Style="{StaticResource BodyStrong}" Margin="0,24,0,8"
                            Visibility="{Binding HasProfiles, Converter={StaticResource BoolToVisibility}}" />
@@ -201,7 +207,7 @@
                                             </TextBlock.Style>
                                         </TextBlock>
                                         <TextBlock Text="{Binding ElevationText}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                                   Visibility="{Binding NeedsElevation, Converter={StaticResource BoolToVisibility}}" />
+                                                   Visibility="{Binding HasElevationText, Converter={StaticResource BoolToVisibility}}" />
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>

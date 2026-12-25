@@ -40,6 +40,8 @@ public sealed class OverlayPageTests : IDisposable
             WithWindows.Add(on);
             return TakesTheEntry;
         }
+
+        public void PauseShortcuts(bool paused) => throw new InvalidOperationException("the page has no box for keys");
     }
 
     private readonly string _root =
@@ -52,9 +54,9 @@ public sealed class OverlayPageTests : IDisposable
 
     private string Folder => Path.Combine(_root, "GPUTuner2");
 
-    private OverlayViewModel Page(bool elevated = false)
+    private OverlayViewModel Page(bool outOfReach = false)
     {
-        var page = new OverlayViewModel(_program, Folder, () => elevated, () => _now);
+        var page = new OverlayViewModel(_program, Folder, () => !outOfReach, () => _now);
         page.Begin();
         return page;
     }
@@ -195,13 +197,13 @@ public sealed class OverlayPageTests : IDisposable
     }
 
     [Fact]
-    public void AWindowThatRunsAsAdministratorLeavesTheUsersFilesAlone()
+    public void WhereTheUsersRightsAreOutOfReachNothingIsReadOrWritten()
     {
         Page().Switch();
         _program.IsRunning = false;
         var before = Written();
-        var page = Page(elevated: true);
-        Assert.True(page.IsElevated);
+        var page = Page(outOfReach: true);
+        Assert.True(page.IsOutOfReach);
         Assert.False(page.IsOn, "not read");
         page.Switch();
         page.Layouts.Single(o => o.Label == "Tuning").IsChecked = true;
@@ -233,7 +235,7 @@ public sealed class OverlayPageTests : IDisposable
         (session.Overlay, session.UserFolder) = (_program, Folder);
     }
 
-    public static TheoryData<string> States() => ["off", "on", "exclusive", "taken", "elevated"];
+    public static TheoryData<string> States() => ["off", "on", "exclusive", "taken", "administrator", "out of reach"];
 
     [Theory]
     [MemberData(nameof(States))]
@@ -245,7 +247,8 @@ public sealed class OverlayPageTests : IDisposable
         await using var session = await TuningSession.StartAsync(s =>
         {
             Stage(s);
-            s.Elevated = state is "elevated";
+            s.Elevated = state is "administrator" or "out of reach";
+            s.UserRights = state is not "out of reach";
         }, ui: WpfHost.Ui);
         await session.Settled();
         var shots = Environment.GetEnvironmentVariable("GPUTUNER_TEST_SHOTS") is { Length: > 0 } folder ? Path.Combine(folder, "p78") : null;
@@ -287,11 +290,11 @@ public sealed class OverlayPageTests : IDisposable
     private static void Look(OverlayView page, string state)
     {
         bool Seen(string name) => ((UIElement)page.FindName(name)).Visibility == Visibility.Visible;
-        Assert.Equal(state is "elevated", Seen("ElevatedBar"));
-        Assert.Equal(state is not "elevated", Seen("Choices"));
+        Assert.Equal(state is "out of reach", Seen("ElevatedBar"));
+        Assert.Equal(state is not "out of reach", Seen("Choices"));
         Assert.Equal(state is "exclusive", Seen("ProblemBar"));
         Assert.Equal(state is "taken", Seen("TakenLine"));
-        Assert.Equal(state is not ("off" or "elevated"), ((ToggleButton)page.FindName("OnSwitch")).IsChecked);
+        Assert.Equal(state is not ("off" or "out of reach"), ((ToggleButton)page.FindName("OnSwitch")).IsChecked);
         Assert.Equal(3, Below(page).OfType<Image>().Count(p => p.Source is { Width: > 100 }));
     }
 

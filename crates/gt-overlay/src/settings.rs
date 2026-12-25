@@ -1,14 +1,17 @@
-//! The two files of the overlay, both in the user's own folder
+//! The files of this program, all in the user's own folder
 //! (`%LocalAppData%\GPUTuner2`):
 //!
-//! - `overlay.json`, the user's choices. The window writes it, the overlay
-//!   only reads it, once a second, so that a choice shows at once and
-//!   nothing has to be sent from one program to the other.
-//! - `overlay-state.json`, what the overlay has to remember and to say: the
-//!   programs it was shown or hidden over by hand, and what keeps it from
-//!   being seen. The overlay writes it, the window reads it.
+//! - `overlay.json` and `tray.json`, the user's choices. The window writes
+//!   them and they are read once a second, so that a choice shows at once
+//!   and nothing has to be sent from one program to the other. The one
+//!   choice made here is the overlay's switch, in the icon's menu.
+//! - `overlay-state.json` and `tray-state.json`, what this program has to
+//!   remember and to say: the programs the overlay was shown or hidden over
+//!   by hand and what keeps it from being seen; the shortcuts another
+//!   program holds and the incidents that were told. It writes them, the
+//!   window reads them.
 //!
-//! Neither is trusted: at most 64 KiB are read, and nothing that is a link
+//! None is trusted: at most 64 KiB are read, and nothing that is a link
 //! or a junction is opened.
 
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +20,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use gt_core::{GpuId, IncidentKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +30,10 @@ use crate::view::Layout;
 pub const SETTINGS_FILE: &str = "overlay.json";
 /// What the overlay remembers.
 pub const STATE_FILE: &str = "overlay-state.json";
+/// The user's choices for the icon and the profiles' shortcuts.
+pub const TRAY_FILE: &str = "tray.json";
+/// What the icon remembers.
+pub const TRAY_STATE_FILE: &str = "tray-state.json";
 
 /// The largest file that is read, as in the window.
 const MAX_BYTES: u64 = 64 * 1024;
@@ -161,6 +169,49 @@ impl State {
     }
 }
 
+/// The shortcut of one profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileKeys {
+    /// The profile's id.
+    pub profile: String,
+    /// The keys, as [`crate::keys::Keys`] reads them.
+    pub keys: String,
+}
+
+/// `tray.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraySettings {
+    /// Whether there is an icon, and with it the shortcuts.
+    pub enabled: bool,
+    /// The profiles that have a shortcut.
+    pub shortcuts: Vec<ProfileKeys>,
+    /// The shortcut that puts back whatever is applied.
+    pub not_tuned: Option<String>,
+}
+
+/// An incident that was told, or that was there before the icon was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    /// The GPU.
+    pub gpu: GpuId,
+    /// When the service noticed it, in seconds since 1970.
+    pub at_unix_s: u64,
+    /// What it was.
+    pub kind: IncidentKind,
+}
+
+/// `tray-state.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayState {
+    /// The keys another program holds.
+    pub taken: Vec<String>,
+    /// The newest incident told of each GPU; `None` before the icon was
+    /// ever shown, and after it was switched off.
+    pub told: Option<Vec<Told>>,
+}
+
 /// Whether something is at `path` and is a link, a junction or the like.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|found| found.file_attributes() & IS_LINK != 0)
@@ -191,34 +242,63 @@ fn read<T: DeserializeOwned>(folder: &Path, name: &str) -> Option<T> {
     serde_json::from_slice(&text).ok()
 }
 
-/// The overlay's files.
+/// The files, all in one folder.
 pub struct Files {
     folder: PathBuf,
-    /// When the choices in use were written.
+    /// When the overlay's choices in use were written.
     written: Option<SystemTime>,
+    /// When the icon's were.
+    tray_written: Option<SystemTime>,
     /// Whether the state may be written.
     writes: bool,
 }
 
 impl Files {
-    /// The files in `folder`. With `writes` off nothing is ever written: an
-    /// overlay that runs as administrator must not write where any program
-    /// of the user can have put something.
+    /// The files in `folder`. With `writes` off nothing is ever written: a
+    /// program that has more than the user's ordinary rights must not write
+    /// where any program of the user can have put something.
     pub fn new(folder: PathBuf, writes: bool) -> Self {
-        Self { folder, written: None, writes }
+        Self { folder, written: None, tray_written: None, writes }
+    }
+
+    /// Whether anything can be written.
+    pub fn writes(&self) -> bool {
+        self.writes
+    }
+
+    /// The file `name`, when it was written since `last`.
+    fn newer<T: DeserializeOwned>(&self, name: &str, last: &mut Option<SystemTime>) -> Option<T> {
+        let written = fs::symlink_metadata(self.folder.join(name)).ok()?.modified().ok()?;
+        if *last == Some(written) {
+            return None;
+        }
+        let choices = read(&self.folder, name)?;
+        *last = Some(written);
+        Some(choices)
     }
 
     /// The user's choices, when they were written since they were last read
     /// here. A file that is missing or cannot be read right now changes
     /// nothing: the window may be replacing it at this moment.
     pub fn changed(&mut self) -> Option<Settings> {
-        let written = fs::symlink_metadata(self.folder.join(SETTINGS_FILE)).ok()?.modified().ok()?;
-        if self.written == Some(written) {
-            return None;
-        }
-        let settings = read(&self.folder, SETTINGS_FILE)?;
-        self.written = Some(written);
-        Some(settings)
+        let mut last = self.written;
+        let settings = self.newer(SETTINGS_FILE, &mut last);
+        self.written = last;
+        settings
+    }
+
+    /// The same for the icon's choices.
+    pub fn tray_changed(&mut self) -> Option<TraySettings> {
+        let mut last = self.tray_written;
+        let settings = self.newer(TRAY_FILE, &mut last);
+        self.tray_written = last;
+        settings
+    }
+
+    /// Writes the overlay's choices, for its switch in the icon's menu;
+    /// false when they could not be written.
+    pub fn choose(&self, settings: &Settings) -> bool {
+        self.write(SETTINGS_FILE, settings)
     }
 
     /// What was remembered; nothing when the file is missing or damaged.
@@ -226,18 +306,31 @@ impl Files {
         read(&self.folder, STATE_FILE).unwrap_or_default()
     }
 
-    /// Writes what is to be remembered, through a second file, so that no
-    /// half of it is ever read. A failure costs a memory and is not said.
+    /// Writes what is to be remembered. A failure costs a memory and is not
+    /// said.
     pub fn keep(&self, state: &State) {
-        let (file, new) =
-            (self.folder.join(STATE_FILE), self.folder.join(format!("{STATE_FILE}.tmp")));
+        self.write(STATE_FILE, state);
+    }
+
+    /// What the icon remembered; nothing when the file is missing or damaged.
+    pub fn tray_state(&self) -> TrayState {
+        read(&self.folder, TRAY_STATE_FILE).unwrap_or_default()
+    }
+
+    /// Writes what the icon is to remember.
+    pub fn keep_tray(&self, state: &TrayState) {
+        self.write(TRAY_STATE_FILE, state);
+    }
+
+    /// Writes `name` through a second file, so that no half of it is ever
+    /// read.
+    fn write(&self, name: &str, what: &impl Serialize) -> bool {
+        let (file, new) = (self.folder.join(name), self.folder.join(format!("{name}.new")));
         if !self.writes || is_link(&self.folder) || is_link(&file) || is_link(&new) {
-            return;
+            return false;
         }
-        let Ok(text) = serde_json::to_vec_pretty(state) else { return };
-        if fs::write(&new, text).is_ok() {
-            let _ = fs::rename(&new, &file);
-        }
+        let Ok(text) = serde_json::to_vec_pretty(what) else { return false };
+        fs::write(&new, text).is_ok() && fs::rename(&new, &file).is_ok()
     }
 }
 
@@ -332,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overlay_that_runs_as_administrator_writes_nothing() {
+    fn a_program_with_more_than_the_users_rights_writes_nothing() {
         let folder = Folder::new("elevated");
         Files::new(folder.0.clone(), false).keep(&State::default());
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
@@ -351,5 +444,38 @@ mod tests {
             "programs": [], "shortcut_taken": false, "exclusive": null, "no_frames": null,
         });
         assert_eq!(state, expected);
+        let tray = TraySettings {
+            enabled: true,
+            shortcuts: vec![ProfileKeys { profile: "p-1".into(), keys: "Ctrl+Shift+1".into() }],
+            not_tuned: Some("Ctrl+Shift+0".into()),
+        };
+        let expected = serde_json::json!({
+            "enabled": true, "not_tuned": "Ctrl+Shift+0",
+            "shortcuts": [{ "profile": "p-1", "keys": "Ctrl+Shift+1" }],
+        });
+        assert_eq!(serde_json::to_value(tray).unwrap(), expected);
+        assert_eq!(serde_json::from_str::<TraySettings>("{}").unwrap(), TraySettings::default());
+        let state = TrayState {
+            taken: vec!["Ctrl+Shift+1".into()],
+            told: Some(vec![Told { gpu: GpuId::new("g0"), at_unix_s: 7, kind: IncidentKind::Dropped }]),
+        };
+        let expected = serde_json::json!({
+            "taken": ["Ctrl+Shift+1"], "told": [{ "gpu": "g0", "at_unix_s": 7, "kind": "dropped" }],
+        });
+        assert_eq!(serde_json::to_value(state).unwrap(), expected);
+    }
+
+    #[test]
+    fn the_icons_files_are_apart_from_the_overlays() {
+        let folder = Folder::new("tray");
+        let mut files = Files::new(folder.0.clone(), true);
+        assert_eq!((files.tray_changed(), files.tray_state()), (None, TrayState::default()));
+        assert!(files.choose(&Settings { enabled: true, ..Default::default() }));
+        fs::write(folder.0.join(TRAY_FILE), r#"{"enabled": true}"#).unwrap();
+        assert!(files.changed().unwrap().enabled && files.tray_changed().unwrap().enabled);
+        assert_eq!((files.changed(), files.tray_changed()), (None, None));
+        files.keep_tray(&TrayState { taken: vec!["F13".into()], told: Some(Vec::new()) });
+        assert_eq!(files.tray_state().taken, ["F13"]);
+        assert_eq!(files.state(), State::default());
     }
 }

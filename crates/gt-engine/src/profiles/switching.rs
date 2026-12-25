@@ -104,6 +104,11 @@ impl Switching {
         mem.due.clear();
     }
 
+    /// The supply the profiles follow; `None` until one is known.
+    pub(crate) fn follows(&self) -> Option<Supply> {
+        self.mem().follows
+    }
+
     /// Takes one reading of the supply. When it has changed, every one of
     /// `gpus` is due.
     pub(crate) fn saw(&self, supply: Option<Supply>, now_ms: u64, gpus: impl Fn() -> Vec<GpuId>) {

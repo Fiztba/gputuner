@@ -128,8 +128,10 @@ pub const MAX_CLIENTS: u32 = 16;
 /// of nested JSON costs many times its size once it is a tree, for every
 /// session at once (security review, 2026-11-27).
 pub const REQUEST_BYTES_BELOW_OVERRIDE: usize = 64 * 1024;
-/// Sessions one account may have at a time ([`Limits::per_account`]).
-pub const PER_ACCOUNT: u32 = 4;
+/// Sessions one account may have at a time ([`Limits::per_account`]): the
+/// window, the one that takes its place as administrator, the icon, the
+/// overlay, a test the window runs, and a command by hand.
+pub const PER_ACCOUNT: u32 = 6;
 /// Slots that clients holding no more than `read` may take together
 /// ([`Limits::read_clients`]); the rest are kept for clients that hold
 /// `tune` or more.

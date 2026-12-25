@@ -25,12 +25,13 @@
 //!
 //! The pieces:
 //!
-//! - [`store`]: `profiles.json` and `start-apply.json` in the data folder,
-//!   through the trust gate only.
+//! - [`store`]: `profiles.json`, `start-apply.json` and
+//!   `applied-at-stop.json` in the data folder, through the trust gate only.
 //! - `rules`: what a change to the list has to obey. Pure.
 //! - `ops`: storing, deleting and keeping a profile.
 //! - `start_up`: start-up apply, the boot guard and settling its record.
 //! - `switching`: the profile that follows what feeds the machine.
+//! - `after_update`: what was applied before an update, applied again.
 //!
 //! The list lives in memory next to the tuning state of the same data
 //! folder, and one operation at a time touches either. A change a client
@@ -48,6 +49,7 @@ use gt_platform::secure_dir::Trust;
 use crate::tuning::store::{self as tuning_store, JournalEntry, TuningStoreError};
 use crate::tuning::{unix_now, ApplyLevel, Home, Tuning};
 
+mod after_update;
 mod ops;
 mod rules;
 mod start_up;
@@ -61,7 +63,8 @@ pub use ops::MARK_LOST_WITH_VALUES;
 pub use rules::NOT_TESTED_AT_START;
 pub use start_up::{Settle, BOOT_GUARD_TRIPPED};
 pub use store::{
-    StartPhase, StartRecord, StartRecords, StoredProfiles, PROFILES_FILE, START_APPLY_FILE,
+    AppliedAtStop, LeftApplied, StartPhase, StartRecord, StartRecords, StoredProfiles,
+    APPLIED_AT_STOP_FILE, PROFILES_FILE, START_APPLY_FILE,
 };
 
 /// Why a profile was not stored or deleted. The texts are plain sentences

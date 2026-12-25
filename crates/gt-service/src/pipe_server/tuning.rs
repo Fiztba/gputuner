@@ -362,16 +362,19 @@ impl Session {
             .map_err(|error| failed(&asked, "not applied", &error))?;
         let (before, first) =
             (before_text(&applied.state), first_confirmed_text(&applied.first_confirmed));
-        // Only a client with `override` can have applied a value above the
-        // factory maximum; for it, the line says so.
+        // A client with `override`, or a kept profile, can have applied a
+        // value above the factory maximum; the line then says so.
         let named = match &p.what {
             m::ApplyWhat::Values(values) => Some(*values),
             m::ApplyWhat::Profile(id) => {
                 engine.profiles().into_iter().find(|profile| &profile.id == id).map(|p| p.values)
             }
         };
-        let above = match (level, named) {
-            (ApplyLevel::Override, Some(values)) => above_text(engine, &p.gpu, &values),
+        let profile = matches!(p.what, m::ApplyWhat::Profile(_));
+        let above = match named {
+            Some(values) if profile || level == ApplyLevel::Override => {
+                above_text(engine, &p.gpu, &values)
+            }
             _ => String::new(),
         };
         // What the read-back noticed without failing (a fan speed one

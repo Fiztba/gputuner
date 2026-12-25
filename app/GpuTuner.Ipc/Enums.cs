@@ -163,9 +163,10 @@ public enum TuningStatus { None, Applied, Unknown, Other }
 /// What asked for the values that are applied: a client that named the values
 /// (<see cref="Manual"/>), a client that named a profile (<see cref="Profile"/>), or the
 /// service itself: when it started (<see cref="StartUp"/>, wire <c>start_up</c>), or when the PC
-/// was plugged in or went on battery.
+/// was plugged in or went on battery, or after an update, a profile that was applied before it
+/// (<see cref="AfterUpdate"/>, wire <c>after_update</c>).
 /// </summary>
-public enum TuningSource { Manual, Profile, StartUp, PluggedIn, OnBattery, Other }
+public enum TuningSource { Manual, Profile, StartUp, PluggedIn, OnBattery, AfterUpdate, Other }
 
 /// <summary>
 /// How far a profile has been tried. <see cref="Other"/> stands for a state a newer service

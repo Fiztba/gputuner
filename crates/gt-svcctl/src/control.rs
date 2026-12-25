@@ -46,10 +46,11 @@ pub trait ServiceControl {
     /// `Some`, `on_error_stop: None` leaves that one setting as it is.
     fn set_failure_actions(&self, actions: Option<&FailureActions>) -> Result<(), SvcError>;
 
-    /// Asks Windows to start the service. Returns as soon as the start is
+    /// Asks Windows to start the service with `arguments`, which this start
+    /// alone gets: none is registered. Returns as soon as the start is
     /// under way, not when the service is running; wait with
     /// [`crate::wait_for_state`].
-    fn start(&self) -> Result<(), SvcError>;
+    fn start(&self, arguments: &[String]) -> Result<(), SvcError>;
 
     /// Sends a stop request. Returns as soon as it is sent.
     /// [`SvcError::NotRunning`] means the service was stopped already;

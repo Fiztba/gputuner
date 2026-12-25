@@ -11,7 +11,7 @@
 //! So the clients of one account that hold only `read` get
 //! [`Limits::fresh_reads_at_once`] such reads at once and one every
 //! [`Limits::fresh_read_every`] after that, counted for the account, not the
-//! connection: an account's four connections share one pace. A read that
+//! connection: an account's connections share one pace. A read that
 //! comes too soon is **answered late, not refused**: its session waits for
 //! its turn, so a client that is merely quick never sees an error. Only when
 //! the wait would be longer than [`Limits::fresh_read_wait`] (which takes

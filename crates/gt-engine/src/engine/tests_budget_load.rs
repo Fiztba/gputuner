@@ -127,6 +127,7 @@ fn no_reader_ever_sees_a_run_gone_without_its_outcome() {
     for (tag, by_cancel) in [("budget-end-seen-done", false), ("budget-end-seen-cancel", true)] {
         let rig = BudgetRig::new(tag);
         let done = AtomicBool::new(false);
+        let under_way = AtomicBool::new(false);
         let mut seen_running = false;
         std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
@@ -137,6 +138,7 @@ fn no_reader_ever_sees_a_run_gone_without_its_outcome() {
                     let state = rig.engine.budget_state();
                     reads += 1;
                     running |= state.calibration.is_some();
+                    under_way.store(running, Ordering::SeqCst);
                     // This rig had no outcome before: once the run is gone,
                     // its outcome must be there in the same state.
                     if running && state.calibration.is_none() {
@@ -154,6 +156,11 @@ fn no_reader_ever_sees_a_run_gone_without_its_outcome() {
             });
             rig.pass(0, on_battery(Some(-40_000), Some(16_000), 80));
             rig.engine.start_calibration(CalibrationStep::Reserve, WHO).unwrap();
+            // On a busy machine the reader may not have had its turn yet.
+            let patience = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !under_way.load(Ordering::SeqCst) && std::time::Instant::now() < patience {
+                std::thread::yield_now();
+            }
             let last = if by_cancel { 8 } else { 400 };
             for second in 1..=last {
                 let (rate, cpu) = if second < 45 { (-40_000, 16_000) } else { (-181_000, 150_000) };

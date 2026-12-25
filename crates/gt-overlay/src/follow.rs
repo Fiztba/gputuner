@@ -50,7 +50,8 @@ pub trait Ask {
     fn ask(&mut self, method: Method, params: Value) -> Result<Value, Refusal>;
 }
 
-fn asked<P: Serialize, R: DeserializeOwned>(
+/// Asks and reads the answer.
+pub fn asked<P: Serialize, R: DeserializeOwned>(
     service: &mut dyn Ask,
     method: Method,
     params: &P,

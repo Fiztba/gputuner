@@ -118,10 +118,15 @@ fn note_dll_search(restricted: &windows::core::Result<()>) {
 /// has come to something (see [`serve::serve_in`]); `without_pipe` says
 /// whether the run goes on when the name could not be claimed, which is so
 /// for the installed service alone, and it alone looks after its
-/// registration for Safe Mode. A panic on
+/// registration for Safe Mode. `replaces` is the process of the service an
+/// update has just stopped. A panic on
 /// this thread ends the run like any other failure; its message and
 /// location were logged by the panic hook.
-pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcome {
+pub fn run_service(
+    on_ready: impl FnOnce(),
+    without_pipe: WithoutPipe,
+    replaces: Option<u32>,
+) -> Outcome {
     let stop = process_stop();
     // Decided once, at the start of the run: in Safe Mode the service
     // removes the override and applies nothing (`safe_mode`).
@@ -130,7 +135,7 @@ pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcom
     let service = || Service {
         without_pipe,
         registration: installed.then(|| Box::new(WindowsRegistration) as Box<dyn Registration>),
-        ..Service::real(Arc::clone(&stop))
+        ..Service::real(Arc::clone(&stop), replaces)
     };
     frames::end_left_behind();
     if installed && safe_mode.is_none() {
@@ -265,7 +270,7 @@ fn run_console() -> ExitCode {
     // most likely holds it, and two services must not look after the same
     // hardware at once.
     let ready = || say(&format!("Listening on {}.", gt_ipc::PIPE_NAME));
-    let outcome = run_service(ready, WithoutPipe::Stop);
+    let outcome = run_service(ready, WithoutPipe::Stop, None);
     if outcome.reported() == Some(ServiceExit::PipeNameHeld) {
         let _ = writeln!(std::io::stderr().lock(), "{PIPE_HELD_HELP}");
     }

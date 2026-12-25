@@ -102,7 +102,7 @@ fn left_for_the_service(
         }
         (false, None) => unreachable!("left_for_the_service is called only when something was left"),
     };
-    let aftermath = verify::put_back(env, data_dir, true);
+    let aftermath = verify::put_back(env, data_dir, true, None);
     ActionError::Failed { step, message, aftermath }
 }
 

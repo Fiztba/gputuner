@@ -87,7 +87,7 @@ impl ServiceControl for FakeControl {
         panic!("waiting must not change anything");
     }
 
-    fn start(&self) -> Result<(), SvcError> {
+    fn start(&self, _arguments: &[String]) -> Result<(), SvcError> {
         panic!("waiting must not change anything");
     }
 

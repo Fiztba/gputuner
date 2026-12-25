@@ -161,6 +161,9 @@ internal sealed class TuningSession : IAsyncDisposable
     /// <summary>Whether the window counts as run as administrator; not, unless a test says otherwise.</summary>
     public bool Elevated { get; set; }
 
+    /// <summary>Whether the user's own files and programs are within reach.</summary>
+    public bool UserRights { get; set; } = true;
+
     /// <summary>What "Restart as administrator" comes to. It never starts anything.</summary>
     public ElevatedRestart RestartOutcome { get; set; } = ElevatedRestart.Declined;
 
@@ -230,6 +233,8 @@ internal sealed class TuningSession : IAsyncDisposable
             {
                 var window = new MainViewModel(session.Ui.Post, session.Service.PipeName, session.Overlay, session.UserFolder);
                 window.IsElevated = () => session.Elevated;
+                window.HasUserRights = () => session.UserRights;
+                window.MayTune = () => true;
                 if (callTimeout is { } timeout) window.TuningCard.CallTimeout = timeout;
                 window.TuningCard.AskDelete = question =>
                 {

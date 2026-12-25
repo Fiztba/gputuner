@@ -258,7 +258,9 @@ pub struct Profile {
     pub name: String,
     /// The GPU model it is for. It is never applied to another.
     pub gpu_model: PciIds,
-    /// The values it sets. A control it does not name is left as it is.
+    /// The values it sets. A control it does not name is as it was before the
+    /// app's first change while the profile is applied: applying it takes the
+    /// place of whatever was applied.
     pub values: TuningValues,
     /// When it is applied by itself. At most one profile per GPU model has
     /// the mark for a supply.

@@ -19,7 +19,7 @@ use crate::profiles::store::StartPhase;
 use crate::profiles::{ProfileError, Settle};
 use crate::testing::{fake_map, Fake, FakeCeiling, FakeControls, FakeLimit};
 use crate::tuning::store::JOURNAL_FILE;
-use crate::tuning::TuningError;
+use crate::tuning::{ApplyLevel, TuningError};
 
 /// A draft of a new profile for `g0` that holds `values`.
 fn draft(name: &str, values: TuningValues) -> ProfileDraft {
@@ -291,4 +291,45 @@ fn a_gpu_without_a_power_limit_never_has_its_map_built_for_a_look_at_its_control
     assert_eq!(limit.writes(), [80_000, 87_000]);
     drop(engine);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_profile_takes_the_place_of_all_that_was_applied() {
+    let rig = power_rig("power-profile-replaces");
+    let quiet = rig.save("Quiet", both(100_000, 200_000));
+    let desk = rig.save("Desk", power(Some(120_000), None));
+    let tight = rig.save("Tight", power(Some(150_000), None));
+    let apply = |id_of: &str| rig.engine.apply_profile(&id(), id_of, ApplyLevel::Tune);
+    apply(&quiet.id).unwrap();
+    rig.written();
+
+    // One that names less: what it does not name goes back first.
+    let applied = apply(&desk.id).unwrap();
+    assert_eq!(rig.written(), [(LIMIT, 175_000), (BUDGET, 305_000), (LIMIT, 120_000)]);
+    let state = applied.state;
+    assert_eq!((state.applied, state.before), (Some(desk.values), Some(power(Some(175_000), None))));
+    assert_eq!(state.profile.as_deref(), Some(desk.id.as_str()));
+    assert_eq!(rig.profile_state(&quiet.id), (ProfileState::Untested, None));
+
+    // One that names all that is applied is written over it.
+    apply(&quiet.id).unwrap();
+    assert_eq!(rig.written(), [(LIMIT, 100_000), (BUDGET, 200_000)]);
+
+    // One that is refused leaves everything as it is.
+    rig.controls.power_limit().set_range(Some(5_000), Some(140_000), Some(140_000));
+    let before = rig.state();
+    let error = apply(&tight.id).unwrap_err();
+    assert!(matches!(error, TuningError::OutOfRange(_)), "{error:?}");
+    rig.controls.power_limit().set_range(Some(5_000), Some(175_000), Some(175_000));
+    rig.controls.power_limit().set_writable(false);
+    apply(&tight.id).unwrap_err();
+    rig.controls.power_limit().set_writable(true);
+    assert!(rig.written().is_empty());
+    assert_eq!(rig.state(), before);
+
+    // Values named by hand still go on top of what is there.
+    let by_hand = rig.engine.apply(&id(), &power(Some(130_000), None), ApplyLevel::Tune).unwrap();
+    assert_eq!(by_hand.state.applied, Some(both(130_000, 200_000)));
+    rig.engine.revert(&id()).unwrap();
+    rig.finish();
 }

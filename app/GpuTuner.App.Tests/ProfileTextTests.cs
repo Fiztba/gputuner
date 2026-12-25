@@ -43,6 +43,7 @@ public sealed class ProfileTextTests
     [InlineData("start_up", "at start-up, from the profile Quiet", "From the profile Quiet at start-up")]
     [InlineData("plugged_in", "when plugged in, from the profile Quiet", "From the profile Quiet, plugged in")]
     [InlineData("on_battery", "on battery, from the profile Quiet", "From the profile Quiet, on battery")]
+    [InlineData("after_update", "after an update, from the profile Quiet", "From the profile Quiet")]
     public void WhatTheServiceAppliedByItselfSaysWhen(string wire, string details, string page)
     {
         var source = JsonSerializer.Deserialize<TuningSource>($"\"{wire}\"", JsonOptions.Wire);

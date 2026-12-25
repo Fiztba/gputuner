@@ -84,8 +84,9 @@ public sealed partial class TuningViewModel
         var name = row.Name;
         var kinds = KindsOf(row.Profile.Values);
         var curve = CurveControl();
-        // A profile above the factory maximum is refused in the service's words: it says what it needs.
-        var raised = Raised(row.Profile, Selected()) is not null;
+        // One above the factory maximum that is not kept is refused in the service's words: it says
+        // what it needs.
+        var raised = row.Profile.State != ProfileState.Kept && Raised(row.Profile, Selected()) is not null;
         return RunAsync(client, gpu, new CardCall(
             Methods.Apply,
             async (service, ct) =>

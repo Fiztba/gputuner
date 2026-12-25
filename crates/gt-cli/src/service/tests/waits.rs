@@ -139,7 +139,7 @@ fn a_start_windows_refuses_while_the_old_process_ends_is_tried_again() {
     machine.hooks.process_opens.set(false);
     machine.control.start_refusals.set(3);
     install(&machine.env()).unwrap();
-    let starts = machine.events().iter().filter(|e| *e == "start").count();
+    let starts = machine.events().iter().filter(|e| e.starts_with("start(")).count();
     assert_eq!(starts, 4, "{:?}", machine.events());
     assert_eq!(machine.control.running_pid(), Some(NEW_PID));
 

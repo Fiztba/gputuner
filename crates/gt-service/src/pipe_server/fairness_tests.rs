@@ -51,8 +51,8 @@ fn assert_closed(client: &mut Client) {
 #[test]
 fn the_contracts_numbers_are_the_defaults() {
     let limits = Limits::default();
-    assert_eq!((limits.max_clients, limits.per_account, limits.read_clients), (16, 4, 12));
-    assert_eq!((MAX_CLIENTS, PER_ACCOUNT, READ_CLIENTS), (16, 4, 12));
+    assert_eq!((limits.max_clients, limits.per_account, limits.read_clients), (16, 6, 12));
+    assert_eq!((MAX_CLIENTS, PER_ACCOUNT, READ_CLIENTS), (16, 6, 12));
     assert_eq!(limits.turn_away, Duration::from_millis(500));
     assert!(limits.turn_away < limits.first_request && limits.turn_away < limits.linger);
 }
@@ -107,34 +107,34 @@ fn the_refusals_say_why_in_a_sentence() {
 }
 
 #[test]
-fn a_fifth_session_of_one_account_is_refused_while_another_account_still_connects() {
+fn a_seventh_session_of_one_account_is_refused_while_another_account_still_connects() {
     const ONE: &str = "S-1-5-21-10-20-30-1101";
     const OTHER: &str = "S-1-5-21-10-20-30-1102";
-    let mut turns: Vec<Arc<Identify>> = (0..5).map(|_| standard_user(ONE)).collect();
+    let mut turns: Vec<Arc<Identify>> = (0..7).map(|_| standard_user(ONE)).collect();
     turns.push(standard_user(OTHER));
     let server = Server::start("fair-account", Some(engine(None)), in_turn(turns));
-    let mut four: Vec<Client> = (0..4).map(|_| greeted(&server)).collect();
+    let mut six: Vec<Client> = (0..6).map(|_| greeted(&server)).collect();
 
-    let mut fifth = server.connect();
-    let error = fifth.refused(m::GetSystem::NAME, json!({}));
+    let mut seventh = server.connect();
+    let error = seventh.refused(m::GetSystem::NAME, json!({}));
     assert_eq!(error.code, ErrorCode::Busy);
-    assert_eq!(error.message, Refusal::Account { known: true, most: 4 }.message());
-    assert!(error.message.contains("already has 4 connections open"), "{}", error.message);
-    assert_closed(&mut fifth);
-    drop(fifth);
+    assert_eq!(error.message, Refusal::Account { known: true, most: 6 }.message());
+    assert!(error.message.contains("already has 6 connections open"), "{}", error.message);
+    assert_closed(&mut seventh);
+    drop(seventh);
     // It gave its slot back.
-    wait_for("the refused session to end", || server.ctx.sessions.live() == 4);
+    wait_for("the refused session to end", || server.ctx.sessions.live() == 6);
     let logged = crate::log::capture::containing(&format!("a connection of {ONE} was answered `busy`"));
     assert_eq!(logged.len(), 1, "{logged:?}");
 
-    // Another account is served, and so are the four.
+    // Another account is served, and so are the six.
     let mut other = greeted(&server);
     other.ok::<m::GetSystem>(json!({}));
-    for client in &mut four {
+    for client in &mut six {
         client.ok::<m::GetSettings>(json!({}));
     }
-    assert_eq!(server.ctx.sessions.admitted(), (5, 5));
-    drop((four, other));
+    assert_eq!(server.ctx.sessions.admitted(), (7, 7));
+    drop((six, other));
     wait_for("every session to end", || server.ctx.sessions.admitted() == (0, 0));
     server.stop();
 }

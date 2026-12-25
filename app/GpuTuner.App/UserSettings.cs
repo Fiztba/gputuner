@@ -8,21 +8,12 @@ namespace GpuTuner.App;
 /// Only the window reads or writes this file; the service never depends on it.
 /// </summary>
 /// <remarks>
-/// <para>
-/// <b>An elevated window does not trust this file.</b> Any program of the same user can write
-/// it, make it any size, or turn the folder into a junction that sends a write somewhere
-/// else, and a window that runs as administrator would then be writing with administrator
-/// rights where that program chose. So a window that runs as administrator
-/// (<see cref="ForWindow"/> with <c>elevated</c> true) neither reads nor writes it: it starts
-/// from the defaults, so it never takes "the warning was acknowledged" from the file and
-/// always shows the warning, and <see cref="Save"/> writes nothing for it.
-/// </para>
-/// <para>
-/// A window that is not elevated reads at most <see cref="MaxBytes"/> (a larger file counts as
-/// unreadable, like a corrupt one, and no failure of reading or parsing escapes), and writes as
-/// before, except that it refuses a settings folder or file that is a junction or link: it then
-/// keeps its settings in memory for that run and says nothing.
-/// </para>
+/// Any program of the same user can write this file, make it any size, or turn the folder into a
+/// junction that sends a write somewhere else. So it is read and written with the user's ordinary
+/// rights, also by a window that runs as administrator (<see cref="UserFile"/>). At most
+/// <see cref="MaxBytes"/> are read (a larger file counts as unreadable, like a corrupt one, and no
+/// failure of reading or parsing escapes). A settings folder or file that is a junction or link is
+/// refused: the window then keeps its settings in memory for that run and says nothing.
 /// </remarks>
 public sealed class UserSettings
 {
@@ -41,9 +32,6 @@ public sealed class UserSettings
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
-    /// <summary>Set for a window that runs as administrator: nothing is ever written.</summary>
-    private bool _neverWrite;
-
     /// <summary>Set once a write was refused for a junction or link: the rest of this run keeps the settings in memory.</summary>
     private bool _inMemoryOnly;
 
@@ -61,7 +49,7 @@ public sealed class UserSettings
         "GPUTuner2", "settings.json");
 
     /// <summary>True when <see cref="Save"/> writes nothing for the rest of this run.</summary>
-    internal bool KeptInMemory => _neverWrite || _inMemoryOnly;
+    internal bool KeptInMemory => _inMemoryOnly;
 
     /// <summary>
     /// True when the warning may be skipped. A null <paramref name="hardwareKey"/> means the
@@ -78,13 +66,6 @@ public sealed class UserSettings
         AcknowledgedWarningVersion = warningVersion;
         AcknowledgedHardwareKey = hardwareKey;
     }
-
-    /// <summary>
-    /// The settings of this window. Elevated: the defaults, never read from the file and never
-    /// written (see the remarks of this class). Otherwise <see cref="Load"/>. Never throws.
-    /// </summary>
-    public static UserSettings ForWindow(bool elevated, string? path = null) =>
-        elevated ? new UserSettings { _neverWrite = true } : Load(path);
 
     /// <summary>
     /// Loads settings; a missing, unreadable, corrupt or too large (over <see cref="MaxBytes"/>)
@@ -107,9 +88,9 @@ public sealed class UserSettings
 
     /// <summary>
     /// Writes through a temporary file so a crash cannot leave a half-written file. Writes
-    /// nothing for a window that runs as administrator, nor once a junction or link was found
-    /// where the folder, the file or the temporary file belongs (the settings then stay in
-    /// memory for this run). Returns whether the file was written. Never throws.
+    /// nothing once a junction or link was found where the folder, the file or the temporary file
+    /// belongs (the settings then stay in memory for this run). Returns whether the file was
+    /// written. Never throws.
     /// </summary>
     public bool Save(string? path = null)
     {

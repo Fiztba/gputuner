@@ -87,7 +87,10 @@ fn version_text(hello: &HelloInfo) -> String {
 /// the folders in `carry_from` (data folders set aside while a service is
 /// registered). The first failure is returned with the name of its step.
 /// `made_safe_mode` is set once step 6b has made a Safe Mode registration
-/// that was not there before, which a later failure undoes.
+/// that was not there before, which a later failure undoes. `replaces` is
+/// set to the process of the service step 4 stopped: whichever program is
+/// started after it is told, so that what was applied is applied again.
+#[allow(clippy::too_many_arguments)]
 fn later_steps(
     env: &Env<'_>,
     checked: &Checked,
@@ -95,6 +98,7 @@ fn later_steps(
     existing: Option<&(Registration, Status)>,
     carry_from: &[std::path::PathBuf],
     made_safe_mode: &mut bool,
+    replaces: &mut Option<u32>,
     progress: &mut Progress<'_>,
 ) -> Result<Done, StepFailure> {
     let program_dir = checked.program_dir.as_path();
@@ -105,6 +109,7 @@ fn later_steps(
         stop::disable(env).map_err(step)?;
     }
     let stopped = stop::stop_and_wait(env).map_err(step)?;
+    *replaces = stopped.process_id;
     let what_was_done = match (existing, stopped.process_id) {
         (None, _) => "No service is registered yet".to_owned(),
         (Some(_), Some(pid)) => format!("Stopped the old service (process id {pid})"),
@@ -167,7 +172,7 @@ fn later_steps(
     *made_safe_mode = safe_mode::register(env, progress).map_err(|m| (safe_mode::STEP, m))?;
 
     // Step 7: start, and check that this service is the one answering.
-    let verified = verify::start_and_verify(env).map_err(|m| (verify::STEP_START, m))?;
+    let verified = verify::start_and_verify(env, *replaces).map_err(|m| (verify::STEP_START, m))?;
     let hello = &verified.hello;
     let protocol = hello.protocol_version.map_or_else(String::new, |v| format!(", protocol {v}"));
     let build = hello.build.as_deref().map_or_else(String::new, |b| format!(", build {b}"));
@@ -309,7 +314,7 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         );
     }
 
-    let mut made_safe_mode = false;
+    let (mut made_safe_mode, mut replaces) = (false, None);
     let done = later_steps(
         env,
         &checked,
@@ -317,6 +322,7 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
         existing.as_ref(),
         &set_aside,
         &mut made_safe_mode,
+        &mut replaces,
         &mut progress,
     );
     match done {
@@ -338,7 +344,8 @@ pub fn install(env: &Env<'_>) -> Result<Report, InstallError> {
             if made_safe_mode {
                 aftermath.push(safe_mode::undo(env));
             }
-            aftermath.extend(verify::put_back(env, &checked.data_dir, existing.is_some()));
+            let existed = existing.is_some();
+            aftermath.extend(verify::put_back(env, &checked.data_dir, existed, replaces));
             Err(InstallError::Failed { step, message, aftermath })
         }
     }

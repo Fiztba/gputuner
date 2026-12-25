@@ -254,6 +254,9 @@ pub struct Engine {
     power_plan: Option<Arc<dyn crate::cpu_cap::PowerPlan>>,
     /// Whether Windows runs in Safe Mode ([`Engine::set_safe_mode`]).
     safe_mode: bool,
+    /// The process of the service this one has replaced, after an update
+    /// ([`Engine::set_replaces`]).
+    replaces: Option<u32>,
     /// The load a calibration makes. `None` until it is given one
     /// ([`Engine::use_calibration_load`]): no engine keeps the cores busy
     /// unless it is told to.
@@ -625,6 +628,8 @@ mod tests_sharing;
 mod tests_startup;
 #[cfg(test)]
 mod tests_switching;
+#[cfg(test)]
+mod tests_after_update;
 #[cfg(test)]
 mod tests_startup_same_run;
 #[cfg(test)]

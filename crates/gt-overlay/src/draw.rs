@@ -8,7 +8,10 @@
 //! `IDWriteFactory::CreateEllipsisTrimmingSign`,
 //! `IWICImagingFactory::CreateBitmap`, `IWICBitmapSource::CopyPixels`.
 
+use std::cell::OnceCell;
+
 use windows::core::{w, Result, HSTRING};
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -90,8 +93,13 @@ enum At {
     Right(f32),
 }
 
-/// Draws panels. Lives on one thread.
-pub struct Painter {
+/// Draws panels. Lives on one thread, and opens Windows' drawing with the
+/// first picture: a program that only has an icon never does.
+#[derive(Default)]
+pub struct Painter(OnceCell<Open>);
+
+/// Windows' drawing, opened.
+struct Open {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
@@ -99,13 +107,23 @@ pub struct Painter {
 
 /// What one picture is drawn with.
 struct Pen<'a> {
-    painter: &'a Painter,
+    painter: &'a Open,
     target: ID2D1RenderTarget,
 }
 
 impl Painter {
+    /// Draws `panel`, `scale` pixels for each of the design's.
+    pub fn draw(&self, panel: &Panel, scale: f32) -> Result<Picture> {
+        if self.0.get().is_none() {
+            let _ = self.0.set(Open::new()?);
+        }
+        self.0.get().map_or_else(|| Err(E_FAIL.into()), |open| open.draw(panel, scale))
+    }
+}
+
+impl Open {
     /// Opens Windows' drawing on this thread.
-    pub fn new() -> Result<Self> {
+    fn new() -> Result<Self> {
         // SAFETY: plain calls that give an object or an error. COM stays
         // open for as long as the thread lives.
         unsafe {
@@ -163,6 +181,11 @@ impl Painter {
                 }
                 Ok((width, STRIP_HEIGHT))
             }
+            Panel::Note { text, refused } => {
+                let more = refused.map_or(Ok(0.0), |why| self.width(why, NOTE_MORE))?;
+                let gap = if refused.is_some() { NOTE_GAP } else { 0.0 };
+                Ok((2.0 * NOTE_SIDE + self.width(text, NOTE_TEXT)? + gap + more, NOTE_HEIGHT))
+            }
             Panel::Card { head, rows, foot } => {
                 let mut height = 2.0 * CARD_TOP;
                 if head.is_some() {
@@ -176,8 +199,7 @@ impl Painter {
         }
     }
 
-    /// Draws `panel`, `scale` pixels for each of the design's.
-    pub fn draw(&self, panel: &Panel, scale: f32) -> Result<Picture> {
+    fn draw(&self, panel: &Panel, scale: f32) -> Result<Picture> {
         let (across, down) = self.size(panel)?;
         // A panel is a few hundred pixels at any scale there is.
         let (width, height) = ((across * scale).ceil() as u32, (down * scale).ceil() as u32);
@@ -216,6 +238,12 @@ impl Painter {
 const STRIP_VALUE: Font = (18.0, true);
 const STRIP_UNIT: Font = (12.0, false);
 const UNIT_GAP: f32 = 3.0;
+
+const NOTE_TEXT: Font = (17.0, true);
+const NOTE_MORE: Font = (15.0, false);
+const NOTE_SIDE: f32 = 20.0;
+const NOTE_HEIGHT: f32 = 44.0;
+const NOTE_GAP: f32 = 10.0;
 
 impl Pen<'_> {
     fn brush(&self, colour: &D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush> {
@@ -265,6 +293,15 @@ impl Pen<'_> {
         unsafe { self.target.FillRoundedRectangle(&ground, &brush) };
         match panel {
             Panel::Line(values) => self.strip(values),
+            Panel::Note { text, refused } => {
+                let (x, base) = (NOTE_SIDE, 28.0);
+                let wide = self.write(text, NOTE_TEXT, &WHITE, At::Left(x), base, 1_000.0)?;
+                if let Some(refused) = refused {
+                    let at = At::Left(x + wide + NOTE_GAP);
+                    self.write(refused, NOTE_MORE, &ATTENTION, at, base, 1_000.0)?;
+                }
+                Ok(())
+            }
             Panel::Card { head, rows, foot } => self.card(head.as_ref(), rows, foot.as_deref()),
         }
     }

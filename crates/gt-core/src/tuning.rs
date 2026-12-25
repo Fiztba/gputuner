@@ -41,13 +41,16 @@ pub enum TuningSource {
     /// The machine was unplugged, and the service applied the profile
     /// marked for the battery.
     OnBattery,
+    /// An update replaced the service, and the new one applied the profile
+    /// a client had applied before it.
+    AfterUpdate,
 }
 
 impl TuningSource {
     /// Whether the service applied it by itself: such an apply is watched by
     /// the boot guard for its first two minutes.
     pub const fn is_automatic(self) -> bool {
-        matches!(self, TuningSource::StartUp | TuningSource::PluggedIn | TuningSource::OnBattery)
+        !matches!(self, TuningSource::Manual | TuningSource::Profile)
     }
 }
 
