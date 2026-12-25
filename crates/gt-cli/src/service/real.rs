@@ -311,6 +311,37 @@ impl Hooks for RealHooks {
     }
 }
 
+/// [`RealHooks`] whose lines of progress go to `say` instead of standard
+/// output: for a removal nobody watches, whose lines belong in the log.
+pub struct SayingHooks<'a> {
+    /// Everything but the lines.
+    pub machine: RealHooks,
+    /// Where each line goes.
+    pub say: &'a dyn Fn(&str),
+}
+
+impl Hooks for SayingHooks<'_> {
+    fn say(&self, line: &str) {
+        (self.say)(line);
+    }
+
+    fn unix_ms(&self) -> u64 {
+        self.machine.unix_ms()
+    }
+
+    fn pipe(&self) -> PipeState {
+        self.machine.pipe()
+    }
+
+    fn open_process(&self, pid: u32) -> Result<Box<dyn Process>, String> {
+        self.machine.open_process(pid)
+    }
+
+    fn connect(&self) -> Result<Box<dyn Session>, ConnectError> {
+        self.machine.connect()
+    }
+}
+
 /// A connection to the service's pipe at the identification level.
 struct RealSession {
     pipe: File,

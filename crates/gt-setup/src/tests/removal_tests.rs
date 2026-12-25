@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gt_platform::secure_dir::Trust;
-use gt_platform::CLI_EXE_NAME;
+use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 
 use super::{icacls, FakeClock, FakeDialog, FakeRunning, Plan, Shown, Temp, OUTSIDER};
 use crate::removal::{
-    run, Reload, Removal, RemoveExit, RemoveMachine, UNINSTALL_ARGS, UNINSTALL_LIMIT,
+    run, Reload, Removal, RemoveExit, RemoveMachine, UNINSTALLERS, UNINSTALL_ARGS, UNINSTALL_LIMIT,
     UNINSTALL_RELOAD_ARGS, WILL_RELOAD_ARGS, WILL_RELOAD_LIMIT,
 };
 use crate::steps::{Running, SetupLock, POLL};
@@ -27,6 +27,8 @@ struct FakeRemover {
     read_plan: Plan,
     /// What uninstall does.
     plan: Plan,
+    /// Whether the service is registered.
+    registered: bool,
     /// Every program started, with its arguments, in order.
     starts: RefCell<Vec<(PathBuf, Vec<String>)>>,
 }
@@ -53,6 +55,7 @@ impl FakeRemover {
             trust: temp.trust.clone(),
             read_plan: Plan::Ends { code: 2, output: READ_OUTPUT.into(), after: 0 },
             plan: Plan::Ends { code: 0, output: "uninstall: removed it all\n".into(), after: 2 },
+            registered: false,
             starts: RefCell::new(Vec::new()),
         }
     }
@@ -96,6 +99,10 @@ impl RemoveMachine for FakeRemover {
 
     fn data_dir(&self) -> Result<PathBuf, String> {
         Ok(PathBuf::from(r"C:\ProgramData\GPUTuner2"))
+    }
+
+    fn service_registered(&self) -> bool {
+        self.registered
     }
 
     fn start_cli(&self, cli: &Path, args: &[&str]) -> Result<Box<dyn Running>, String> {
@@ -152,16 +159,18 @@ fn removal_asks_then_runs_uninstall_at_restart_from_the_program_folder() {
     let (exit, dialog) = remove_with(&machine, true, &clock);
     assert_eq!(exit, RemoveExit::Removed);
     assert_eq!(exit.code(), 0);
-    assert_eq!(dialog.kinds(), vec![PageKind::Question, PageKind::Working, PageKind::End]);
+    assert_eq!(dialog.kinds(), vec![PageKind::Working, PageKind::Question, PageKind::Working, PageKind::End]);
     let cli = machine.program_dir().join(CLI_EXE_NAME);
     assert_eq!(machine.uninstall().map(|(started, _)| started), Some(cli));
-    let Shown::Asked(question) = &dialog.shown[0] else { panic!("{:?}", dialog.shown) };
+    // A page is there from the start, then the question.
+    assert_eq!(dialog.shown[0], Shown::Working(words::preparing()));
+    let Shown::Asked(question) = &dialog.shown[1] else { panic!("{:?}", dialog.shown) };
     assert_eq!(question.title, "Remove GPUTuner?");
     assert_eq!(question.default_button, PROCEED);
     let asked = question.details.clone().unwrap();
     assert!(asked.contains(&machine.program_dir().display().to_string()), "{asked}");
     assert!(asked.contains(r"C:\ProgramData\GPUTuner2"), "{asked}");
-    let Shown::Working(working) = &dialog.shown[1] else { panic!("{:?}", dialog.shown) };
+    let Shown::Working(working) = &dialog.shown[2] else { panic!("{:?}", dialog.shown) };
     assert_eq!(*working, words::removing());
     let page = dialog.end();
     assert_eq!(page.title, "GPUTuner is removed");
@@ -284,7 +293,7 @@ fn cancel_starts_nothing() {
     let (exit, dialog) = remove_with(&machine, false, &FakeClock::default());
     assert_eq!(exit, RemoveExit::Cancelled);
     assert_eq!(exit.code(), 2);
-    assert_eq!(dialog.kinds(), vec![PageKind::Question]);
+    assert_eq!(dialog.kinds(), vec![PageKind::Working, PageKind::Question]);
     // The read was started before the question; uninstall was not.
     assert_eq!(machine.reads(), 1);
     assert!(machine.uninstall().is_none());
@@ -359,6 +368,67 @@ fn a_program_folder_without_the_command_line_program_is_not_installed() {
     assert_eq!(dialog.end().title, "GPUTuner is not installed");
     assert!(dialog.end().details.as_ref().unwrap().contains(CLI_EXE_NAME));
     assert!(machine.starts.borrow().is_empty());
+}
+
+#[test]
+fn without_the_command_line_program_the_service_program_removes_everything() {
+    let temp = Temp::new("rm-service-only");
+    let machine = FakeRemover::installed(&temp);
+    let (dir, service) = (machine.program_dir(), machine.program_dir().join(SERVICE_EXE_NAME));
+    std::fs::write(&service, b"the installed service program").unwrap();
+    std::fs::remove_file(dir.join(CLI_EXE_NAME)).unwrap();
+    let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
+    assert_eq!(exit, RemoveExit::Removed);
+    assert_eq!(*asked(&dialog), question_as_before(&machine));
+    assert_eq!(dialog.end().title, "GPUTuner is removed");
+    // The same two starts, with the same arguments.
+    assert_eq!(
+        *machine.starts.borrow(),
+        vec![(service.clone(), owned(WILL_RELOAD_ARGS)), (service, owned(UNINSTALL_ARGS))]
+    );
+}
+
+#[test]
+fn a_command_line_program_that_fails_the_check_is_passed_over_for_the_service_program() {
+    let temp = Temp::new("rm-service-instead");
+    let machine = FakeRemover::installed(&temp);
+    let service = machine.program_dir().join(SERVICE_EXE_NAME);
+    std::fs::write(&service, b"the installed service program").unwrap();
+    let writable = ["/grant", &format!("*{OUTSIDER}:(W)")];
+    icacls(&machine.program_dir().join(CLI_EXE_NAME), &writable);
+    let (exit, _) = remove_with(&machine, true, &FakeClock::default());
+    assert_eq!(exit, RemoveExit::Removed);
+    assert!(machine.starts.borrow().iter().all(|(started, _)| *started == service));
+    assert_eq!(UNINSTALLERS, [CLI_EXE_NAME, SERVICE_EXE_NAME]);
+
+    // Neither passes: nothing is started, and both are named.
+    icacls(&service, &writable);
+    machine.starts.borrow_mut().clear();
+    let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
+    assert_eq!(exit, RemoveExit::Failed);
+    let details = dialog.end().details.clone().unwrap();
+    assert!(details.contains(CLI_EXE_NAME) && details.contains(SERVICE_EXE_NAME), "{details}");
+    assert!(machine.starts.borrow().is_empty());
+}
+
+#[test]
+fn a_service_that_is_still_registered_is_never_called_not_installed() {
+    let temp = Temp::new("rm-registered");
+    let parent = temp.dir("Program Files");
+    let empty = temp.dir("Program Files/GPUTuner2");
+    for dir in [empty, parent.join("none")] {
+        let mut machine = FakeRemover::at(&temp, dir.clone());
+        machine.registered = true;
+        let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
+        assert_eq!(exit, RemoveExit::Failed);
+        let page = dialog.end();
+        assert_eq!(page.title, "GPUTuner was not removed");
+        assert_eq!(page.lines, ["Some of its files are missing. Install GPUTuner again, then remove it."]);
+        let details = page.details.clone().unwrap();
+        assert!(details.contains(&dir.display().to_string()), "{details}");
+        assert!(details.contains("still registered") && details.contains("Nothing was changed"), "{details}");
+        assert!(machine.starts.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -459,9 +529,9 @@ fn past_ten_minutes_it_says_so_and_ends_no_process() {
     assert!(details.contains("process 4242") && details.contains("did not end it"), "{details}");
 }
 
-/// The question shown, the first page.
+/// The question shown, right after the page that is there from the start.
 fn asked(dialog: &FakeDialog) -> &words::Page {
-    let Shown::Asked(question) = &dialog.shown[0] else { panic!("{:?}", dialog.shown) };
+    let Shown::Asked(question) = &dialog.shown[1] else { panic!("{:?}", dialog.shown) };
     question
 }
 
@@ -515,7 +585,7 @@ fn answer_0_asks_with_the_reload_line_and_the_warning_sign_and_reloads() {
     let (exit, dialog) = remove_with(&machine, true, &FakeClock::default());
     assert_eq!(exit, RemoveExit::Removed);
     assert_eq!(exit.code(), 0);
-    assert_eq!(dialog.kinds(), vec![PageKind::Question, PageKind::Working, PageKind::End]);
+    assert_eq!(dialog.kinds(), vec![PageKind::Working, PageKind::Question, PageKind::Working, PageKind::End]);
     let question = asked(&dialog);
     let before = question_as_before(&machine);
     assert_eq!(question.title, "Remove GPUTuner?");
@@ -573,7 +643,7 @@ fn cancel_after_answer_0_starts_no_uninstall_and_changes_nothing() {
     let (exit, dialog) = remove_with(&machine, false, &FakeClock::default());
     assert_eq!(exit, RemoveExit::Cancelled);
     assert_eq!(exit.code(), 2);
-    assert_eq!(dialog.kinds(), vec![PageKind::Question]);
+    assert_eq!(dialog.kinds(), vec![PageKind::Working, PageKind::Question]);
     assert!(asked(&dialog).warning);
     assert_eq!(machine.reads(), 1);
     assert!(machine.uninstall().is_none());
@@ -650,13 +720,15 @@ fn every_other_answer_counts_as_2_and_the_removal_is_as_before() {
 }
 
 #[test]
-fn no_page_is_shown_while_the_read_runs() {
-    // A read that takes its whole thirty seconds: still the question first.
-    let temp = Temp::new("rm-read-quiet");
+fn a_page_is_shown_while_the_read_runs() {
+    // A read that takes its whole thirty seconds must not look as if the
+    // removal were over, or had never begun.
+    let temp = Temp::new("rm-read-page");
     let mut machine = FakeRemover::installed(&temp);
     machine.read_plan = Plan::Never { output: String::new() };
     let (_, dialog) = remove_with(&machine, false, &FakeClock::default());
-    assert_eq!(dialog.kinds(), vec![PageKind::Question]);
+    assert_eq!(dialog.shown[0], Shown::Working(words::preparing()));
+    assert_eq!(dialog.kinds(), vec![PageKind::Working, PageKind::Question]);
 }
 
 #[test]

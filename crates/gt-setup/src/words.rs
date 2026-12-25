@@ -437,6 +437,14 @@ pub fn remove_question_details(program_dir: &Path, data_dir: Option<&Path>) -> S
     )
 }
 
+/// Before the question, while the remove program reads what the removal
+/// would come to: a moving bar and one disabled Close button.
+pub fn preparing() -> Page {
+    let mut page = removing();
+    page.title = "Preparing to remove GPUTuner".to_owned();
+    page
+}
+
 /// While the removal works: a moving bar and one disabled Close button, as
 /// the setup's.
 pub fn removing() -> Page {
@@ -493,9 +501,21 @@ pub const NOT_INSTALLED_NOTE: &str =
      program is gone, Windows offers to take the entry off the list when you choose Uninstall \
      there.\nInstalling GPUTuner again and then removing it clears everything.";
 
-/// The end when there is no program folder, or no `gputuner.exe` in it;
-/// `looked` says where the remove program looked, and the details add
-/// [`NOT_INSTALLED_NOTE`].
+/// The end when the service is still registered and no installed program
+/// that could remove it is left; `looked` says where the remove program
+/// looked.
+pub fn files_missing(looked: String) -> Page {
+    removal(end(
+        "GPUTuner was not removed",
+        &["Some of its files are missing. Install GPUTuner again, then remove it."],
+        Some(format!("{looked} Its service is still registered with Windows. Nothing was changed.")),
+        true,
+    ))
+}
+
+/// The end when no installed program that has uninstall is there, and no
+/// service either; `looked` says where the remove program looked, and the
+/// details add [`NOT_INSTALLED_NOTE`].
 pub fn not_installed(looked: String) -> Page {
     let details = format!("{looked}\n\n{NOT_INSTALLED_NOTE}");
     removal(end("GPUTuner is not installed", &["There is nothing to remove."], Some(details), false))
@@ -613,6 +633,7 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         already_running(),
         nothing_to_install(version),
         damaged("(Sample) What is wrong with the payload.".to_owned()),
+        preparing(),
         remove_question(remove_question_details(program_dir, Some(data_dir)), false),
         remove_question(remove_question_details(program_dir, Some(data_dir)), true),
         removing(),
@@ -623,6 +644,11 @@ pub fn sample_pages(version: &str) -> Vec<Page> {
         removed(removal_output.clone(), &[], false, true),
         not_removed(removal_output),
         not_installed(format!(
+            "(Sample) There is no {} in {}.",
+            CLI_EXE_NAME,
+            program_dir.display()
+        )),
+        files_missing(format!(
             "(Sample) There is no {} in {}.",
             CLI_EXE_NAME,
             program_dir.display()

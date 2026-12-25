@@ -28,6 +28,24 @@ fn registered(machine: &Machine) -> Vec<PathBuf> {
 }
 
 #[test]
+fn the_service_program_can_remove_everything_when_the_other_programs_are_gone() {
+    // The service program, started a second time, runs the same uninstall:
+    // it stops and deletes the service it is the program of.
+    let mut machine = Machine::new("arservice").with_old_install(State::Running);
+    for name in [CLI_EXE_NAME, REMOVE_EXE_NAME] {
+        let _ = std::fs::remove_file(machine.program_dir.join(name));
+    }
+    machine.own_exe = machine.program_dir.join(SERVICE_EXE_NAME);
+    let report = uninstall_with(&machine.env(), true).unwrap();
+    let said = machine.said();
+    assert!(said.contains(&format!("deleted the registration of {SERVICE_NAME}")), "{said}");
+    let aside = aside_of(&machine, SERVICE_EXE_NAME);
+    assert_eq!(registered(&machine), [aside, machine.program_dir.clone()]);
+    assert!(said.contains("The GPUTuner service is removed;"), "{said}");
+    assert_eq!(warnings(&report.lines), NONE);
+}
+
+#[test]
 fn run_from_the_program_folder_it_renames_itself_aside_and_registers_that_then_the_folder() {
     let mut machine = Machine::new("arself").with_old_install(State::Stopped);
     machine.own_exe = machine.program_dir.join(CLI_EXE_NAME);

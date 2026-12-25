@@ -241,6 +241,32 @@ impl<'a> Progress<'a> {
     }
 }
 
+/// Uninstall with `--at-restart` against this machine, for the service that
+/// is left without its other programs: every line, and why it failed when it
+/// did, goes to `say` and nothing to standard output. Returns the exit code
+/// as [`run`] does. The graphics driver is not reloaded: nobody was asked.
+pub fn uninstall_saying(say: &dyn Fn(&str)) -> u8 {
+    let control = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
+    let clock = gt_svcctl::SystemClock::new();
+    let hooks = real::SayingHooks { machine: real::RealHooks::quiet(), say };
+    let env = real::env(
+        &control,
+        &hooks,
+        &real::RealWaysOut,
+        &shell_link::RealStartMenu,
+        &real::RealAtRestart,
+        &real::RealInstalledApps,
+        &clock,
+    );
+    match uninstall::uninstall_reloading(&env, true, false) {
+        Ok(_) => 0,
+        Err(error) => {
+            error.to_string().lines().for_each(say);
+            error.exit_code()
+        }
+    }
+}
+
 /// Runs `action` against this machine and returns the process exit code:
 /// 0 done, 1 failed, 3 administrator rights needed. `uninstall
 /// --will-reload` has its own three: 0, 1 and 2 as [`Action::WillReload`]

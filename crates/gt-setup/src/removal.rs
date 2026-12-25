@@ -12,15 +12,20 @@
 //! 1. Rights, then the setup's lock: a setup and a removal never run
 //!    together.
 //! 2. The program folder, located as the setup locates it, must pass the
-//!    trust check and hold a `gputuner.exe` that passes the file check. No
-//!    program folder, or no `gputuner.exe` in it: GPUTuner is not
-//!    installed. Anything else wrong: it says what, and ends.
-//! 3. Whether a removal now would reload the graphics driver ("The removal
-//!    reloads the graphics driver" in docs/ARCHITECTURE.md):
+//!    trust check and hold a program that has uninstall and passes the file
+//!    check: `gputuner.exe`, and without a usable one the service program,
+//!    which runs the same uninstall ("A removal without gputuner.exe" in
+//!    docs/ARCHITECTURE.md). Neither is there: GPUTuner is not installed,
+//!    unless its service is still registered; then its files are missing.
+//!    Anything else wrong: it says what, and ends.
+//! 3. A page that says that the removal is being prepared, since what comes
+//!    next can take a while: whether a removal now would reload the graphics
+//!    driver ("The removal reloads the graphics driver" in
+//!    docs/ARCHITECTURE.md):
 //!    `"<program folder>\gputuner.exe" service uninstall --will-reload` is
 //!    started as uninstall is and waited for up to thirty seconds. Its exit
 //!    code is the answer ([`Reload`]); its output is shown only with
-//!    `--details`. Nothing is shown while it runs.
+//!    `--details`.
 //! 4. The question, with the reload's line and the warning sign when the
 //!    answer was that the driver reloads. Cancel ends it with nothing
 //!    changed.
@@ -40,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gt_platform::secure_dir::{self, Trust};
-use gt_platform::CLI_EXE_NAME;
+use gt_platform::{CLI_EXE_NAME, SERVICE_EXE_NAME};
 
 use crate::steps::{details, wait, Clock, Dialog, Running, SetupLock, Waited};
 use crate::{warnings, words};
@@ -124,6 +129,10 @@ pub trait RemoveMachine {
     /// The data folder, or why its path could not be worked out (only for
     /// the words of the question).
     fn data_dir(&self) -> Result<PathBuf, String>;
+    /// Whether the app's service is registered with Windows; `true` as well
+    /// when that cannot be read, so that nobody is told that nothing is left
+    /// on a guess.
+    fn service_registered(&self) -> bool;
     /// Starts `cli` with `args` ([`WILL_RELOAD_ARGS`], [`UNINSTALL_ARGS`]
     /// or [`UNINSTALL_RELOAD_ARGS`]) the way uninstall is started: no
     /// console window, the fixed environment, the system folder as its
@@ -137,8 +146,8 @@ pub struct Removal<'a> {
     pub machine: &'a dyn RemoveMachine,
     /// The clock of the waits for the read and for uninstall.
     pub clock: &'a dyn Clock,
-    /// Who must own the program folder and `gputuner.exe`, and who alone
-    /// may write them: the setup's trust.
+    /// Who must own the program folder and the program that is started, and
+    /// who alone may write them: the setup's trust.
     pub trust: Trust,
     /// How long the read of whether the driver would reload is waited for
     /// ([`WILL_RELOAD_LIMIT`]).
@@ -174,7 +183,7 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
             return RemoveExit::Failed;
         }
     }
-    // Step 2: the program folder and the command line program in it.
+    // Step 2: the program folder and the program in it that has uninstall.
     let program_dir = match removal.machine.program_dir() {
         Ok(dir) => dir,
         Err(reason) => {
@@ -184,10 +193,12 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
             return RemoveExit::Failed;
         }
     };
-    let cli = match installed_cli(&program_dir, &removal.trust) {
+    let cli = match uninstaller(&program_dir, &removal.trust) {
         Ok(cli) => cli,
         Err(Refusal::NotInstalled(details)) => {
-            dialog.show_end(&words::not_installed(details));
+            let registered = removal.machine.service_registered();
+            let page = if registered { words::files_missing(details) } else { words::not_installed(details) };
+            dialog.show_end(&page);
             return RemoveExit::Failed;
         }
         Err(Refusal::Wrong(details)) => {
@@ -196,7 +207,10 @@ pub fn run(removal: &Removal<'_>, dialog: &mut dyn Dialog) -> RemoveExit {
         }
     };
     // Step 3: whether a yes would reload the graphics driver. Only read,
-    // and before the question, since the question must say it.
+    // and before the question, since the question must say it. A service
+    // that does not answer holds the read up, so a page is there meanwhile:
+    // without one the removal looks finished, or as if it never began.
+    dialog.show_working(&words::preparing());
     let (reload, read) = will_reload(removal, &cli);
     let reloads = reload == Reload::WillReload;
     // Step 4: the question.
@@ -281,18 +295,25 @@ fn will_reload(removal: &Removal<'_>, cli: &Path) -> (Reload, String) {
 
 /// Why step 2 stopped.
 enum Refusal {
-    /// No program folder, or no `gputuner.exe` in it; where it looked.
+    /// No program folder, or none of [`UNINSTALLERS`] in it; where it
+    /// looked.
     NotInstalled(String),
-    /// The folder or the program is not as it must be; what is wrong.
+    /// The folder, or every one of the programs that is there, is not as it
+    /// must be; what is wrong.
     Wrong(String),
 }
 
-/// Step 2: the program folder passes the trust check and `gputuner.exe` in
-/// it the file check an installed program is held to. Returns its path.
-/// Read-only.
-fn installed_cli(program_dir: &Path, trust: &Trust) -> Result<PathBuf, Refusal> {
+/// The installed programs that have uninstall, in the order they are tried.
+/// The service program is there whenever the service runs: Windows does not
+/// delete a program that runs.
+pub const UNINSTALLERS: [&str; 2] = [CLI_EXE_NAME, SERVICE_EXE_NAME];
+
+/// Step 2: the program folder passes the trust check, and one of
+/// [`UNINSTALLERS`] in it the file check an installed program is held to.
+/// Returns the first that does. One that fails the check is never started;
+/// the next is tried. Read-only.
+fn uninstaller(program_dir: &Path, trust: &Trust) -> Result<PathBuf, Refusal> {
     let shown = program_dir.display();
-    let cli = program_dir.join(CLI_EXE_NAME);
     match secure_dir::check_dir(program_dir, trust) {
         Ok(()) => {}
         Err(e) if e.is_not_found() => {
@@ -305,17 +326,26 @@ fn installed_cli(program_dir: &Path, trust: &Trust) -> Result<PathBuf, Refusal> 
             )))
         }
     }
-    match secure_dir::check_file(&cli, trust) {
-        Ok(_) => Ok(cli),
-        Err(e) if e.is_not_found() => Err(Refusal::NotInstalled(format!(
-            "There is no {CLI_EXE_NAME} in the program folder {shown}."
-        ))),
-        Err(e) => Err(Refusal::Wrong(format!(
-            "The installed command line program {} does not pass the file check: it {e}. Nothing \
-             was changed. The remove program does not start it with administrator rights.",
-            cli.display()
-        ))),
+    let mut wrong = Vec::new();
+    for name in UNINSTALLERS {
+        let program = program_dir.join(name);
+        match secure_dir::check_file(&program, trust) {
+            Ok(_) => return Ok(program),
+            Err(e) if e.is_not_found() => {}
+            Err(e) => wrong.push(format!(
+                "The installed program {} does not pass the file check: it {e}. Nothing was \
+                 changed. The remove program does not start it with administrator rights.",
+                program.display()
+            )),
+        }
     }
+    if wrong.is_empty() {
+        let [first, second] = UNINSTALLERS;
+        return Err(Refusal::NotInstalled(format!(
+            "There is no {first} and no {second} in the program folder {shown}."
+        )));
+    }
+    Err(Refusal::Wrong(wrong.join("\n")))
 }
 
 /// What a successful uninstall left for the end page.

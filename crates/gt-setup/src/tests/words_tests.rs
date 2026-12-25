@@ -251,6 +251,10 @@ fn the_removals_pages_are_the_tables() {
     assert_eq!(question.default_button, PROCEED);
     assert_eq!(question.buttons[1].id, CANCEL);
 
+    let preparing = words::preparing();
+    assert_eq!(preparing.title, "Preparing to remove GPUTuner");
+    assert_eq!(preparing, words::Page { title: preparing.title.clone(), ..words::removing() });
+
     let working = words::removing();
     assert_eq!(working.kind, PageKind::Working);
     assert_eq!(working.title, "Removing GPUTuner");
@@ -284,11 +288,13 @@ fn the_removals_pages_are_the_tables() {
 
     // Every page of the removal carries the remove program's window title.
     for page in [
+        preparing,
         question,
         working,
         done,
         failed,
         none,
+        words::files_missing("where".into()),
         words::remove_no_rights(),
         words::remove_already_running(),
     ] {

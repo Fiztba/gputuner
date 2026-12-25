@@ -189,6 +189,12 @@ impl RemoveMachine for RealMachine {
         Machine::data_dir(self)
     }
 
+    fn service_registered(&self) -> bool {
+        // Only read; what cannot be read counts as registered.
+        let service = gt_svcctl::Scm::new(gt_platform::SERVICE_NAME);
+        !matches!(gt_svcctl::ServiceControl::status(&service), Ok(None))
+    }
+
     fn start_cli(&self, cli: &Path, args: &[&str]) -> Result<Box<dyn Running>, String> {
         let windows = windows_directory()?;
         let env = install_environment(&windows)?;

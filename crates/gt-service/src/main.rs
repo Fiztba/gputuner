@@ -5,7 +5,9 @@
 //! Without arguments the process expects to have been started by the Windows
 //! service control manager, as the service `gputuner service install`
 //! registers. `--console` runs it in the foreground until Ctrl+C, for
-//! development.
+//! development. `service uninstall`, with that action's options, runs the
+//! uninstall of `gputuner.exe` from the same code: the remove program starts
+//! it when `gputuner.exe` is gone.
 //!
 //! - `scm`: the service control manager side: states and control requests.
 //! - `serve`: one run, from claiming the pipe to the bounded stop.
@@ -20,6 +22,8 @@
 //!   `access`: which client may call what.
 //! - `safe_mode`: the run in Safe Mode, which deletes this app's override
 //!   values and applies nothing.
+//! - `left_behind`: the service whose other programs were deleted, which
+//!   removes itself.
 //! - `stop`: why and when the service stops; `exit`: its exit codes.
 //! - `log`: the one log.
 //!
@@ -47,6 +51,7 @@ mod device_status;
 mod exit;
 mod frames;
 mod idle;
+mod left_behind;
 mod log;
 mod pipe_server;
 mod safe_mode;
@@ -128,6 +133,9 @@ pub fn run_service(on_ready: impl FnOnce(), without_pipe: WithoutPipe) -> Outcom
         ..Service::real(Arc::clone(&stop))
     };
     frames::end_left_behind();
+    if installed && safe_mode.is_none() {
+        left_behind::spawn(Arc::clone(&stop));
+    }
     let run = || serve::serve_in(service(), safe_mode, on_ready);
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
         let outcome = Outcome::after_panic(stop.was_requested());
@@ -160,7 +168,8 @@ fn print_help() {
     println!("Clients connect to {}", gt_ipc::PIPE_NAME);
     println!();
     println!("To install the service, run `gputuner service install` from an administrator");
-    println!("terminal. This program never installs itself.");
+    println!("terminal. This program never installs itself. `service uninstall` removes the");
+    println!("service and the programs, as `gputuner service uninstall` does.");
 }
 
 /// Set once a console run of the service has ended, for a console control
@@ -290,6 +299,19 @@ fn main() -> ExitCode {
             print_help();
             ExitCode::SUCCESS
         }
+        [left_behind::REMOVE_OPTION] => {
+            log::install_panic_hook();
+            note_dll_search(&restricted);
+            let code = left_behind::remove(left_behind::look(), gt_cli::remove_left_behind, &log::line);
+            ExitCode::from(code)
+        }
+        ["service", ..] => match gt_cli::run_uninstall(&args) {
+            Some(code) => ExitCode::from(code),
+            None => {
+                eprintln!("gputuner-service: only 'service uninstall' is known here; use gputuner.exe");
+                ExitCode::from(2)
+            }
+        },
         _ => {
             eprintln!("gputuner-service: unrecognised arguments; try --help");
             ExitCode::from(2)

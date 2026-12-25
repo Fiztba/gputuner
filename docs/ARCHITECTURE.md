@@ -104,15 +104,15 @@ crates/
   gt-platform/             Windows plumbing: device enumeration, registry reads, power source,
                            the app's two folders and their access control, pipe peer checks.
   gt-svcctl/               Client of the Windows service control manager: query, create,
-                           configure, start, stop, delete. Used by the CLI only, so the
-                           always-on service does not carry it.
+                           configure, start, stop, delete. Used by the CLI and the remove
+                           program; the service program carries it for the uninstall alone.
   gt-gpu-generic/          Any-vendor GPU backend built on Windows itself (DXGI, D3DKMT, PDH).
   gt-gpu-nvidia/           NVIDIA backend (NVML and NVAPI, loaded at runtime).
   gt-gpu-intel/            Intel backend (readings, through Intel's control library; on top of the generic one).
   gt-gpu-amd/              AMD backend (readings, through AMD's ADLX library; on top of the generic one; not tried on hardware).
   gt-engine/               Ties backends together: discovery, sampling, baseline, reports.
   gt-service/              gputuner-service.exe
-  gt-cli/                  gputuner.exe
+  gt-cli/                  gputuner.exe, and the uninstall as a library, for the service program.
   gt-load/                 gputuner-load.exe: the shaders, their known answers and the run.
   gt-overlay/              gputuner-overlay.exe: the layouts, their drawing, the window over a game.
 app/
@@ -852,8 +852,10 @@ started from anywhere).
 
 1. Rights, then the setup's lock: a setup and a removal never run together.
 2. The program folder, located as the setup locates it, must pass the trust check and hold
-   a `gputuner.exe` that passes the file check.
-3. The question.
+   a `gputuner.exe` that passes the file check; without a usable one the service program
+   takes its place ("A removal without gputuner.exe", below).
+3. The page that the removal is being prepared, the read of whether the driver would
+   reload, then the question.
 4. `"<program folder>\gputuner.exe" service uninstall --at-restart` is started with no
    console window, under the nine variables, its output kept, for up to ten minutes.
 5. The result. Exit code 0 when uninstall's was, 1 when it failed, 2 when the person
@@ -861,11 +863,13 @@ started from anywhere).
 
 | When | Title | Lines | Buttons |
 |---|---|---|---|
+| Before the question | Preparing to remove GPUTuner | a moving bar | Close, greyed out |
 | The question | Remove GPUTuner? | "Removes the GPUTuner app and its service." "Your settings and profiles are kept." | Remove, Cancel |
 | While it works | Removing GPUTuner | a moving bar | Close, greyed out |
 | Done | GPUTuner is removed | "Restart Windows to finish." | Close |
 | Failed | GPUTuner was not removed | "The details say what was changed and what was not." | Copy details, Close |
 | Not installed | GPUTuner is not installed | "There is nothing to remove." | Close |
+| Files missing, the service still registered | GPUTuner was not removed | "Some of its files are missing. Install GPUTuner again, then remove it." | Copy details, Close |
 
 Remove is the default button, as Install is in the setup: the person has just asked
 Windows for the removal and answered its prompt. "Restart Windows to finish" is always
@@ -1127,8 +1131,8 @@ has reloaded a driver yet.**
   tool's values counts as 0 too: the state does not tell the two apart, and the reload
   returns the driver to the factory values either way.
 - *The remove program* starts the read through `RemoveMachine::start_cli(cli, args)`
-  after its checks, shows no page for it, and does not end a read that runs past its
-  thirty seconds. With `--details` the read's output stands first in the details.
+  after its checks, and does not end a read that runs past its thirty seconds. Since
+  2026-12-24 a page is there meanwhile; before, nothing was to be seen for as long. With `--details` the read's output stands first in the details.
 - *To be seen at the first real run:* that the warning sign and the wrapped third line
   look right in the real dialog, that the screen comes back, and whether uninstall's
   own last line in a terminal ("Restart Windows: the graphics driver may still
@@ -1344,6 +1348,41 @@ temperature limit, a lower power limit and, on a desktop card, the fans, which n
 has been under yet (the page says so). Raised limits, clocks, the auto-tuner and automatic
 profiles are left out of it. Checked: 3,542 Rust tests in both builds, 1,092 of the window
 and 382 of its pipe client.
+
+### A removal without gputuner.exe (2026-12-24)
+
+*Built, the owner's "Fix it now", after a report that the service still ran after an uninstall. What had happened there is
+not known. The code showed three ways to it, and all three are closed.*
+
+1. **The remove program said "There is nothing to remove." when `gputuner.exe` was missing,** and left a service that
+   started with every Windows start. A cleaner or a virus scanner that takes one file away is enough for that.
+2. **Nothing was on the screen until the read of the driver's state was over,** up to thirty seconds. It looked finished,
+   or as if it had never begun.
+3. **Who deletes the program folder by hand deletes all of it but the service program,** which Windows holds while it runs.
+   The remove program is gone with the rest, so nothing could take the service away any more.
+
+**The service program can uninstall.** `gt-cli` is a library too, and `gputuner-service.exe service uninstall` runs the same
+code as `gputuner.exe` does, with the same options; no other command of the command line is known there. The remove
+program takes `gputuner.exe` first and the service program when that is missing or fails the file check. A program that
+fails the check is never started. When neither is there, it asks Windows whether the service is registered, and says that
+nothing is left to remove only when it is not. What cannot be read counts as registered.
+
+**The service left alone removes itself.** The installed service looks every ten minutes whether the window, the command
+line and the remove program are *all* gone from the program folder. After two looks in a row it starts its own program
+with `--remove-left-behind`, a process of its own, since uninstall stops the service and waits for its end. That process
+looks once more and then runs the uninstall, which puts the hardware's own settings back first. So it is gone ten to
+twenty minutes after the files, and where Windows is restarted before that, twenty minutes after the start.
+
+- One of the three programs that is there, or that cannot be looked at, leaves everything as it is. An install replaces the
+  programs while the service is stopped.
+- The service program must be the one in the program folder. Not in Safe Mode, not in a console run.
+- The graphics driver is not reloaded: nobody is there to be asked. It lets go of the values at the next Windows start.
+- The settings stay in the data folder, as at every removal. The lines of the uninstall are in the service log.
+- An uninstall that fails puts the service back, as always, and is tried again after two more looks.
+
+Not tried on hardware: a removal by a click with `gputuner.exe` missing, and the service's own.
+
+Tests: 3,553 Rust tests in both builds, 1,092 of the window and 382 of its pipe client.
 
 ## The service at run time
 

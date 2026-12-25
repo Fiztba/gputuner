@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 # Older compilers can compile correct code wrongly (rust-lang/rust#163728):
 # docs/ARCHITECTURE.md, "Compilers that get it wrong".
 edition = "2021"
@@ -45,6 +45,7 @@ gt-gpu-nvidia = { path = "crates/gt-gpu-nvidia" }
 gt-gpu-intel = { path = "crates/gt-gpu-intel" }
 gt-gpu-amd = { path = "crates/gt-gpu-amd" }
 gt-engine = { path = "crates/gt-engine" }
+gt-cli = { path = "crates/gt-cli" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
