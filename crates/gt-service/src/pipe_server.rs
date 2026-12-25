@@ -395,6 +395,8 @@ mod tuning_mem_clock_tests;
 #[cfg(test)]
 mod frames_tests;
 #[cfg(test)]
+mod trend_tests;
+#[cfg(test)]
 mod validation_tests;
 #[cfg(test)]
 mod search_tests;

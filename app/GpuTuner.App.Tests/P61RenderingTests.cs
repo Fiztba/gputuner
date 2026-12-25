@@ -236,8 +236,8 @@ public sealed class P61RenderingTests
                 }
             });
             // The limits of the example include the memory clock offset, which has the Clocks page (p62).
-            Assert.Equal(["Overview", "Limits", "Clocks", "Profiles", "Power budget"], names.Item1);
-            Assert.Equal(["Overview", "Limits", "Fans", "Profiles", "Power budget"], names.Item2);
+            Assert.Equal(["Overview", "History", "Limits", "Clocks", "Profiles", "Power budget"], names.Item1);
+            Assert.Equal(["Overview", "History", "Limits", "Fans", "Profiles", "Power budget"], names.Item2);
         }
     }
 
@@ -250,8 +250,8 @@ public sealed class P61RenderingTests
         {
             var pages = await LayOut(s.Window, LaidOutPages.Usual);
             var list = pages.View.PageEntries;
-            // The sidebar's third entry is Fans, the fifth page.
-            list.SelectedIndex = 2;
+            // The sidebar's fourth entry is Fans, the fifth page.
+            list.SelectedIndex = 3;
             Assert.Equal(MainViewModel.FansPageIndex, pages.Strip.SelectedIndex);
             Assert.Equal(MainViewModel.FansPageIndex, s.Window.SelectedPage);
             Assert.Same(pages.View.FansViewPage, pages.Strip.SelectedContent);

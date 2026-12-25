@@ -40,6 +40,7 @@ mod ceiling;
 mod commands;
 mod cpu_cap;
 mod frames;
+mod history;
 mod monitor;
 mod pipe;
 mod policies;
@@ -78,6 +79,8 @@ pub(crate) enum Command {
     Budget(budget::Action),
     Test(validate::Test),
     Frames(frames::Frames),
+    /// The highest readings of the last hours and what held each GPU back.
+    History(gt_core::TrendSpan),
 }
 
 /// What `adapter` should do.
@@ -410,6 +413,7 @@ fn parse(args: &[String]) -> Result<Invocation, CliError> {
         }
         ["cpu-cap", rest @ ..] => Command::CpuCap(cpu_cap::parse(rest)?),
         ["frames", rest @ ..] => Command::Frames(frames::parse(rest)?),
+        ["history", rest @ ..] => Command::History(history::parse(rest)?),
         ["budget", rest @ ..] => Command::Budget(budget::parse(rest, budget_yes)?),
         ["service", rest @ ..] => {
             return parse_service(rest, json, direct, from, uninstall).map(Invocation::Service)

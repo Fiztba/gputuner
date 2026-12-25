@@ -45,6 +45,7 @@ pub mod settings;
 pub mod telemetry;
 pub mod text;
 pub mod thermal_rule;
+pub mod trend;
 pub mod tuning;
 pub mod validation;
 pub mod vf;
@@ -112,6 +113,7 @@ pub use settings::{
 };
 pub use idle::{GpuState, KeepsAwake};
 pub use telemetry::{FanReading, PlatformPowerBudget, TelemetrySample};
+pub use trend::{HeldBy, Reading, Trend, TrendPoint, TrendSpan, IN_USE_PERCENT};
 pub use thermal_rule::{reduce_only_temp_limit, ReduceOnlyDecision, ReduceOnlyUnavailable};
 pub use tuning::{
     Applied, IncidentKind, Reverted, TuningIncident, TuningSource, TuningState, TuningStatus,

@@ -3067,7 +3067,7 @@ Named pipe `\\.\pipe\GPUTuner2.Service`, message mode not required: each message
 Milestone 1 methods, all read-only: `hello` (protocol and build versions),
 `get_system` (machine, CPU, power source as of the latest system sample, GPUs with
 capabilities), `get_baseline`,
-`get_telemetry` (latest sample per GPU), `get_history` (ring buffer),
+`get_telemetry` (latest sample per GPU), `get_history` (ring buffer), `get_trend` (the History page's points),
 `subscribe`/`unsubscribe` (telemetry events), `get_report` (compatibility report as JSON; its
 parts: "Test builds and what the report tells").
 
@@ -3377,7 +3377,7 @@ for a GPU; the sample's field on the wire; both clients.
   put right until the discrete GPU is used; the vendor's libraries stay open for a
   GPU that rests; a client's own request still wakes a GPU, so opening the window's
   pages that read the controls or the override does; `get_history` is not shown by
-  the window.
+  the window, and `get_trend`, which its History page asks, wakes nothing.
 
 Each sampling pass also takes one system sample: `timestamp_ms`, `on_ac`,
 `battery_present`, `charging`, `discharging`, `battery_rate_mw` (signed, negative while
@@ -3385,6 +3385,69 @@ discharging), `battery_percent` and `battery_assist`. `battery_assist` is `true`
 when the machine is on AC and the battery is discharging, `false` when both are known
 and that is not the case, and `null` when either is unknown. System samples have their
 own 30-minute ring buffer.
+
+### The history page
+
+*Designed 2026-12-24, the owner's choice among what the planning notes still had open. Built the same day, against fakes.*
+
+**What it is for.** The service records whether or not a window is open, and the window shows only the newest reading. After
+a game nobody can see how hot the GPU got, what it drew, or why it was no faster. This page answers that. It only reads.
+
+**What it shows,** one below the other over one time axis, for the selected GPU:
+
+- *Temperature, power, core clock, GPU use,* and fan speed where the GPU has fans of its own. Each has its reading now and
+  its highest in the time shown. Temperature and power have the limit in force as a dashed line.
+- *Held back by:* one bar for each reason that occurred, filled where it applied and lighter where it did only part of the
+  time, with its share of the time in which the GPU was in use: at least 10 % use, not reported idle, its reasons given. The
+  words are the overlay's (`gt_core::HeldBy`): Temperature, Power supply, Power, Board limit, Voltage, Locked clocks, Other,
+  always in that order, so that no bar jumps. Reasons can apply together, so the shares need not add up to 100 %. "Idle" and
+  "none" are no reasons and have no bar. A GPU that was in use and held back by nothing says "Nothing"; one that was not in
+  use, or gives no reasons, has no such part at all.
+- Under the pointer, or moved with the arrow keys, a line through all of it: the readings are then those of that moment, and
+  a dash in a gap. The highest stays that of the whole time shown.
+- 5 minutes, 30 minutes or 4 hours; 30 minutes at first, afterwards what was chosen last.
+
+What the GPU does not report is left out. While it was left alone or could not be read there is a gap, never a zero and
+never a line across. No sentence explains anything.
+
+**Where.** A page of its own, second in the list after Overview. A click on a tile on Overview whose reading it has opens it.
+
+**The page needs a record of its own.** The thirty minutes of full samples are kept as they are. One message holds only
+25 to 31 minutes of them at one a second, and fewer at a faster rate, so they cannot be the source of a longer view, nor of
+thirty minutes asked for at once.
+
+- Beside them the sampler keeps *points* (`gt_core::Trend`) in two series for each GPU: `recent`, one a second over thirty
+  minutes (1,800), and `long`, one for every ten seconds over four hours (1,440). A point has the average and the highest of
+  each reading above, the limits in force at its end, in how many of its samples the GPU was in use, and in how many of those
+  each reason applied. A stretch without a reading makes no point. About 415 KB for each GPU, in memory only: it begins anew
+  with the service, and outlives the engine, so that a repeat of discovery loses nothing (`gt_engine::Trends`).
+- `get_trend { gpu, span, since_ms }`, with `span` `recent` or `long`, returns the finished points after `since_ms` in
+  columns, one list for each reading. The largest answer is under a third of a message. It is at the pipe's lowest level,
+  like `get_history`, is answered from memory and never wakes a GPU.
+- 5 and 30 minutes are drawn from `recent`, 4 hours from `long`. The page asks for all of a series once and then for what is
+  new, every second or every ten: as often as there can be a point. A window that shows another page asks for nothing. The
+  readings of now are those of the `telemetry` events, as everywhere in the window.
+- A step between two points of more than two and a half of the service's samples (or of the points, where those are longer)
+  is a gap. A limit has no gaps: it held between two points as well.
+- An older service without the method: the page says that the installed service is older than the window, as elsewhere.
+- The time shown is kept with the user's other settings of the window (`history_minutes`), which a window that runs as
+  administrator neither reads nor writes.
+
+**Drawn by the app,** a control beside the curve editors: no charting library, no new dependency. One colour for the
+readings, the system's accent; the limits and the axis stay quiet. A temperature's scale begins at 30 °C and the others at
+0; where there is a limit it is the scale's top, unless the reading went well beyond it. For the keyboard and a screen reader
+the graphs are one thing, which says the moment pointed at with every value.
+
+**Left out for now:** a file on disk or an export, marks where a profile was applied, the memory's clock and temperature,
+the CPU, a comparison of two stretches, the frame rate (it is measured only while somebody asks for it).
+
+**The command line:** `gputuner history [30m|4h] [--json]` prints the highest of each reading and the shares.
+It needs the service: without one there is no record.
+
+**Still open:** both slices are checked against fakes only. On hardware, reads only: that the graphs agree with what a game
+did, that a switched-off GPU leaves a gap, and that reading it wakes none.
+
+Tests: 3,567 Rust tests in both builds, 1,141 of the window and 384 of its pipe client.
 
 Limiter reasons are decoded into a vendor-neutral set (`none`, `power`, `thermal`,
 `thermal_hardware`, `power_brake`, `voltage_reliability`, `board_limit`, `locked_clocks`,
@@ -8231,6 +8294,16 @@ Each milestone leaves something that can be run and judged.
    (with the adapter-budget warning), the auto-tuner, and XBAR if testing shows a gain.
    (The auto-tuner's search, its command and its page are built since 2026-12-23, the memory clock
    with them: "Milestone 6: the auto-tuner".)
+
+What the planning notes of 2026-11-10 have and nothing here built or decided against (checked against the code on 2026-12-24):
+
+- *The history page:* built since, see "The history page" under "Sampling".
+- *A profile for each game,* applied when it starts and put back when it ends.
+- *A frame rate limit* in a profile, through the driver's own limiter. That setting outlasts a restart of Windows, so it needs
+  a way back that does too.
+- *An icon in the notification area,* and keyboard shortcuts for profiles.
+- *Readings written to a file.*
+- *The crossbar clock (XBAR):* a test of whether it gains anything, before any control for it.
 
 Open questions that block later milestones:
 

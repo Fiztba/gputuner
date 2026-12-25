@@ -268,7 +268,7 @@ public sealed class RaiseRenderingTests
                         var pages = await LayOut(s.Window, size, null);
                         // Overview, Limits, Clocks (the fake GPU has the memory clock offset), Profiles,
                         // Tests, Power budget.
-                        Assert.Equal(6, pages.View.PageEntries.Items.Count);
+                        Assert.Equal(7, pages.View.PageEntries.Items.Count);
                         if (Folder is { } folder) pages.SaveWindow(folder, $"sidebar-{themeName}-{Name(size)}");
                         return LaidOutPages.TextsUnder(pages.Frame);
                     }

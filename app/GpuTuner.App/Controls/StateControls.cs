@@ -129,6 +129,9 @@ public class ReadingTile : Control
     public static readonly DependencyProperty CaptionProperty = DependencyProperty.Register(
         nameof(Caption), typeof(string), typeof(ReadingTile), new PropertyMetadata(string.Empty, OnChanged));
 
+    public static readonly DependencyProperty IsLinkProperty = DependencyProperty.Register(
+        nameof(IsLink), typeof(bool), typeof(ReadingTile), new PropertyMetadata(false));
+
     public ReadingTile()
     {
         Focusable = false;
@@ -140,6 +143,9 @@ public class ReadingTile : Control
     public string Value { get => (string)GetValue(ValueProperty); set => SetValue(ValueProperty, value); }
 
     public string Caption { get => (string)GetValue(CaptionProperty); set => SetValue(CaptionProperty, value); }
+
+    /// <summary>True for a tile a click on which leads to the reading's past: it answers the pointer.</summary>
+    public bool IsLink { get => (bool)GetValue(IsLinkProperty); set => SetValue(IsLinkProperty, value); }
 
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {

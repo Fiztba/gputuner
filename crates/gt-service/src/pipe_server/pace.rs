@@ -67,6 +67,7 @@ pub fn reads_afresh(method: Method) -> bool {
         | Method::GetBaseline
         | Method::GetTelemetry
         | Method::GetHistory
+        | Method::GetTrend
         | Method::GetSystemHistory
         | Method::Subscribe
         | Method::Unsubscribe

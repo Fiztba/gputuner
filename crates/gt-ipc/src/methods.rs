@@ -73,6 +73,8 @@ pub enum Method {
     GetTelemetry,
     /// Ring buffer contents of one GPU.
     GetHistory,
+    /// The readings of one GPU over a longer time, as points.
+    GetTrend,
     /// Start telemetry events on this connection.
     Subscribe,
     /// Stop telemetry events on this connection.
@@ -181,7 +183,7 @@ pub enum Method {
 
 impl Method {
     /// Every method, in contract order.
-    pub const ALL: [Method; 50] = [
+    pub const ALL: [Method; 51] = [
         Method::Hello,
         Method::GetSystem,
         Method::GetBaseline,
@@ -232,6 +234,7 @@ impl Method {
         Method::CancelSearch,
         Method::DiscardSearch,
         Method::GetFrames,
+        Method::GetTrend,
     ];
 
     /// The name used in the request's `method` field.
@@ -287,6 +290,7 @@ impl Method {
             Method::CancelSearch => CancelSearch::NAME,
             Method::DiscardSearch => DiscardSearch::NAME,
             Method::GetFrames => GetFrames::NAME,
+            Method::GetTrend => GetTrend::NAME,
         }
     }
 
@@ -314,7 +318,8 @@ impl Method {
             | Method::PlanOverride
             | Method::GetTest
             | Method::GetSearch
-            | Method::GetFrames => Access::Read,
+            | Method::GetFrames
+            | Method::GetTrend => Access::Read,
             Method::SetAdapterRating
             | Method::StartCalibration
             | Method::CancelCalibration
@@ -399,6 +404,7 @@ mod frames;
 mod power;
 mod profiles;
 mod search;
+mod trend;
 mod tuning;
 mod validation;
 
@@ -429,6 +435,7 @@ pub use cpu_cap::{
     GetCpuCapParams, GetCpuCapResult, SetCpuCap, SetCpuCapParams, SetCpuCapResult, CPU_CAP_EVENT,
 };
 pub use frames::{GetFrames, GetFramesParams, GetFramesResult};
+pub use trend::{GetTrend, GetTrendParams, GetTrendResult, TrendColumn, TrendHeld};
 pub use profiles::{
     DeleteProfile, DeleteProfileParams, DeleteProfileResult, Keep, KeepParams, KeepResult,
     ListProfiles, ListProfilesParams, ListProfilesResult, ProfilesEvent, PutProfile,

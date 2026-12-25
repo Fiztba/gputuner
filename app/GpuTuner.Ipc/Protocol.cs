@@ -198,4 +198,7 @@ public static class Methods
 
     /// <summary>The frame times of a program of the caller's session, for the overlay. Open to every client.</summary>
     public const string GetFrames = "get_frames";
+
+    /// <summary>A GPU's readings over the last thirty minutes or four hours, as points. Open to every client.</summary>
+    public const string GetTrend = "get_trend";
 }

@@ -296,6 +296,12 @@ impl Session {
                     truncated,
                 }))
             }
+            Method::GetTrend => {
+                let p = parse::<m::GetTrend>(params)?;
+                known_gpu(engine, &p.gpu)?;
+                let (points, until_ms) = engine.trends().points(&p.gpu, p.span, p.since_ms);
+                reply::<m::GetTrend>(m::GetTrendResult::of(p.gpu, p.span, &points, until_ms))
+            }
             Method::Subscribe => {
                 let p = parse::<m::Subscribe>(params)?;
                 for gpu in p.gpus.iter().flatten() {

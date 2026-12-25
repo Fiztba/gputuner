@@ -9,6 +9,8 @@ Usage: gputuner <command> [--json] [--direct]
 Commands:
   status             system, GPUs, capabilities, limits, baseline trust, latest sample
   monitor <seconds>  watch telemetry, then print power, temperature, clock and limiter summary
+  history [30m|4h]   the highest temperature, power and clock of the last 4 hours, and what
+                     held each GPU back (needs the service)
   frames <seconds> [<process id>]
                      measure the frame rate of a game, by default the one in front 5 s from
                      now: average, 1% low and slowest frame (needs the service)

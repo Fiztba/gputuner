@@ -38,6 +38,7 @@ use crate::awake::AwakeInstant;
 use crate::discovery::panic_message;
 use crate::events::Subscribers;
 use crate::idle::Gate;
+use crate::trends::Trends;
 
 mod cpu_power;
 mod source;
@@ -213,6 +214,8 @@ struct Shared {
     ids: Vec<GpuId>,
     /// How much a pass counts towards the time a GPU has been unused.
     counted_ms: u64,
+    /// Where the samples go as points, for a longer look back.
+    trends: Mutex<Arc<Trends>>,
 }
 
 /// Locks a mutex, carrying on with the data if another thread panicked.
@@ -291,6 +294,7 @@ impl Shared {
             })
             .collect();
         let late = started.elapsed() > interval;
+        let trends = self.trends();
         for (slot, mut sample) in self.slots.iter().zip(samples.drain(..)) {
             // A sample with no readings has nothing that could be stale.
             sample.late = late && sample.state.may_be_asked();
@@ -299,6 +303,7 @@ impl Shared {
                 self.gate.saw(&slot.source.id, sample.gpu_util_percent);
             }
             lock(&slot.history).push(sample.clone());
+            trends.saw(&slot.source.id, &sample);
             self.publish(&SampleEvent::Gpu { gpu: slot.source.id.clone(), sample });
         }
         if let Some(history) = &self.system_history {
@@ -306,6 +311,11 @@ impl Shared {
         }
         self.publish(&SampleEvent::System { sample: system });
         late
+    }
+
+    /// The record in use now.
+    fn trends(&self) -> Arc<Trends> {
+        Arc::clone(&lock(&self.trends))
     }
 
     /// One reading of the CPU package's meter, and its status afterwards.
@@ -452,6 +462,7 @@ impl Sampler {
             gate,
             ids,
             counted_ms: config.counted_ms,
+            trends: Mutex::default(),
             voltage: Mutex::new(voltage),
             speeds: Mutex::new(Speeds::default()),
             speeds_wanted: Mutex::new(None),
@@ -511,6 +522,17 @@ impl Sampler {
             .collect();
         out.reverse();
         out
+    }
+
+    /// The points made of the samples ([`Trends`]).
+    pub fn trends(&self) -> Arc<Trends> {
+        self.shared.trends()
+    }
+
+    /// Goes on in `trends` from the next pass on, in place of a record of
+    /// its own.
+    pub fn use_trends(&self, trends: Arc<Trends>) {
+        *lock(&self.shared.trends) = trends;
     }
 
     /// The newest system sample, if one has been taken.

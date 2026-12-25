@@ -430,3 +430,44 @@ fn the_battery_voltage_is_in_every_system_sample_from_its_own_reader() {
     let bare = Sampler::start(Vec::new(), Arc::new(FakeSystem::on_ac_discharging()), SamplerConfig::fast(5)).unwrap();
     assert_eq!(recv_system(&bare.subscribe()).battery_voltage_mv, None);
 }
+
+/// The history page's record: what one sampler saw is there for the next.
+#[test]
+fn the_points_outlive_the_sampler_that_made_them() {
+    use std::sync::atomic::AtomicU64;
+
+    use gt_core::TrendSpan;
+
+    let trends = Arc::new(crate::trends::Trends::default());
+    let gpu = GpuId::new("a");
+    // A clock on which half a second passes with each reading of it: two
+    // are taken in a pass, so a pass is a second.
+    let now = Arc::new(AtomicU64::new(1_700_000_000_000));
+    let passes = |count: usize| {
+        let clock = Arc::clone(&now);
+        let busy = Fake { busy: Some(70), ..Fake::default() };
+        let sampler = Sampler::start_with_clock(
+            vec![GpuSource { id: gpu.clone(), backend: Arc::new(busy) }],
+            Arc::new(FakeSystem::default()),
+            SamplerConfig::fast(2),
+            Box::new(move || clock.fetch_add(500, Ordering::SeqCst)),
+        )
+        .unwrap();
+        sampler.use_trends(Arc::clone(&trends));
+        let rx = sampler.subscribe();
+        for _ in 0..count {
+            recv_gpu(&rx);
+        }
+    };
+    passes(12);
+    let first = trends.points(&gpu, TrendSpan::Recent, None).0;
+    assert!(first.len() >= 8, "{}", first.len());
+    passes(12);
+    let (both, seen) = trends.points(&gpu, TrendSpan::Recent, None);
+    assert_eq!(both[..first.len()], first);
+    assert!(both.len() >= first.len() + 8, "{}", both.len());
+    assert!(both.windows(2).all(|pair| pair[0].from_ms < pair[1].from_ms));
+    assert_eq!(both[0].gpu_util_percent.map(|util| util.avg), Some(70));
+    assert!(seen.unwrap() > both.last().unwrap().from_ms);
+    assert_eq!(trends.points(&GpuId::new("b"), TrendSpan::Long, None), (Vec::new(), None));
+}

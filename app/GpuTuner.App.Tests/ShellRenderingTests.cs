@@ -372,7 +372,7 @@ public sealed class ShellRenderingTests
                     entries.Select(e => e.ToolTip as string ?? string.Empty).ToList(), foot);
             });
 
-            Assert.Equal(["Overview", "Limits", "Profiles", "Power budget"], names);
+            Assert.Equal(["Overview", "History", "Limits", "Profiles", "Power budget"], names);
             Assert.Equal(names, tips);
             if (size.Width < PagesView.CompactBelow)
             {

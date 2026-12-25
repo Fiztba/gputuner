@@ -81,9 +81,12 @@ public partial class PagesView : UserControl
 
     internal OverlayView OverlayViewPage => OverlayPage;
 
+    internal HistoryView HistoryViewPage => HistoryPage;
+
     /// <summary>The page each entry of the sidebar leads to, by the page's index.</summary>
     private int PageOf(ListBoxItem entry) =>
         ReferenceEquals(entry, OverviewEntry) ? MainViewModel.OverviewPageIndex
+        : ReferenceEquals(entry, HistoryEntry) ? MainViewModel.HistoryPageIndex
         : ReferenceEquals(entry, LimitsEntry) ? MainViewModel.LimitsPageIndex
         : ReferenceEquals(entry, ClocksEntry) ? MainViewModel.ClocksPageIndex
         : ReferenceEquals(entry, FansEntry) ? MainViewModel.FansPageIndex
@@ -95,6 +98,7 @@ public partial class PagesView : UserControl
     private ListBoxItem EntryOf(int page) => page switch
     {
         MainViewModel.OverviewPageIndex => OverviewEntry,
+        MainViewModel.HistoryPageIndex => HistoryEntry,
         MainViewModel.LimitsPageIndex => LimitsEntry,
         MainViewModel.ClocksPageIndex => ClocksEntry,
         MainViewModel.FansPageIndex => FansEntry,

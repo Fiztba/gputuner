@@ -136,6 +136,7 @@ public sealed partial class MainViewModel
         CpuCapCard.SetClient(null);
         TestsCard.SetClient(null);
         AutoTuneCard.SetClient(null);
+        HistoryCard.SetClient(null);
         NotRunningReason = reason;
         Status = reason;
         IsStale = false;
@@ -159,6 +160,7 @@ public sealed partial class MainViewModel
         CpuCapCard.SetClient(null);
         TestsCard.SetClient(null);
         AutoTuneCard.SetClient(null);
+        HistoryCard.SetClient(null);
         Status = reason;
         IsStale = false;
         IsConnected = false;
@@ -243,6 +245,10 @@ public sealed partial class MainViewModel
             // session in the same way.
             TestsCard.SetClient(client, ex => lost.TrySetResult(ex));
             AutoTuneCard.SetClient(client, ex => lost.TrySetResult(ex));
+            // The record is read only while its page is shown, and as often as there is a new point.
+            HistoryCard.SetInterval(subscription.IntervalMs);
+            HistoryCard.Observe(SelectedGpu?.LatestSample);
+            HistoryCard.SetClient(client, ex => lost.TrySetResult(ex));
             // The window's own calls (the compatibility report) end the session in the same way.
             _dropSession = ex => lost.TrySetResult(ex);
             ServiceVersion = data.Hello.Build is null
@@ -304,6 +310,7 @@ public sealed partial class MainViewModel
             CpuCapCard.SetClient(null);
             TestsCard.SetClient(null);
             AutoTuneCard.SetClient(null);
+            HistoryCard.SetClient(null);
         }
     }
 
@@ -326,7 +333,12 @@ public sealed partial class MainViewModel
         {
             if (gpu.Id != e.Gpu) continue;
             gpu.ApplySample(e.Sample);
-            if (ReferenceEquals(gpu, SelectedGpu)) PowerCard.SetGpuPower(gpu.PowerMw, gpu.State);
+            if (ReferenceEquals(gpu, SelectedGpu))
+            {
+                PowerCard.SetGpuPower(gpu.PowerMw, gpu.State);
+                HistoryCard.Observe(gpu.LatestSample);
+            }
+
             TuningCard.ObserveLimit(gpu.Id, gpu.TempLimitMc);
             TuningCard.ObserveSample(gpu.Id, gpu.LatestSample);
             TestsCard.ObserveSample(gpu.Id, gpu.LatestSample);

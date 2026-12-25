@@ -4,7 +4,7 @@
 //! The words are the window's. A reading the GPU does not give takes its
 //! row with it: nothing is ever shown empty, or as zero.
 
-use gt_core::{LimiterReason, TelemetrySample};
+use gt_core::{HeldBy, TelemetrySample};
 use serde::{Deserialize, Serialize};
 
 /// The three ready-made layouts.
@@ -146,18 +146,10 @@ fn rounded(fps: f64) -> String {
 /// What the GPU is held by, in one word or two; `None` when nothing holds
 /// it that a user could do something about, or it is not known.
 fn limited_by(sample: &TelemetrySample) -> Option<&'static str> {
-    let reasons = sample.limiter.as_ref()?.reasons();
+    let reasons = sample.limiter.as_ref()?;
     // The first that applies, the ones that matter most first.
-    let words = [
-        (LimiterReason::ThermalHardware, "Temperature"),
-        (LimiterReason::Thermal, "Temperature"),
-        (LimiterReason::PowerBrake, "Power supply"),
-        (LimiterReason::Power, "Power"),
-        (LimiterReason::BoardLimit, "Board limit"),
-        (LimiterReason::VoltageReliability, "Voltage"),
-        (LimiterReason::LockedClocks, "Locked clocks"),
-    ];
-    words.into_iter().find(|(reason, _)| reasons.contains(reason)).map(|(_, word)| word)
+    let held = HeldBy::ALL.into_iter().find(|held| held.applies(reasons))?;
+    (held != HeldBy::Other).then(|| held.word())
 }
 
 fn row(name: &'static str, value: Option<String>, side: Option<String>) -> Option<Row> {
@@ -236,7 +228,7 @@ pub fn panel(layout: Layout, now: &Readings) -> Panel {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use gt_core::{FanReading, LimiterReasons};
+    use gt_core::{FanReading, LimiterReason, LimiterReasons};
 
     /// A graphics card at work, as in the drawings of the design.
     pub fn at_work() -> Readings {

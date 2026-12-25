@@ -318,6 +318,8 @@ impl Source for Direct {
             Method::GetSearch => json!({ "state": engine.search_state() }),
             // Windows lets only the service trace presents.
             Method::GetFrames => return Err(CliError::FramesNeedService),
+            // This engine has only just begun to look.
+            Method::GetTrend => return Err(CliError::HistoryNeedsService),
             Method::GetBudget => match engine.settings_failures().first() {
                 None => json!({ "state": engine.budget_state() }),
                 Some(failure) if failure.needs_administrator_rights() => {

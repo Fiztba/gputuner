@@ -7,7 +7,7 @@ namespace GpuTuner.App.ViewModels;
 /// <summary>
 /// Owns the pipe connection. Everything here only reads (hello, get_system, get_baseline,
 /// get_telemetry, get_settings, get_system_history, subscribe, get_controls, get_tuning_state,
-/// list_profiles, get_power_policies, get_report, get_cpu_cap). Two cards make the calls that change something:
+/// list_profiles, get_power_policies, get_report, get_cpu_cap, get_trend). Two cards make the calls that change something:
 /// <see cref="PowerCard"/> stores the adapter rating (set_adapter_rating, the service's own
 /// settings file only), and <see cref="TuningCard"/> asks the service to apply or put back a
 /// hardware value (apply, revert) and to store, keep or delete a profile (put_profile, keep,
@@ -260,6 +260,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (value == BudgetPageIndex) BudgetCard.ReadOnOpen();
             // The Fans page asks for the fans while it is shown and a setting it watches is applied.
             TuningCard.SetFansShown(value == FansPageIndex);
+            // The History page asks for the record while it is shown, and only then.
+            HistoryCard.SetShown(value == HistoryPageIndex);
         }
     }
 
@@ -283,6 +285,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>The Overlay page's place among the pages; listed last, and only where the overlay is installed.</summary>
     public const int OverlayPageIndex = 7;
 
+    /// <summary>The History page's place among the pages; listed second, after Overview.</summary>
+    public const int HistoryPageIndex = 8;
+
     /// <summary>True while the selected GPU has a Fans page: its control <c>fans</c> is listed and not unavailable.</summary>
     public bool HasFansPage => TuningCard.HasFans;
 
@@ -297,6 +302,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The Overlay page: the user's choices for the overlay, which the service has no part in.</summary>
     public OverlayViewModel OverlayCard { get; }
+
+    /// <summary>The History page: what the selected GPU did over the last minutes or hours. Only reads.</summary>
+    public HistoryViewModel HistoryCard { get; } = new();
 
     /// <summary>True while the Tests page is listed: the service knows tests.</summary>
     public bool HasTestsPage => TestsCard.IsListed;
@@ -319,6 +327,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Overview's way to the budget's page.</summary>
     public void ShowBudgetPage() => SelectedPage = BudgetPageIndex;
 
+    /// <summary>Overview's way from a reading to its past.</summary>
+    public void ShowHistoryPage() => SelectedPage = HistoryPageIndex;
+
     /// <summary>
     /// The Overview page: the selected GPU's name and state word, its readings rounded for
     /// people, the power source and battery, and its attention bars. Only reads.
@@ -337,6 +348,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             AutoTuneCard.SetGpu(value?.Id);
             PowerLimitsCard.SetGpu(value?.Id);
             OverrideCard.SetGpu(value?.Id);
+            HistoryCard.SetGpu(value?.Id, value?.LatestSample);
         }
     }
 

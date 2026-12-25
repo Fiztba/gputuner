@@ -881,6 +881,18 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsLink" Value="True">
+                <Setter Property="Cursor" Value="Hand" />
+            </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsLink" Value="True" />
+                    <Condition Property="IsMouseOver" Value="True" />
+                </MultiTrigger.Conditions>
+                <Setter Property="Background" Value="{DynamicResource ControlHoverBrush}" />
+            </MultiTrigger>
+        </Style.Triggers>
     </Style>
     <Style x:Key="Fact" TargetType="ui:ReadingTile" BasedOn="{StaticResource {x:Type ui:ReadingTile}}">
         <Setter Property="Background" Value="Transparent" />

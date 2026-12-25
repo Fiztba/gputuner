@@ -37,25 +37,31 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <!-- The live readings, one tile each; a reading the GPU does not give is left out -->
+            <!-- The live readings, one tile each; a reading the GPU does not give is left out.
+                 A click on one that History has shows that page, which the sidebar lists too. -->
             <ui:TilePanel x:Name="TileGrid" Least="200" ColumnGap="12" RowGap="12" Margin="0,16,0,0"
                           Visibility="{Binding ShowsReadings, Converter={StaticResource BoolToVisibility}}">
                 <ui:ReadingTile x:Name="PowerTile" DataContext="{Binding Power}" Label="{Binding Label}" Value="{Binding Value}"
+                                IsLink="True" MouseLeftButtonUp="OnShowHistory"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
                 <ui:ReadingTile DataContext="{Binding Temperature}" Label="{Binding Label}" Value="{Binding Value}"
+                                IsLink="True" MouseLeftButtonUp="OnShowHistory"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
                 <ui:ReadingTile DataContext="{Binding Load}" Label="{Binding Label}" Value="{Binding Value}"
+                                IsLink="True" MouseLeftButtonUp="OnShowHistory"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
                 <ui:ReadingTile DataContext="{Binding Memory}" Label="{Binding Label}" Value="{Binding Value}"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
                 <ui:ReadingTile DataContext="{Binding Clock}" Label="{Binding Label}" Value="{Binding Value}"
+                                IsLink="True" MouseLeftButtonUp="OnShowHistory"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
                 <ui:ReadingTile DataContext="{Binding Fans}" Label="{Binding Label}" Value="{Binding Value}"
+                                IsLink="True" MouseLeftButtonUp="OnShowHistory"
                                 Caption="{Binding Caption}"
                                 Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" />
             </ui:TilePanel>

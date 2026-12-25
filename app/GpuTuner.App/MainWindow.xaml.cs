@@ -24,6 +24,7 @@ public partial class MainWindow : Window
         _viewModel.BudgetCard.Ask = ask;
         // The firmware image file is chosen in WPF's own open-file dialog.
         _viewModel.OverrideCard.FileChooser = new FirmwareFileChooser(this);
+        if (Application.Current is App app) RememberRange(_viewModel.HistoryCard, app.Settings, () => app.Settings.Save());
         DataContext = _viewModel;
         // Posted, not called inline: the warning is modal and must not hold up the session.
         _viewModel.HardwareIdentified += (_, key) => Dispatcher.BeginInvoke(
@@ -36,6 +37,17 @@ public partial class MainWindow : Window
         // An update may have replaced the program while the window was in the background.
         Activated += (_, _) => _viewModel.CheckReplaced();
         Closed += async (_, _) => await _viewModel.DisposeAsync();
+    }
+
+    /// <summary>The History page begins with the range chosen last, and each choice is kept for the next time.</summary>
+    internal static void RememberRange(HistoryViewModel card, UserSettings settings, Action save)
+    {
+        card.Remember(HistoryRanges.Of(settings.HistoryMinutes));
+        card.RangeChosen = range =>
+        {
+            settings.HistoryMinutes = HistoryRanges.Minutes(range);
+            save();
+        };
     }
 
     /// <summary>The window's frame: the sidebar and the page.</summary>

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "gt-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-engine",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "gt-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "gt-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-gpu-amd",
@@ -43,7 +43,7 @@ dependencies = [
 
 [[package]]
 name = "gt-gpu-amd"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-gpu-generic",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "gt-gpu-generic"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-platform",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "gt-gpu-intel"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-gpu-generic",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "gt-gpu-nvidia"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-platform",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "gt-ipc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "serde",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "gt-load"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "gt-overlay"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "gt-ipc",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "gt-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-core",
  "serde",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "gt-service"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-cli",
  "gt-core",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "gt-setup"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gt-platform",
  "gt-svcctl",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "gt-svcctl"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "thiserror",
  "windows",

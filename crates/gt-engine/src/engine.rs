@@ -72,6 +72,7 @@ use crate::discovery::{DiscoveredGpu, Guarded};
 use crate::events::Subscribers;
 use crate::sampler::{PassPanics, SampleEvent, Sampler, SamplerConfig, SystemSource};
 use crate::settings_store::{SettingsStoreError, Trust};
+use crate::trends::Trends;
 use crate::tuning::Tuning;
 
 mod baselines;
@@ -378,6 +379,18 @@ impl Engine {
     /// Samples newer than `since_ms`, oldest first, at most the newest `max`.
     pub fn history(&self, gpu: &GpuId, since_ms: Option<u64>, max: usize) -> Vec<TelemetrySample> {
         self.sampler.history(gpu, since_ms, max)
+    }
+
+    /// The points made of each GPU's samples, for a longer look back.
+    pub fn trends(&self) -> Arc<Trends> {
+        self.sampler.trends()
+    }
+
+    /// Gives the engine a record to go on in. The service hands every engine
+    /// the same one, so that what was seen before a discovery is not lost
+    /// with the engine it was seen by.
+    pub fn use_trends(&mut self, trends: Arc<Trends>) {
+        self.sampler.use_trends(trends);
     }
 
     /// The newest system sample (mains and battery), if one has been taken.

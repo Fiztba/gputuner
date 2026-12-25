@@ -71,12 +71,13 @@
         <!-- The GPU picker, narrow: its icon only; the list opens as wide as the names -->
         <ControlTemplate x:Key="CompactPicker" TargetType="ComboBox">
             <Grid>
-                <ToggleButton x:Name="Toggle" Focusable="False" ClickMode="Press"
+                <ToggleButton x:Name="Toggle" Focusable="False" ClickMode="Press" Background="Transparent"
                               IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                     <ToggleButton.Template>
                         <ControlTemplate TargetType="ToggleButton">
                             <Border x:Name="Back" Background="Transparent" CornerRadius="4">
-                                <TextBlock Style="{StaticResource SideIcon}" Text="&#xE7F4;" HorizontalAlignment="Center" />
+                                <TextBlock Style="{StaticResource SideIcon}" Text="&#xE7F4;" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextBrush}" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
@@ -231,6 +232,12 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource SideIcon}" Text="&#xE80F;" />
                             <TextBlock Style="{StaticResource SideLabel}" Text="Overview" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem x:Name="HistoryEntry" ToolTip="History" AutomationProperties.Name="History">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource SideIcon}" Text="&#xE81C;" />
+                            <TextBlock Style="{StaticResource SideLabel}" Text="History" />
                         </StackPanel>
                     </ListBoxItem>
                     <ListBoxItem x:Name="LimitsEntry" ToolTip="Limits" AutomationProperties.Name="Limits">
@@ -390,6 +397,10 @@
                     <!-- Listed last in the sidebar while the overlay is installed beside this window -->
                     <TabItem Foreground="{DynamicResource TextBrush}" x:Name="OverlayTab" Header="Overlay" AutomationProperties.Name="Overlay">
                         <local:OverlayView x:Name="OverlayPage" DataContext="{Binding OverlayCard}" />
+                    </TabItem>
+                    <!-- Listed second in the sidebar, after Overview -->
+                    <TabItem Foreground="{DynamicResource TextBrush}" x:Name="HistoryTab" Header="History" AutomationProperties.Name="History">
+                        <local:HistoryView x:Name="HistoryPage" DataContext="{Binding HistoryCard}" />
                     </TabItem>
                 </TabControl>
             </Grid>

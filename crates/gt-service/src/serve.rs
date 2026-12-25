@@ -99,6 +99,7 @@ impl Service {
     /// The service as it runs for real: the app's pipe, the machine's
     /// hardware, state in the data folder, the contract's limits.
     pub fn real(stop: Arc<Stop>) -> Self {
+        let trends = Arc::new(gt_engine::Trends::default());
         Self {
             pipe_name: gt_ipc::PIPE_NAME.to_owned(),
             stop,
@@ -106,8 +107,9 @@ impl Service {
             // **writes**, and the machine's power plan, which the cap on the
             // processor's frequency **writes**; only this engine, the
             // installed service's, is given them.
-            start_engine: Arc::new(|| {
+            start_engine: Arc::new(move || {
                 let mut engine = Engine::start(SamplerConfig::default(), BaselineStore::Machine)?;
+                engine.use_trends(Arc::clone(&trends));
                 engine.use_class_key(Arc::new(gt_engine::PlatformRegistry));
                 engine.use_power_plan(Arc::new(gt_engine::PlatformPowerPlan::writing()));
                 // The load a calibration makes, which **keeps every core

@@ -184,6 +184,11 @@ public sealed partial class ServiceClient : IAsyncDisposable
         CallAsync<GetHistoryParams, GetHistoryResult>(
             Methods.GetHistory, new GetHistoryParams(gpu, sinceMs, maxSamples), ct);
 
+    /// <summary>The GPU's points of that span that begin after <paramref name="sinceMs"/>, or all of them.</summary>
+    public Task<GetTrendResult> GetTrendAsync(
+        string gpu, TrendSpan span, long? sinceMs = null, CancellationToken ct = default) =>
+        CallAsync<GetTrendParams, GetTrendResult>(Methods.GetTrend, new GetTrendParams(gpu, span, sinceMs), ct);
+
     /// <summary>Starts telemetry events for the given GPUs, or all of them when null.</summary>
     public Task<SubscribeResult> SubscribeAsync(
         IReadOnlyList<string>? gpus = null, CancellationToken ct = default) =>

@@ -1,0 +1,9 @@
+{
+  "id": 97,
+  "method": "get_trend",
+  "params": {
+    "gpu": "pci-10de-2860-0100",
+    "span": "long",
+    "since_ms": 1762790380000
+  }
+}

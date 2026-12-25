@@ -402,12 +402,12 @@ public sealed partial class P62RenderingTests
             var pages = await LayOut(session.Window, LaidOutPages.Usual);
             if (Folder is { } folder) pages.SaveWindow(folder, "nav-clocks-dark-1100");
             var list = pages.View.PageEntries;
-            list.SelectedIndex = 2;
+            list.SelectedIndex = 3;
             Assert.Equal(MainViewModel.ClocksPageIndex, pages.Strip.SelectedIndex);
             Assert.Same(pages.View.ClocksViewPage, pages.Strip.SelectedContent);
             return list.Items.Cast<ListBoxItem>().Select(e => System.Windows.Automation.AutomationProperties.GetName(e)).ToList();
         });
-        Assert.Equal(["Overview", "Limits", "Clocks", "Fans", "Profiles", "Power budget"], names);
+        Assert.Equal(["Overview", "History", "Limits", "Clocks", "Fans", "Profiles", "Power budget"], names);
 
         // Both controls go while the page is shown: the window shows Limits, and the entry goes.
         session.Tuning.RemoveControl(FakeTuning.VfKey);

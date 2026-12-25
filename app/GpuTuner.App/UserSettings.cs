@@ -53,6 +53,9 @@ public sealed class UserSettings
     /// <summary>Hardware key the acknowledgement was given for.</summary>
     public string? AcknowledgedHardwareKey { get; set; }
 
+    /// <summary>The time the History page shows, in minutes: what was chosen last.</summary>
+    public int HistoryMinutes { get; set; } = 30;
+
     public static string DefaultPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "GPUTuner2", "settings.json");

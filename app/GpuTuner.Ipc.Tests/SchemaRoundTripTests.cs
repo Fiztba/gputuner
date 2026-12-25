@@ -170,6 +170,8 @@ public sealed class SchemaRoundTripTests
         // Frame times: asked by the overlay and the command line, here so that both languages agree.
         ["get_frames.request.json"] = typeof(Request<GetFramesParams>),
         ["get_frames.response.json"] = typeof(Response<GetFramesResult>),
+        ["get_trend.request.json"] = typeof(Request<GetTrendParams>),
+        ["get_trend.response.json"] = typeof(Response<GetTrendResult>),
         ["list_profiles_tested.response.json"] = typeof(Response<ListProfilesResult>),
     };
 

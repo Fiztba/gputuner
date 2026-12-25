@@ -61,6 +61,8 @@ pub enum CliError {
     NeedsService(String),
     #[error("'frames' needs the running GPUTuner service, which measures them")]
     FramesNeedService,
+    #[error("'history' needs the running GPUTuner service, which records it")]
+    HistoryNeedsService,
     /// There was nothing to measure, in a sentence.
     #[error("{0}")]
     NoFrames(String),

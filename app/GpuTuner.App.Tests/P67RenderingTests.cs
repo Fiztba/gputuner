@@ -186,7 +186,7 @@ public sealed partial class P67RenderingTests
             var pages = await LayOut(session.Window, LaidOutPages.Usual);
             var list = pages.View.PageEntries;
             var names = list.Items.Cast<ListBoxItem>().Select(e => System.Windows.Automation.AutomationProperties.GetName(e)).ToList();
-            Assert.Equal(["Overview", "Limits", "Clocks", "Profiles", "Tests", "Power budget"], names);
+            Assert.Equal(["Overview", "History", "Limits", "Clocks", "Profiles", "Tests", "Power budget"], names);
             list.SelectedIndex = names.IndexOf(TestsViewModel.Page);
             Assert.Equal(MainViewModel.TestsPageIndex, session.Window.SelectedPage);
             await Idle();

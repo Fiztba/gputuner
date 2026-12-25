@@ -346,6 +346,38 @@ fn check_frames(seen: &mut BTreeSet<String>) {
     assert_eq!(first, m::GetFramesParams { pid: 8, series: 0, after: 0 });
 }
 
+/// The history: every list has one entry for each point, and an answer goes
+/// on after what the client has.
+fn check_trend(seen: &mut BTreeSet<String>) {
+    use gt_ipc::methods as m;
+
+    let answer = check_method::<m::GetTrend>(seen);
+    let asked: m::GetTrendParams =
+        serde_json::from_value(load("get_trend.request.json")["params"].clone()).unwrap();
+    assert_eq!((&answer.gpu, answer.step_ms), (&asked.gpu, asked.span.step_ms()));
+    assert!(answer.from_ms.iter().all(|from| Some(*from) > asked.since_ms));
+    assert!(answer.from_ms.iter().all(|from| from % answer.step_ms == 0));
+    let points = answer.from_ms.len();
+    let columns = [
+        &answer.core_temp_mc,
+        &answer.power_mw,
+        &answer.core_clock_khz,
+        &answer.gpu_util_percent,
+        &answer.fan_rpm,
+        &answer.fan_percent,
+    ];
+    for column in columns {
+        assert_eq!((column.avg.len(), column.max.len()), (points, points));
+        assert!(column.avg.iter().zip(&column.max).all(|(avg, max)| avg <= max));
+    }
+    assert_eq!((answer.temp_limit_mc.len(), answer.power_limit_mw.len()), (points, points));
+    assert_eq!(answer.used.len(), points);
+    for held in &answer.held_by {
+        assert_eq!(held.samples.len(), points);
+        assert!(held.samples.iter().zip(&answer.used).all(|(held, used)| held <= used));
+    }
+}
+
 /// The six methods of the tests of a tune.
 fn check_validation_methods(seen: &mut BTreeSet<String>) {
     use gt_core::validation::{LoadEnd, TestOutcome};
@@ -797,6 +829,7 @@ fn every_schema_file_round_trips_through_its_type() {
         assert_eq!(Some(m.limit_mw), state.limit_in_use_mw);
     }
     check_frames(&mut seen);
+    check_trend(&mut seen);
     check_validation_methods(&mut seen);
     check_search_methods(&mut seen);
     // One check per method, so a new method cannot go without examples.

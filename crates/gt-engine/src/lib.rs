@@ -34,6 +34,7 @@ pub mod profiles;
 pub mod sampler;
 pub mod search;
 pub mod settings_store;
+pub mod trends;
 mod trusted;
 pub mod tuning;
 pub mod validation;
@@ -61,6 +62,7 @@ pub use sampler::{
     CpuMeter, PassPanics, PlatformSystemSource, SampleEvent, Sampler, SamplerConfig,
     SystemSource, VoltageMeter, NO_BUSY_METER, NO_CPU_METER, NO_VOLTAGE_METER,
 };
+pub use trends::Trends;
 pub use tuning::{ApplyLevel, FanStep, TuningError, TuningStoreError};
 pub use search::{SearchChange, SearchError};
 pub use validation::{LoadNext, LoadSaid, TestBegun, TestChange, TestError};
